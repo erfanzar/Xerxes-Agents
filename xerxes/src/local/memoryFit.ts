@@ -4,20 +4,65 @@
 import type { CommandResult, HardwareProfile } from './hardware.js'
 import { tryRunStdout } from './shared.js'
 
-const GIB = 1024 ** 3, MIB = 1024 ** 2, WINDOW_STEP = 1024
-export const FIT_RESERVE_BYTES = 1 * GIB, FIT_CACHE_SHARE = 0.5, MIN_FIT_WINDOW = 4096
+const MIB = 1024 ** 2
+export const FIT_RESERVE_BYTES = 1024 * MIB, MIN_FIT_WINDOW = 32_768
+// A GPU's own memory is mostly the model's; memory shared with the OS and apps gets about half.
+export const DEDICATED_MEMORY_SHARE = 0.9, SHARED_MEMORY_SHARE = 0.55
 
-export interface WindowFitInput { readonly freeBytes: number; readonly weightsBytes: number; readonly kvBytesPerToken: number; readonly maxWindow: number }
-export type WindowFit = { readonly fits: true; readonly ctxSize: number } | { readonly fits: false; readonly ctxSize: number }
+export interface ModelMemory { readonly poolBytes: number; readonly budgetBytes: number; readonly pool: 'GPU memory' | 'memory' }
+
+/** What a local model and its cache may plan on, from total memory so the window is the same on every start. */
+export function modelMemory(hw: HardwareProfile): ModelMemory {
+  if (hw.gpu.vendor === 'nvidia' && hw.gpu.vramBytes !== undefined) {
+    return { poolBytes: hw.gpu.vramBytes, budgetBytes: hw.gpu.vramBytes * DEDICATED_MEMORY_SHARE, pool: 'GPU memory' }
+  }
+  return { poolBytes: hw.totalMemBytes, budgetBytes: hw.totalMemBytes * SHARED_MEMORY_SHARE, pool: 'memory' }
+}
+
+export interface WindowFitInput {
+  readonly budgetBytes: number; readonly freeBytes?: number
+  readonly weightsBytes: number; readonly kvBytesPerToken: number; readonly maxWindow: number
+  /** Weights mapped from the file in memory shared with the OS: free memory counts their cached pages already, so it only has to hold the cache. */
+  readonly mappedWeights?: boolean
+}
+/** `target` is what the budget allows; `ctxSize` is smaller only when free memory is short now, and never under the floor. */
+export interface WindowFit { readonly fits: boolean; readonly ctxSize: number; readonly target: number }
 
 export function fitWindow(input: WindowFitInput): WindowFit {
-  const spare = (input.freeBytes - input.weightsBytes - FIT_RESERVE_BYTES) * FIT_CACHE_SHARE
-  if (spare < 0) return { fits: false, ctxSize: Math.min(MIN_FIT_WINDOW, input.maxWindow) }
-  const tokens = input.kvBytesPerToken > 0 ? spare / input.kvBytesPerToken : Number.POSITIVE_INFINITY
-  const window = Math.min(input.maxWindow, Math.floor(tokens / WINDOW_STEP) * WINDOW_STEP)
-  return window < MIN_FIT_WINDOW
-    ? { fits: false, ctxSize: Math.min(MIN_FIT_WINDOW, input.maxWindow) }
-    : { fits: true, ctxSize: window }
+  const floor = Math.min(MIN_FIT_WINDOW, input.maxWindow)
+  const tokensFor = (bytes: number, weights: number) => {
+    const spare = bytes - weights - FIT_RESERVE_BYTES
+    return spare < 0 ? -1 : input.kvBytesPerToken > 0 ? spare / input.kvBytesPerToken : Number.POSITIVE_INFINITY
+  }
+  const target = windowStep(tokensFor(input.budgetBytes, input.weightsBytes), floor, input.maxWindow)
+  if (input.freeBytes === undefined) return { fits: true, ctxSize: target, target }
+  const freeTokens = tokensFor(input.freeBytes, input.mappedWeights === true ? 0 : input.weightsBytes), ctxSize = Math.min(target, windowStep(freeTokens, floor, input.maxWindow))
+  return { fits: freeTokens >= ctxSize, ctxSize, target }
+}
+
+/** The largest of floor, 2x floor, 4x floor… (or the model's own window) that holds `tokens`; the floor when none does. */
+function windowStep(tokens: number, floor: number, max: number): number {
+  if (tokens >= max) return max
+  let window = floor
+  while (window * 2 <= tokens && window * 2 <= max) window *= 2
+  return window
+}
+
+const MODEL_SERVER = /(?:^|\/)(llama-server|mlx_lm\.server|ollama)(?=\s|$)|-m\s+(mlx_lm)\.server\b/
+
+/** Model servers in a `ps -axo pid=,args=` listing, as "llama-server (pid 2301)". */
+export function parseModelServers(text: string): string[] {
+  const found: string[] = []
+  for (const line of text.split('\n')) {
+    const m = /^\s*(\d+)\s+(.+)$/.exec(line), name = m === null ? undefined : MODEL_SERVER.exec(m[2]!)
+    if (m && name) found.push(`${name[1] ?? `${name[2]}.server`} (pid ${m[1]})`)
+  }
+  return found
+}
+
+export async function runningModelServers(run: (argv: string[]) => Promise<CommandResult>): Promise<string[]> {
+  const text = await tryRunStdout(run, ['ps', '-axo', 'pid=,args='])
+  return text === undefined ? [] : parseModelServers(text)
 }
 
 export async function freeMemoryBytes(hw: HardwareProfile, run: (argv: string[]) => Promise<CommandResult>): Promise<number | undefined> {

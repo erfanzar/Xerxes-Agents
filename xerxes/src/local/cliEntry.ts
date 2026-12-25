@@ -9,7 +9,7 @@ import { ggufAttention, readGgufMetadata } from './ggufMetadata.js'
 import { probeHardware, systemHardwarePorts } from './hardware.js'
 import { createLmStudioEngine, systemLmStudioPorts } from './lmstudio.js'
 import { probeLoadedWindows, systemWindowFetch } from './loadedWindow.js'
-import { freeMemoryBytes } from './memoryFit.js'
+import { freeMemoryBytes, runningModelServers } from './memoryFit.js'
 import { readMlxAttention } from './mlxConfig.js'
 import { createLocalServer, systemServerPorts } from './server.js'
 
@@ -29,6 +29,7 @@ export function systemLocalCommandPorts(io: LocalCommandIo): LocalCommandPorts {
       attention: async path => ggufAttention(path, await readGgufMetadata(path)),
       weightsBytes: path => Bun.file(path).size,
       mlxAttention: readMlxAttention,
+      runningServers: () => runningModelServers(systemHardwarePorts().run),
     },
     saveProfile: async input => saveLocalProfile(new ProfileStore(), input),
     stdout: io.stdout, stderr: io.stderr, config: runtime, env: process.env,

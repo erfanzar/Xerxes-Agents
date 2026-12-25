@@ -130,7 +130,7 @@ describe('parseLocalConfig', () => {
 test("local.ctx_size raises the launch window up to the model's own, and refuses more", () => {
   const twentySeven = BUILTIN_MODELS.find(e => e.id === 'ternary-bonsai-2-27b')
   if (twentySeven === undefined) throw new Error('Ternary Bonsai 2 27B is missing from the catalog')
-  expect(twentySeven.nativeContext).toBe(262144); expect(launchCtxSize(twentySeven, {})).toBe(16384)
+  expect(twentySeven.nativeContext).toBe(262144); expect(launchCtxSize(twentySeven, {})).toBe(32768)
   expect(launchCtxSize(twentySeven, parseLocalConfig({ local: { ctx_size: 131072 } }, {}))).toBe(131072)
   expect(parseLocalConfig({ local: { ctx_size: 4096 } }, { XERXES_LOCAL_CTX_SIZE: '65536' }).ctxSize).toBe(65536)
   expect(() => launchCtxSize(twentySeven, { ctxSize: 524288 })).toThrow(/262144-token window/)

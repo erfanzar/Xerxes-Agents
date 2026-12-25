@@ -60,7 +60,7 @@ export const MODEL_CARDS: readonly ModelCard[] = Object.freeze([
     llamaServer: Object.freeze({
       fileName: 'Ternary-Bonsai-2.5-27B-Q2_0.gguf',
       minMemoryBytes: 20 * GIB,
-      ctxSize: 16_384,
+      ctxSize: 32_768,
       published: Object.freeze({
         repo: 'prism-ml/Ternary-Bonsai-2.5-27B-GGUF',
         revision: '28a7093cc25bc151cc2b284c5570f12ce343fdcf',
@@ -79,7 +79,7 @@ export const MODEL_CARDS: readonly ModelCard[] = Object.freeze([
     }),
     maxOutputTokens: 32_768, nativeContext: 262_144,
     llamaServer: Object.freeze({
-      fileName: 'Ternary-Bonsai-2-27B-Q2_0.gguf', minMemoryBytes: 20 * GIB, ctxSize: 16_384,
+      fileName: 'Ternary-Bonsai-2-27B-Q2_0.gguf', minMemoryBytes: 20 * GIB, ctxSize: 32_768,
       published: Object.freeze({ repo: 'prism-ml/Ternary-Bonsai-2-27B-gguf', revision: '839bd57023c1558945afea70a74fa83c054f35f9', sha256: '4f99aed01b8a877e153f9aa6569a4440fe17c59701cc0953e36d7f460549e70e', bytes: 7_626_008_928 }),
       minLlamaCpp: Object.freeze({ build: 11_555, version: '0.7.0' }),
     }),

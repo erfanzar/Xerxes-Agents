@@ -261,7 +261,7 @@ describe('api-server, bridge, local, and core edge cases', () => {
   })
 
   test('fitWindow rejects negative spare memory when kvBytesPerToken is 0, probeLoadedWindows cancels oversized streams early, and readLogTail skips split UTF-8 continuation bytes', async () => {
-    expect(fitWindow({ freeBytes: 2 * 1024 ** 3, weightsBytes: 8 * 1024 ** 3, kvBytesPerToken: 0, maxWindow: 131_072 }).fits).toBe(false)
+    expect(fitWindow({ budgetBytes: 16 * 1024 ** 3, freeBytes: 2 * 1024 ** 3, weightsBytes: 8 * 1024 ** 3, kvBytesPerToken: 0, maxWindow: 131_072 }).fits).toBe(false)
     let chunksProduced = 0; const chunk = new Uint8Array(256 * 1024).fill(0x61) // 256 KiB
     const probed = await probeLoadedWindows(
       { baseUrl: 'http://127.0.0.1:1234/v1' },

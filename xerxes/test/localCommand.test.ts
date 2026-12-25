@@ -98,7 +98,7 @@ describe('runLocalCommand', () => {
   test('setup --model for a model larger than memory needs --yes', async () => {
     const file = await writeModel(), refused = harness(hw16), allowed = harness(hw16)
     expect(await run(['setup', '--model', 'ternary-bonsai-2-27b', '--model-file', file], refused.ports)).toBe(1); expect(refused.err.join('')).toContain('--yes')
-    expect(await run(['setup', '--model', 'ternary-bonsai-2-27b', '--model-file', file, '--yes'], allowed.ports)).toBe(0); expect(allowed.starts[0]?.ctxSize).toBe(16384)
+    expect(await run(['setup', '--model', 'ternary-bonsai-2-27b', '--model-file', file, '--yes'], allowed.ports)).toBe(0); expect(allowed.starts[0]?.ctxSize).toBe(32768)
   })
   test('an invalid local config exits 2 naming the key', async () => {
     const h = harness(hw16); expect(await run(['status', '--json'], { ...h.ports, config: { local: { port: 'nope' } } })).toBe(2)
@@ -170,7 +170,7 @@ describe('runLocalCommand with LM Studio', () => {
 
   test('setup --engine lmstudio loads the 27B MLX pack with one slot and saves the window LM Studio loaded', async () => {
     const h = lmHarness(mac24); expect(await run(['setup', '--engine', 'lmstudio', '--json'], h.ports)).toBe(0)
-    expect(h.starts).toHaveLength(1); expect(h.starts[0]).toMatchObject({ modelKey: KEY, identifier: KEY, contextLength: 16384 }); expect(h.starts[0]?.port).toBeUndefined()
+    expect(h.starts).toHaveLength(1); expect(h.starts[0]).toMatchObject({ modelKey: KEY, identifier: KEY, contextLength: 32768 }); expect(h.starts[0]?.port).toBeUndefined()
     expect(json(h.base)).toMatchObject({ ok: true, engine: 'lmstudio', model: KEY, model_id: 'ternary-bonsai-2-27b', base_url: 'http://127.0.0.1:1234/v1', context_length: 16384, started: true })
     expect(h.base.profiles).toEqual([{ name: 'bonsai-local', baseUrl: 'http://127.0.0.1:1234/v1', model: KEY, provider: 'custom', dataTrust: 'local', promptProfile: 'lean', contextLimit: 16384 }])
     expect(h.base.starts).toEqual([]); expect(h.base.fetched).toEqual([])
@@ -223,7 +223,7 @@ describe('runLocalCommand with LM Studio', () => {
   })
   test('doctor --engine lmstudio reports lms, the library entry and readiness', async () => {
     const h = lmHarness(mac24); expect(await run(['doctor', '--engine', 'lmstudio', '--json'], h.ports)).toBe(0)
-    expect(json(h.base)).toMatchObject({ engine: 'lmstudio', ready: true, selection: { ok: true, model_key: KEY, model: 'ternary-bonsai-2-27b', context_length: 16384 }, lms: { found: true }, lmstudio_server: { running: false, port: 1234 }, model: { key: KEY, present: true, max_context_length: 262144 } })
+    expect(json(h.base)).toMatchObject({ engine: 'lmstudio', ready: true, selection: { ok: true, model_key: KEY, model: 'ternary-bonsai-2-27b', context_length: 32768 }, lms: { found: true }, lmstudio_server: { running: false, port: 1234 }, model: { key: KEY, present: true, max_context_length: 262144 } })
   })
 })
 
@@ -237,24 +237,30 @@ test('llama-server setup records the window the server reports, not just the lau
   expect(h.profiles[0]?.contextLimit).toBe(32768); expect(h.err.join('')).toContain('no answer')
 })
 
-describe('runLocalCommand sizes the llama-server window from free memory', () => {
-  const fitPorts = (free: number | undefined, attention: () => Promise<GgufAttention>): NonNullable<LocalCommandPorts['memoryFit']> => ({ freeBytes: async () => free, attention, weightsBytes: () => 8 * GIB })
+describe('runLocalCommand sizes the llama-server window from total memory', () => {
+  const hw24: HardwareProfile = { ...hw16, totalMemBytes: 24 * GIB }
+  const fitPorts = (free: number | undefined, attention: () => Promise<GgufAttention>, servers: readonly string[] = []): NonNullable<LocalCommandPorts['memoryFit']> => ({ freeBytes: async () => free, attention, weightsBytes: () => 8 * GIB, runningServers: async () => servers })
   const shape = async (): Promise<GgufAttention> => ({ architecture: 'qwen35', blockCount: 64, cachedLayers: 16, kvBytesPerToken: 64 * 1024, contextLength: 262_144 })
-  test('setup starts with the window that fits and records it in the profile', async () => {
-    const file = await writeModel(), h = harness(hw16)
+  test('setup starts with the window sized for total memory and records it in the profile', async () => {
+    const file = await writeModel(), h = harness(hw24)
     expect(await run(['setup', '--model-file', file], { ...h.ports, memoryFit: fitPorts(16 * GIB, shape) })).toBe(0)
-    expect(h.starts[0]?.ctxSize).toBe(57_344); expect(h.profiles[0]?.contextLimit).toBe(57_344); expect(h.err.join('')).toContain('Window: 57344 tokens, sized from 16.0 GiB free (64 KiB of cache per token)')
+    expect(h.starts[0]?.ctxSize).toBe(65_536); expect(h.profiles[0]?.contextLimit).toBe(65_536); expect(h.err.join('')).toContain('Window: 65536 tokens, sized for 24.0 GiB of memory (64 KiB of cache per token)')
   })
-  test('a configured ctx_size wins; an unreadable header or unmeasured memory keeps the fixed window and says why', async () => {
-    const file = await writeModel(), configured = harness(hw16, { local: { ctx_size: 20_000 } }), badHeader = harness(hw16), unmeasured = harness(hw16)
+  test('a configured ctx_size wins; an unreadable header keeps the fixed window and unmeasured free memory is not checked', async () => {
+    const file = await writeModel(), configured = harness(hw16, { local: { ctx_size: 20_000 } }), badHeader = harness(hw16), unmeasured = harness(hw24)
     expect(await run(['setup', '--model-file', file], { ...configured.ports, memoryFit: fitPorts(16 * GIB, shape) })).toBe(0); expect(configured.starts[0]?.ctxSize).toBe(20_000)
     expect(await run(['setup', '--model-file', file], { ...badHeader.ports, memoryFit: fitPorts(16 * GIB, async () => { throw new Error('not a GGUF header') }) })).toBe(0)
     expect(badHeader.starts[0]?.ctxSize).toBe(32_768); expect(badHeader.err.join('')).toContain('Using the 32768-token window: not a GGUF header')
-    expect(await run(['setup', '--model-file', file], { ...unmeasured.ports, memoryFit: fitPorts(undefined, shape) })).toBe(0); expect(unmeasured.err.join('')).toContain('free memory could not be measured')
+    expect(await run(['setup', '--model-file', file], { ...unmeasured.ports, memoryFit: fitPorts(undefined, shape) })).toBe(0)
+    expect(unmeasured.starts[0]?.ctxSize).toBe(65_536); expect(unmeasured.err.join('')).toContain('free memory could not be measured')
   })
-  test('too little free memory starts with the minimum window and warns', async () => {
-    const file = await writeModel(), h = harness(hw16)
-    expect(await run(['setup', '--model-file', file], { ...h.ports, memoryFit: fitPorts(9 * GIB, shape) })).toBe(0)
-    expect(h.starts[0]?.ctxSize).toBe(4096); expect(h.err.join('')).toContain('the model may not load')
+  test('free memory holds only the cache of mapped weights; short free memory steps the window down but never under 32K, and names other model servers', async () => {
+    const file = await writeModel(), cached = harness(hw24), short = harness(hw24), none = harness(hw24)
+    expect(await run(['setup', '--model-file', file], { ...cached.ports, memoryFit: fitPorts(11 * GIB, shape) })).toBe(0); expect(cached.starts[0]?.ctxSize).toBe(65_536)
+    expect(await run(['setup', '--model-file', file], { ...short.ports, memoryFit: fitPorts(4 * GIB, shape) })).toBe(0)
+    expect(short.starts[0]?.ctxSize).toBe(32_768); expect(short.err.join('')).toContain('Window: 32768 tokens, not 65536, because only 4.0 GiB is free.')
+    expect(await run(['setup', '--model-file', file], { ...none.ports, memoryFit: fitPorts(2 * GIB, shape, ['llama-server (pid 2301)']) })).toBe(0)
+    expect(none.starts[0]?.ctxSize).toBe(32_768)
+    expect(none.err.join('')).toContain('other apps may slow down while it runs. Other model servers are running: llama-server (pid 2301).')
   })
 })

@@ -16,7 +16,7 @@ import type { GgufAttention } from './ggufMetadata.js'
 import type { HardwareProfile } from './hardware.js'
 import { LMS_INSTALL_HELP, type LmStudioEngine, type LmStudioModel } from './lmstudio.js'
 import { windowFor, type LoadedWindows } from './loadedWindow.js'
-import { fitWindow } from './memoryFit.js'
+import { fitWindow, modelMemory } from './memoryFit.js'
 import { BINARY_INSTALL_HELP, MLX_INSTALL_HELP, ServerError, type LocalServer, type ServerStatus } from './server.js'
 
 export const LOCAL_PROFILE_NAME = 'bonsai-local'
@@ -34,7 +34,7 @@ export const LOCAL_USAGE = [
   '            --model <id>         bonsai-9b | ternary-bonsai-2-27b | ternary-bonsai-2.5-27b (default: largest that fits; 2.5 among the 27Bs)',
   '            --model-file <path>  llama-server: use an existing .gguf instead of downloading',
   '            --model-key <key>    lmstudio: load this LM Studio model key (see `lms ls`)',
-  '            --ctx-size <n>       context window to load (default: sized from free memory)',
+  '            --ctx-size <n>       context window to load (default: sized from total memory)',
   '            --yes                continue past memory or engine-version warnings',
   '            --json               print one JSON object',
   '  start   Start the engine with an already-downloaded model (same options as setup).',
@@ -58,6 +58,7 @@ export interface LocalCommandPorts {
   readonly memoryFit?: {
     freeBytes(hw: HardwareProfile): Promise<number | undefined>; attention(modelPath: string): Promise<GgufAttention>
     weightsBytes(modelPath: string): number; mlxAttention?(modelDir: string): Promise<GgufAttention>
+    runningServers?(): Promise<readonly string[]>
   }
   saveProfile(input: SaveLocalProfileInput): Promise<void>; stdout(text: string): void; stderr(text: string): void
   readonly config: Record<string, unknown>; readonly env?: Record<string, string | undefined>
@@ -271,13 +272,23 @@ export async function runLocalCommand(argv: string[], ports: LocalCommandPorts):
     if (cfg.ctxSize !== undefined || fit === undefined || readShape === undefined) return fixed
     let shape: GgufAttention
     try { shape = await readShape() } catch (e) { progress(`Using the ${fixed}-token window: ${errorMessage(e)}`); return fixed }
-    const free = await fit.freeBytes(hw)
-    if (free === undefined) { progress(`Using the ${fixed}-token window: free memory could not be measured.`); return fixed }
+    const free = await fit.freeBytes(hw), memory = modelMemory(hw)
     const weightsBytes = engine === 'llama-server' ? fit.weightsBytes(modelPath) : entry.mlx!.files.reduce((s, f) => s + f.bytes, 0)
-    const res = fitWindow({ freeBytes: free, weightsBytes, kvBytesPerToken: shape.kvBytesPerToken, maxWindow: entry.nativeContext ?? shape.contextLength ?? fixed })
-    progress(res.fits
-      ? `Window: ${res.ctxSize} tokens, sized from ${formatGiB(free)} free (${Math.round(shape.kvBytesPerToken / 1024)} KiB of cache per token). Set runtime.local.ctx_size to choose another.`
-      : `Only ${formatGiB(free)} is free, so the window is the ${res.ctxSize}-token minimum and the model may not load. Close other apps, or set runtime.local.ctx_size.`)
+    const res = fitWindow({
+      budgetBytes: memory.budgetBytes, ...(free === undefined ? {} : { freeBytes: free }),
+      weightsBytes, kvBytesPerToken: shape.kvBytesPerToken, maxWindow: entry.nativeContext ?? shape.contextLength ?? fixed,
+      mappedWeights: engine === 'llama-server' && memory.pool === 'memory',
+    })
+    const sized = `sized for ${formatGiB(memory.poolBytes)} of ${memory.pool} (${Math.round(shape.kvBytesPerToken / 1024)} KiB of cache per token)`
+    if (free === undefined) progress(`Window: ${res.ctxSize} tokens, ${sized}; free memory could not be measured. Set runtime.local.ctx_size to choose another.`)
+    else if (res.fits && res.ctxSize === res.target) progress(`Window: ${res.ctxSize} tokens, ${sized}. Set runtime.local.ctx_size to choose another.`)
+    else {
+      const others = (await fit.runningServers?.().catch(() => []) ?? []).join(', ')
+      const using = others === '' ? '' : ` Other model servers are running: ${others}.`
+      progress(res.fits
+        ? `Window: ${res.ctxSize} tokens, not ${res.target}, because only ${formatGiB(free)} is free.${using} Free memory and restart the local model for the full window.`
+        : `Only ${formatGiB(free)} is free, so the window is the ${res.ctxSize}-token minimum and ${memory.pool === 'GPU memory' ? 'the model may not load' : 'other apps may slow down while it runs'}.${using} Close other apps, or set runtime.local.ctx_size.`)
+    }
     return res.ctxSize
   }
 

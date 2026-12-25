@@ -7,7 +7,7 @@ import { join } from 'node:path'
 
 import { GgufMetadataError, ggufAttention, readGgufMetadata } from '../src/local/ggufMetadata.js'
 import type { HardwareProfile } from '../src/local/hardware.js'
-import { FIT_RESERVE_BYTES, MIN_FIT_WINDOW, fitWindow, freeMemoryBytes, parseVmStat } from '../src/local/memoryFit.js'
+import { MIN_FIT_WINDOW, fitWindow, freeMemoryBytes, modelMemory, parseModelServers, parseVmStat, runningModelServers } from '../src/local/memoryFit.js'
 import { withTempDir } from './support/tempWorkspace.js'
 
 const GIB = 1024 ** 3
@@ -47,11 +47,32 @@ test('a dense model without key_length uses embedding width over heads, and a ba
   expect(() => ggufAttention(noShape, new Map([['general.architecture', 'llama']]))).toThrow('llama.block_count is missing')
 }, 'xerxes-gguf-'))
 
-test('the window is half the memory left after weights and reserve, capped at the model window', () => {
-  const base = { weightsBytes: 8 * GIB, kvBytesPerToken: 64 * 1024, maxWindow: 262_144 }
-  expect(fitWindow({ freeBytes: 16 * GIB, ...base })).toEqual({ fits: true, ctxSize: 57_344 })
-  expect(fitWindow({ freeBytes: 200 * GIB, ...base })).toEqual({ fits: true, ctxSize: 262_144 })
-  expect(fitWindow({ freeBytes: 8 * GIB + FIT_RESERVE_BYTES, ...base })).toEqual({ fits: false, ctxSize: MIN_FIT_WINDOW })
+test('the window is sized from total memory in doubling steps from 32K, and free memory only steps it down', () => {
+  const base = { weightsBytes: 7.15 * GIB, kvBytesPerToken: 64 * 1024, maxWindow: 262_144 }
+  const mac = (gib: number) => modelMemory({ platform: 'darwin', arch: 'arm64', totalMemBytes: gib * GIB, appleSilicon: true, gpu: { vendor: 'apple' } }).budgetBytes
+  expect([16, 24, 32, 36, 48, 64].map(gib => fitWindow({ budgetBytes: mac(gib), ...base }).ctxSize)).toEqual([32_768, 65_536, 131_072, 131_072, 262_144, 262_144])
+  expect(fitWindow({ budgetBytes: mac(24), freeBytes: 16 * GIB, ...base })).toEqual({ fits: true, ctxSize: 65_536, target: 65_536 })
+  expect(fitWindow({ budgetBytes: mac(24), freeBytes: 11 * GIB, ...base })).toEqual({ fits: true, ctxSize: 32_768, target: 65_536 })
+  expect(fitWindow({ budgetBytes: mac(24), freeBytes: 8 * GIB, ...base })).toEqual({ fits: false, ctxSize: MIN_FIT_WINDOW, target: 65_536 })
+  expect(fitWindow({ budgetBytes: mac(24), freeBytes: 11 * GIB, mappedWeights: true, ...base })).toEqual({ fits: true, ctxSize: 65_536, target: 65_536 })
+  expect(fitWindow({ budgetBytes: mac(24), freeBytes: 4 * GIB, mappedWeights: true, ...base })).toEqual({ fits: true, ctxSize: 32_768, target: 65_536 })
+  expect(fitWindow({ budgetBytes: mac(24), ...base, maxWindow: 40_960 }).ctxSize).toBe(40_960)
+  expect(fitWindow({ budgetBytes: mac(16), ...base, maxWindow: 40_960 }).ctxSize).toBe(32_768)
+  expect(fitWindow({ budgetBytes: mac(16), ...base, maxWindow: 8192 }).ctxSize).toBe(8192)
+})
+
+test('a GPU with its own memory budgets most of it; shared memory budgets about half', () => {
+  const nvidia: HardwareProfile = { platform: 'linux', arch: 'x64', totalMemBytes: 64 * GIB, appleSilicon: false, gpu: { vendor: 'nvidia', vramBytes: 24 * GIB } }
+  expect(modelMemory(nvidia)).toEqual({ poolBytes: 24 * GIB, budgetBytes: 24 * GIB * 0.9, pool: 'GPU memory' })
+  expect(modelMemory({ ...nvidia, gpu: { vendor: 'none' } })).toEqual({ poolBytes: 64 * GIB, budgetBytes: 64 * GIB * 0.55, pool: 'memory' })
+})
+
+test('running model servers are named from a ps listing', async () => {
+  const ps = ['  2301 bin/llama-prism-b10743-adfffbe/llama-server -m models/x.gguf --port 8081', '  410 /opt/homebrew/bin/python3.12 -m mlx_lm.server --model m',
+    '   77 /usr/local/bin/ollama serve', '   12 grep llama-server', '    9 /usr/bin/vim notes-on-llama-server.md'].join('\n')
+  expect(parseModelServers(ps)).toEqual(['llama-server (pid 2301)', 'mlx_lm.server (pid 410)', 'ollama (pid 77)'])
+  expect(await runningModelServers(async () => ({ exitCode: 0, stdout: ps }))).toHaveLength(3)
+  expect(await runningModelServers(async () => { throw new Error('no ps') })).toEqual([])
 })
 
 test('free memory comes from nvidia-smi, vm_stat or /proc/meminfo, and is undefined when unreadable', async () => {

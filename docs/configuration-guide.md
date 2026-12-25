@@ -683,7 +683,7 @@ llama-server.
    - **Model name:** the saved profile's model is the folder's path. `mlx_lm.server` treats any
      other model name in a request as a new model to download.
    - **Context window:** mlx-lm has no window setting. The window recorded for compaction is sized
-     from free memory and the model's `config.json`, as for llama-server.
+     from total memory and the model's `config.json`, as for llama-server.
    - **Finding the binary:** `runtime.local.mlx_server_path` (`XERXES_LOCAL_MLX_SERVER`) points
      at another `mlx_lm.server`. Its version is read from the `mlx_lm` command beside it.
 3. **`lmstudio`**: drives LM Studio's `lms` CLI. It starts LM Studio's server if it is not running,
@@ -723,13 +723,22 @@ With either engine:
   `loaded_context_length`, or llama-server's `/props` `n_ctx`. Ternary local-model 2 27B reads 262,144
   tokens. Choose a window with `--ctx-size`, `runtime.local.ctx_size` or
   `XERXES_LOCAL_CTX_SIZE`, up to the model's own window. Without one:
-  - **llama-server** sizes it from the memory free when it starts: half of what is left after the
-    weights and a 1 GiB reserve, divided by the cache one token needs, up to the model's own window.
-    The cache per token comes from the GGUF header; a hybrid model such as Ternary local-model 2 27B
-    keeps a cache in only one layer in four (64 KiB per token). Free memory is the GPU's free VRAM,
-    macOS's free, inactive, speculative and purgeable pages, or Linux's `MemAvailable`. `setup`
-    and `start` print the window and why. If the header or free memory cannot be read, they say so
-    and use the catalog's fixed window (16,384 for the 27B, sized for a 24 GB machine).
+  - **llama-server** sizes it from total memory, so it gets the same window on every start. The
+    model may plan on 55% of memory shared with the OS (Apple silicon, or a machine without an
+    NVIDIA GPU) or 90% of an NVIDIA GPU's own memory. What is left after the weights and a 1 GiB
+    reserve, divided by the cache one token needs, gives the window, rounded down to 32,768 times a
+    power of two and capped at the model's own window. The cache per token comes from the GGUF
+    header; a hybrid model such as Ternary local-model 2 27B keeps a cache in only one layer in four
+    (64 KiB per token), so it gets 65,536 tokens with 24 GB, 131,072 with 32 or 36 GB, and its full
+    262,144 with 48 GB or more. The window is never under 32,768 (or the model's own window, if
+    smaller). If the memory free at start (the GPU's free VRAM, macOS's free, inactive, speculative
+    and purgeable pages, or Linux's `MemAvailable`) cannot hold that window, it steps down by
+    halves, not under 32,768. Free memory has to hold the cache and the reserve, plus the weights
+    on an NVIDIA GPU; in shared memory llama-server maps the weights from the file, so their pages
+    are often already cached and count as free. When it steps down, the message names any other
+    llama-server, `mlx_lm.server` or Ollama process running. `setup` and `start` print the window
+    and why. If the header cannot be read, they say so and use the catalog's fixed window (32,768
+    for the 27B).
   - **LM Studio** gets the catalog's fixed window.
   An LM Studio model outside the catalog with no size set loads LM Studio's default window.
   LM Studio does not apply `--context-length` to every model. On a 24 GB M4 Pro it loads Ternary
