@@ -185,7 +185,7 @@ async function seedMockAgyBrain(homeDir: string, extId: string) {
       version: 1, backend: 'local', swarm_id: extId, created_at: '2026-11-22T18:13:32Z',
     }),
     wJson(join(swarmDir, 'members.json'), {
-      title: 'Prismcore Audit Swarm',
+      title: 'DemoApp Audit Swarm',
       members: {
         coordinator: mkMember(extId, { role: 'coordinator', applied_model: 'gemini-4-neon', model: 'gemini-4-neon' }),
         monitor: mkMember('monitor-conv-003', { wake_mode: 'all' }),
@@ -200,7 +200,7 @@ async function seedMockAgyBrain(homeDir: string, extId: string) {
       { seq: 2, agent: 'alpha-worker', text: '@coordinator @all Found 2 edge cases in quantizer.', time: '2026-11-22 21:14:10', kind: 'message' },
     ]),
     wJson(join(swarmDir, 'plan.json'), {
-      goal: { title: 'Prismcore Audit', line: 'Audit math and quantizers' },
+      goal: { title: 'DemoApp Audit', line: 'Audit math and quantizers' },
       tasks: { 'alpha-worker': 'Check quantizers' },
     }),
     wJson(join(brainRoot, narratorConvId, 'swarm_view', 'view.json'), {
@@ -217,13 +217,13 @@ async function seedMockAgyBrain(homeDir: string, extId: string) {
         model: 'gemini-4-neon', input_tokens: 1200, cache_read_tokens: 300, output_tokens: 240,
         thinking: '**Inspecting quantizer files**\nReading _affine.py first.',
         tool_calls: [
-          { name: 'read_file', args: { Path: '"/repo/prismcore/_affine.py"' } },
+          { name: 'read_file', args: { Path: '"/repo/demoapp/_affine.py"' } },
           { name: 'run_command', args: { CommandLine: '"pytest -q"', toolSummary: '"Run quantizer tests"' } },
         ],
       },
       { step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: '2026-11-22T18:13:36Z', content: 'Showing lines 1-40 of _affine.py' },
     ]),
-    wFile(join(sessionDir, 'audit_report.md'), '# Prismcore Audit Report\n\nAll findings summarized here.\n'),
+    wFile(join(sessionDir, 'audit_report.md'), '# DemoApp Audit Report\n\nAll findings summarized here.\n'),
     wJson(join(sessionDir, 'audit_report.md.metadata.json'), { summary: 'Audit findings summary', updatedAt: '2026-11-22T18:15:00Z', userFacing: true }),
     wFile(join(sessionDir, 'interactive_chart.html'), '<!doctype html><title>Quantizer Chart &amp; 3D &mdash; Math</title><div>Chart</div>'),
     // One Swarm Worker (filtered out) + one non-swarm subagent (included)
@@ -282,7 +282,7 @@ describe('AgyBrainBridge — resolver, swarm projection, inspector, artifacts & 
 
   test('reads swarm status, board mentions, narrator view overview, worker inspector, artifacts, and non-swarm subagents', async () => {
     await withBrainEnv(async ({ home }) => {
-      const extId = 'ext-prism-001'
+      const extId = 'ext-demo-001'
       const seeded = await seedMockAgyBrain(home, extId)
       const bridge = new AgyBrainBridge({ homeDir: home })
       try {
@@ -293,7 +293,7 @@ describe('AgyBrainBridge — resolver, swarm projection, inspector, artifacts & 
         const status = await bridge.readSwarmStatus('xrx-sess-1', loc, displayMap)
         expect(status.active).toBe(true)
         expect(status.session_id).toBe('xrx-sess-1')
-        expect(status.title).toBe('Prismcore Audit Swarm')
+        expect(status.title).toBe('DemoApp Audit Swarm')
         expect(status.head).toBe(2)
         expect(status.overview?.summary).toBe('Audit in progress')
         expect(status.overview?.markdown).toContain('## Audit in progress (execution)')
@@ -345,7 +345,7 @@ describe('AgyBrainBridge — resolver, swarm projection, inspector, artifacts & 
         const artifacts = await bridge.listArtifacts('xrx-sess-1', loc)
         expect(artifacts.map(a => a.id).sort()).toEqual(['agy:audit_report.md', 'agy:interactive_chart.html'])
         const mdArtifact = await bridge.readArtifact('xrx-sess-1', loc, 'agy:audit_report.md')
-        expect(mdArtifact?.title).toBe('Prismcore Audit Report')
+        expect(mdArtifact?.title).toBe('DemoApp Audit Report')
         expect(mdArtifact?.kind).toBe('markdown')
         const htmlArtifact = await bridge.readArtifact('xrx-sess-1', loc, 'agy:interactive_chart.html')
         expect(htmlArtifact?.title).toBe('Quantizer Chart & 3D — Math')
@@ -582,7 +582,7 @@ describe('DaemonServer — Antigravity Swarm, Artifacts, Subagents, Offline Read
           if (promptText.includes('write artifact now')) {
             pushUpdate(h, extId, {
               sessionUpdate: 'tool_call', toolCallId: 'tc-art-1', name: 'write_file', status: 'in_progress',
-              rawInput: { Path: join(seeded!.sessionDir, 'audit_report.md'), Content: '# Prismcore Audit Report\n', ArtifactMetadata: { summary: 'Audit', userFacing: true } },
+              rawInput: { Path: join(seeded!.sessionDir, 'audit_report.md'), Content: '# DemoApp Audit Report\n', ArtifactMetadata: { summary: 'Audit', userFacing: true } },
             })
             pushUpdate(h, extId, { sessionUpdate: 'tool_call_update', toolCallId: 'tc-art-1', name: 'write_file', status: 'completed', content: 'Wrote file.' })
           }
@@ -598,7 +598,7 @@ describe('DaemonServer — Antigravity Swarm, Artifacts, Subagents, Offline Read
       // 1. Swarm read RPCs
       const status = await client.call('swarm.status', { session_id: sessionId })
       expect(status.active).toBe(true)
-      expect(status.title).toBe('Prismcore Audit Swarm')
+      expect(status.title).toBe('DemoApp Audit Swarm')
       expect((status.members as Array<{ name: string }>).length).toBe(6)
 
       const board = await client.call('swarm.board', { session_id: sessionId })
@@ -612,7 +612,7 @@ describe('DaemonServer — Antigravity Swarm, Artifacts, Subagents, Offline Read
       const slashRes = await client.call('slash', { command: '/swarm status' })
       expect(slashRes.ok).toBe(true)
       expect(slashRes.forwarded_to_acp).toBeUndefined()
-      expect(String(slashRes.text ?? '')).toContain('Prismcore Audit Swarm')
+      expect(String(slashRes.text ?? '')).toContain('DemoApp Audit Swarm')
 
       const slashBoard = await client.call('slash', { command: '/swarm board' })
       expect(slashBoard.ok).toBe(true)
@@ -633,10 +633,10 @@ describe('DaemonServer — Antigravity Swarm, Artifacts, Subagents, Offline Read
       expect((artList.artifacts as Array<{ id: string }>).map(a => a.id).sort()).toEqual([
         'agy:audit_report.md', 'agy:interactive_chart.html',
       ])
-      expect(((await client.call('artifacts.read', { id: 'agy:audit_report.md' })).artifact as { title: string }).title).toBe('Prismcore Audit Report')
+      expect(((await client.call('artifacts.read', { id: 'agy:audit_report.md' })).artifact as { title: string }).title).toBe('DemoApp Audit Report')
       expect(((await client.call('artifacts.pin', { id: 'agy:audit_report.md', pinned: true })).artifact as { pinned: boolean }).pinned).toBe(true)
       const reportBefore = await readFile(join(seeded!.sessionDir, 'audit_report.md'), 'utf8')
-      const artUpdate = await client.call('artifacts.update', { id: 'agy:audit_report.md', content: '# Prismcore Audit Report\n\nUpdated via RPC.\n' })
+      const artUpdate = await client.call('artifacts.update', { id: 'agy:audit_report.md', content: '# DemoApp Audit Report\n\nUpdated via RPC.\n' })
       expect(artUpdate.ok).toBe(false)
       expect(String(artUpdate.error)).toContain('read-only')
       expect(await readFile(join(seeded!.sessionDir, 'audit_report.md'), 'utf8')).toBe(reportBefore)
@@ -717,7 +717,7 @@ describe('DaemonServer — Antigravity Swarm, Artifacts, Subagents, Offline Read
 
       const offlineStatus = await client.call('swarm.status', { session_id: sessionId })
       expect(offlineStatus.active).toBe(true)
-      expect(offlineStatus.title).toBe('Prismcore Audit Swarm')
+      expect(offlineStatus.title).toBe('DemoApp Audit Swarm')
       expect((await client.call('swarm.board', { session_id: sessionId })).head).toBe(2)
       expect(((await client.call('swarm.inspect', { session_id: sessionId, name: 'alpha-worker' })).member as { name: string }).name).toBe('alpha-worker')
 
@@ -770,8 +770,8 @@ describe('DaemonServer — Antigravity Swarm, Artifacts, Subagents, Offline Read
     await withBrainEnv(async ({ home, workspace }) => {
       const extId = 'eaa65661-2d98-4bac-9995-0588436d16d8'
       const seeded = await seedMockAgyBrain(home, extId)
-      const planPath = join(seeded.sessionDir, 'prismcore_audit_and_improvement_plan.md')
-      const planContent = '# Prismcore Audit and Improvement Plan\n\nDetailed findings.\n'
+      const planPath = join(seeded.sessionDir, 'demoapp_audit_and_improvement_plan.md')
+      const planContent = '# DemoApp Audit and Improvement Plan\n\nDetailed findings.\n'
       const credFile = join(seeded.sessionDir, '.system_generated', 'credentials', 'oauth.json')
       const envFile = join(seeded.sessionDir, '.env.local')
       const siblingFile = join(seeded.brainRoot, 'unrelated-sibling-999', 'private_notes.md')
@@ -842,8 +842,8 @@ describe('DaemonServer — Antigravity Swarm, Artifacts, Subagents, Offline Read
         else if (frame.method === 'session/new' || frame.method === 'session/load') rpcOk(h, id, { sessionId: extId, configOptions: [] })
       },
     }, async ({ home, workspace, seeded, acpHost, runtime, client }) => {
-      const planPath = join(seeded!.sessionDir, 'prismcore_audit_and_improvement_plan.md')
-      const planContent = '# Prismcore Audit & Improvement Plan\n\n- Fix affine scale clamp\n'
+      const planPath = join(seeded!.sessionDir, 'demoapp_audit_and_improvement_plan.md')
+      const planContent = '# DemoApp Audit & Improvement Plan\n\n- Fix affine scale clamp\n'
       const workerNotesPath = join(seeded!.brainRoot, seeded!.workerConvId, 'worker_findings.md')
       const siblingFile = join(seeded!.brainRoot, 'other-unrelated-session-777', 'other_plan.md')
       const homeSecret = join(home, 'private_notes.txt')
@@ -885,9 +885,9 @@ describe('DaemonServer — Antigravity Swarm, Artifacts, Subagents, Offline Read
         })
 
         const artList = await client.call('artifacts.list', sessionParams)
-        expect((artList.artifacts as Array<{ id: string }>).map(a => a.id)).toContain('agy:prismcore_audit_and_improvement_plan.md')
-        expect(await client.call('artifacts.read', { ...sessionParams, id: 'agy:prismcore_audit_and_improvement_plan.md' })).toMatchObject({
-          ok: true, artifact: { id: 'agy:prismcore_audit_and_improvement_plan.md', content: planContent },
+        expect((artList.artifacts as Array<{ id: string }>).map(a => a.id)).toContain('agy:demoapp_audit_and_improvement_plan.md')
+        expect(await client.call('artifacts.read', { ...sessionParams, id: 'agy:demoapp_audit_and_improvement_plan.md' })).toMatchObject({
+          ok: true, artifact: { id: 'agy:demoapp_audit_and_improvement_plan.md', content: planContent },
         })
       }
 

@@ -45,6 +45,73 @@ async function fixture(completeModel: LocalSuperagentHost['completeModel'], cloc
   }
 }
 
+test('targeted Stop revokes queued text and voice and an active snapshot without stopping an unrelated writer', async () => {
+  const gate = Promise.withResolvers<void>(), signals: (AbortSignal | undefined)[] = []
+  const f = await fixture(async (_params, signal) => {
+    signals.push(signal)
+    await gate.promise
+    return ok('Finished.')
+  })
+  try {
+    await f.agent.send({ text: 'Start a long job' })
+    await waitUntil(() => signals.length === 1)
+    for (const message_id of ['', null, 2, 'invalid id', 'not-here']) {
+      expect(await f.agent.cancel({ message_id })).toEqual({ ok: true, cancelled: false })
+    }
+    await f.say('active-question', 'How is it going?')
+    await waitUntil(() => signals.length === 2)
+    await f.say('queued-question', 'What is happening?')
+    await f.say('queued-work', 'Run the tests')
+    expect(await f.agent.send({ text: 'Check the files', message_id: 'typed' })).toMatchObject({ accepted: true, message_id: 'typed' })
+    await f.say('keep', 'Check the build')
+    for (const message_id of ['queued-question', 'queued-work', 'typed', 'active-question']) {
+      expect(await f.agent.cancel({ message_id })).toEqual({ ok: true, cancelled: true })
+      expect(await f.agent.cancel({ message_id })).toEqual({ ok: true, cancelled: false })
+    }
+    expect(signals.map(s => s?.aborted)).toEqual([false, true])
+    await f.done('queued-work'); await f.done('queued-question')
+    gate.resolve(); await f.done('keep'); await f.done('active-question')
+    expect(signals).toHaveLength(3)
+    expect(f.events.filter(p => p.stop === 'cancelled').map(p => p.message_id).sort()).toEqual(['active-question', 'queued-question', 'queued-work'])
+    expect(f.events.some(p => p.message_id === 'keep' && p.stop === 'completed')).toBe(true)
+  } finally { gate.resolve(); await f.close() }
+})
+
+test('thread Stop covers both lanes and their queues, but not requests submitted after Stop', async () => {
+  const gate = Promise.withResolvers<void>(), signals: (AbortSignal | undefined)[] = []
+  const f = await fixture(async (_params, signal) => {
+    signals.push(signal)
+    await gate.promise
+    return ok('Finished.')
+  })
+  try {
+    await f.say('writer', 'Start the job')
+    await waitUntil(() => signals.length === 1)
+    await f.say('question', 'How is it going?')
+    await waitUntil(() => signals.length === 2)
+    await f.say('next', 'Run the tests'); await f.say('later', 'What is happening?')
+    expect(await f.agent.cancel()).toEqual({ ok: true, cancelled: true })
+    expect(signals.map(s => s?.aborted)).toEqual([true, true])
+    await f.say('after', 'Review the report')
+    gate.resolve(); await f.done('after'); await f.done('later')
+    expect(signals).toHaveLength(3)
+    expect(f.events.filter(p => p.stop === 'cancelled').map(p => p.message_id).sort()).toEqual(['later', 'next', 'question', 'writer'])
+    expect(f.events.some(p => p.message_id === 'after' && p.stop === 'completed')).toBe(true)
+  } finally { gate.resolve(); await f.close() }
+})
+
+test('Stop between submission and acknowledgment prevents dispatch', async () => {
+  let calls = 0
+  const f = await fixture(async () => { calls++; return ok('Unexpected') })
+  try {
+    const sent = f.say('race', 'Check the build')
+    expect(await f.agent.cancel({ message_id: 'race' })).toEqual({ ok: true, cancelled: true })
+    expect(await sent).toMatchObject({ accepted: false })
+    await f.done('race')
+    expect(calls).toBe(0)
+  } finally { await f.close() }
+})
+
 test('desktop RPC blocks bare answers during a permission, waits for the tool boundary and accepts yes after resolution', async () => {
   const firstDelta = Promise.withResolvers<void>()
   const root = await mkdtemp(join(tmpdir(), 'v-'))
@@ -194,7 +261,7 @@ test('voice with Autopilot off leaves a card and partial speech, yes and a forge
     expect(n).toBe(0)
     await f.say('ask', 'Save the file.'); await f.done('ask')
     expect(f.agent.open().confirmations).toMatchObject([{ state: 'pending', tool: 'workspace.write' }])
-    expect(f.events.filter(e => e.sentence).map(e => e.sentence)).toEqual([expect.stringMatching(/Autopilot is off.*Autopilot on the XERXES page.*Auto/), 'Please check the card.'])
+    expect(f.events.filter(e => e.sentence).map(e => e.sentence)).toEqual([expect.stringMatching(/Autopilot is off.*Autopilot on the Superagent page.*Auto/), 'Please check the card.'])
     expect((await f.say('yes', 'Yes, approve that.')).accepted).toBe(false)
     expect((await f.say('again', 'Yeah, please do it.')).accepted).toBe(false)
     expect(n).toBe(2)

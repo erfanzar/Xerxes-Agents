@@ -30,12 +30,12 @@ const realisticReport = {
         { label: 'This week', value: '$0.00' }, { label: 'This month', value: '$0.00' }, { label: 'All time (this key)', value: '$92.14' },
       ],
     },
-    { profile: 'codex-Erfan', label: 'codex-Erfan', provider: 'openai-codex', model: 'gpt-6.2-sol', active: false, source: 'codex', status: 'error', windows: [], message: rawTokenErr },
+    { profile: 'codex-Spare', label: 'codex-Spare', provider: 'openai-codex', model: 'gpt-6.2-sol', active: false, source: 'codex', status: 'error', windows: [], message: rawTokenErr },
   ],
   models: [
     { model: 'gemini-3.8-flash', profile: 'gemini', calls: 979, input_tokens: 3_800_000, output_tokens: 401_000, cache_read_tokens: 128_800_000, cache_write_tokens: 0, cost_usd: 14.0 },
-    { model: 'gpt-6.2-sol', profile: 'codex-Omid', calls: 859, input_tokens: 31_900_000, output_tokens: 162_000, cache_read_tokens: 125_300_000, cache_write_tokens: 0, cost_basis: 'subscription' },
-    { model: 'gpt-6.2-sol', profile: 'codex-Erfan', calls: 931, input_tokens: 19_700_000, output_tokens: 187_000, cache_read_tokens: 58_300_000, cache_write_tokens: 0, cost_basis: 'subscription' },
+    { model: 'gpt-6.2-sol', profile: 'codex-Work', calls: 859, input_tokens: 31_900_000, output_tokens: 162_000, cache_read_tokens: 125_300_000, cache_write_tokens: 0, cost_basis: 'subscription' },
+    { model: 'gpt-6.2-sol', profile: 'codex-Spare', calls: 931, input_tokens: 19_700_000, output_tokens: 187_000, cache_read_tokens: 58_300_000, cache_write_tokens: 0, cost_basis: 'subscription' },
   ],
 }
 
@@ -50,13 +50,13 @@ describe('UsageOverlay redesign', () => {
 
   it('merges identical model entries and disambiguates duplicate model names across profiles', () => {
     const rows = normalizeModelUsageRows([
-      { model: 'gpt-6.2-sol', profile: 'codex-Omid', calls: 10, input: 100, output: 20, cacheRead: 0, cacheWrite: 0, costBasis: 'subscription' },
-      { model: 'gpt-6.2-sol', profile: 'codex-Omid', calls: 5, input: 50, output: 10, cacheRead: 0, cacheWrite: 0, costBasis: 'subscription' },
-      { model: 'gpt-6.2-sol', profile: 'codex-Erfan', calls: 7, input: 70, output: 15, cacheRead: 0, cacheWrite: 0, costBasis: 'subscription' },
+      { model: 'gpt-6.2-sol', profile: 'codex-Work', calls: 10, input: 100, output: 20, cacheRead: 0, cacheWrite: 0, costBasis: 'subscription' },
+      { model: 'gpt-6.2-sol', profile: 'codex-Work', calls: 5, input: 50, output: 10, cacheRead: 0, cacheWrite: 0, costBasis: 'subscription' },
+      { model: 'gpt-6.2-sol', profile: 'codex-Spare', calls: 7, input: 70, output: 15, cacheRead: 0, cacheWrite: 0, costBasis: 'subscription' },
     ])
     expect(rows).toHaveLength(2)
-    expect(rows[0]).toMatchObject({ model: 'gpt-6.2-sol', qualifier: 'codex-Omid', calls: 15 })
-    expect(rows[1]).toMatchObject({ model: 'gpt-6.2-sol', qualifier: 'codex-Erfan', calls: 7 })
+    expect(rows[0]).toMatchObject({ model: 'gpt-6.2-sol', qualifier: 'codex-Work', calls: 15 })
+    expect(rows[1]).toMatchObject({ model: 'gpt-6.2-sol', qualifier: 'codex-Spare', calls: 7 })
   })
 
   it('renders a wide 2-pane borderless Usage dashboard with zero dot leaders and sanitized errors', async () => {
@@ -67,7 +67,7 @@ describe('UsageOverlay redesign', () => {
         'This session', 'claude-code/opus · Included in plan', '2,756', '1,031', 'First response  5.0s',
         '$22.86 left of $115.00 · today $0.00 · month $0.00 · all time $92.14',
         'Your refresh token has already been used', '│', 'MODEL', 'COST', 'CALLS', 'TOKENS', '$14.00',
-        'gpt-6.2-sol (codex-Omid)', 'gpt-6.2-sol (codex-Erfan)', 'Keyboard:', 'Esc close',
+        'gpt-6.2-sol (codex-Work)', 'gpt-6.2-sol (codex-Spare)', 'Keyboard:', 'Esc close',
       ], ['.....', 'invalid_request_error', 'refresh_token_reused'])
 
       await pressKey(screen, 'TAB')

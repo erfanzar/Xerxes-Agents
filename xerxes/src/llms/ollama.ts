@@ -3,6 +3,7 @@
 
 import { ConfigurationError, ProviderError, StreamTruncatedError } from '../core/errors.js'
 import { asRecord, finiteNumber, isRecord } from '../core/parse.js'
+import { splitScreenshotToolMessages } from '../streaming/messages.js'
 import { deterministicToolCallId } from '../streaming/toolCallIds.js'
 import type { ChatMessage, MessageContent } from '../types/messages.js'
 import { isJsonObject, type JsonObject, type ToolCall } from '../types/toolCalls.js'
@@ -14,17 +15,30 @@ export const DEFAULT_OLLAMA_BASE_URL = 'http://localhost:11434'
 export const MAX_OLLAMA_NDJSON_LINE_BYTES = 10 * 1024 * 1024
 
 export interface OllamaClientOptions { readonly baseUrl?: string; readonly fetchImplementation?: FetchImplementation; readonly maxLineBytes?: number; readonly topK?: number }
-export interface OllamaMessage { readonly content: string; readonly role: ChatMessage['role']; readonly thinking?: string; readonly tool_calls?: readonly OllamaToolCall[] }
+export interface OllamaMessage { readonly content: string; readonly images?: readonly string[]; readonly role: ChatMessage['role']; readonly thinking?: string; readonly tool_calls?: readonly OllamaToolCall[] }
 export interface OllamaToolCall { readonly function: { readonly arguments: JsonObject; readonly name: string } }
 
 const rec = (value: unknown): Record<string, unknown> => asRecord(value) ?? {}
 const strAt = (obj: Record<string, unknown>, key: string): string | undefined => typeof obj[key] === 'string' ? obj[key] : undefined
-const ollamaContent = (content: MessageContent): string =>
-  typeof content === 'string' ? content : content.map(p => p.type === 'text' ? p.text : `[Image: ${p.image_url.url}]`).join('')
+const DATA_IMAGE = /^data:image\/[a-z0-9.+-]+;base64,([a-z0-9+/=\s]+)$/i
+
+/** Ollama takes images as bare base64 beside the text. It cannot fetch URLs, so those stay as text. */
+function ollamaContent(content: MessageContent): Pick<OllamaMessage, 'content' | 'images'> {
+  if (typeof content === 'string') return { content }
+  const images: string[] = []
+  const text = content.map(p => {
+    if (p.type === 'text') return p.text
+    const data = DATA_IMAGE.exec(p.image_url.url)?.[1]
+    if (!data) return `[Image: ${p.image_url.url}]`
+    images.push(data.replace(/\s/g, ''))
+    return ''
+  }).join('')
+  return { content: text, ...(images.length ? { images } : {}) }
+}
 
 export function messagesToOllama(messages: readonly ChatMessage[]): OllamaMessage[] {
-  return messages.map(m => {
-    const base = { role: m.role, content: ollamaContent(m.content) }
+  return splitScreenshotToolMessages<ChatMessage>(messages).map(m => {
+    const base = { role: m.role, ...ollamaContent(m.content) }
     if (m.role !== 'assistant') return base
     return {
       ...base,

@@ -7,13 +7,14 @@ import { store, isBlankTask, showsImmortalsForSession, type Snapshot } from './s
 import { desktopCall } from './desktopRpc.js'
 import { localMachineLabel } from './runModeView.js'
 import { T3Icon, type T3IconName } from './T3Icons.js'
-import { activityFleetRows, agentState } from './AgentRoster.js'
+import { activityFleetRows } from './AgentRoster.js'
 import { parseGoal } from './goalText.js'
 import {
   ANTIGRAVITY_COMMIT_AND_PUSH_PROMPT, ANTIGRAVITY_PULL_REQUEST_PROMPT, BranchPicker,
   isAntigravityAcpSession, prefillComposerPrompt, pullRequestPrompt,
 } from './GitPanel.js'
 import { swarmMemberCounts } from './swarmState.js'
+import { comparisonOf, LineageSection, machineOf, NavRow, openThread, PullRequestRows, pullsOf, UsageSections, useDaemonRead } from './ThreadDetailsSections.js'
 import type { ScmStatus } from '../../workspace/gitScm.js'
 import type { DesktopPanel } from './DesktopPanels.js'
 
@@ -43,19 +44,6 @@ function SubMenu({
   </div>
 }
 
-function NavRow({ icon, label, meta, chevron = true, onClick, title, selected, pressed }: {
-  icon: T3IconName; label: string; meta?: ReactNode; chevron?: boolean; onClick: () => void
-  title?: string; selected?: boolean; pressed?: boolean
-}): ReactElement {
-  return <button type="button" className={`t3-drow${selected ? ' is-selected' : ''}`}
-    {...(pressed !== undefined ? { 'aria-pressed': pressed } : {})} {...(title !== undefined ? { title } : {})} onClick={onClick}>
-    <T3Icon name={icon} size={14} className="t3-drow__ico" />
-    <span className="t3-drow__label">{label}</span>
-    {meta}
-    {chevron && <T3Icon name="chevronRight" size={12} className="t3-drow__chev" />}
-  </button>
-}
-
 export function ThreadDetailsCard({
   snap, mode = 'popover', onClose, onNavigate, onOpenTerminal,
 }: {
@@ -66,6 +54,8 @@ export function ThreadDetailsCard({
   const [repo, setRepo] = useState<GitRepoSummary | null>(null)
   const [creatingWorktree, setCreatingWorktree] = useState(false), [worktreeName, setWorktreeName] = useState('')
   const [openMenu, setOpenMenu] = useState<'open' | 'git' | null>(null)
+  const base = useDaemonRead(snap, 'git.base', comparisonOf).value, pulls = useDaemonRead(snap, 'git.pulls', pullsOf)
+  const machine = useDaemonRead(snap, 'machine.stats', machineOf, 5000).value ?? null
 
   useEffect(() => {
     gitReqRef.current += 1; setRepo(null); setOpenMenu(null); setCreatingWorktree(false); setWorktreeName('')
@@ -113,11 +103,10 @@ export function ThreadDetailsCard({
   const hostLabel = snap.contextHost?.trim() || (isRemoteHost ? snap.storageScope!.slice(4) : localMachineLabel(true))
   const branchName = snap.branch || repo?.branch || ''
   const sessionAdds = snap.changes.reduce((s, f) => s + f.adds, 0), sessionDels = snap.changes.reduce((s, f) => s + f.dels, 0)
-  const totalAdds = repo && (repo.added > 0 || repo.removed > 0) ? repo.added : sessionAdds
-  const totalDels = repo && (repo.added > 0 || repo.removed > 0) ? repo.removed : sessionDels
+  const totalAdds = base ? base.added : repo && (repo.added > 0 || repo.removed > 0) ? repo.added : sessionAdds
+  const totalDels = base ? base.removed : repo && (repo.added > 0 || repo.removed > 0) ? repo.removed : sessionDels
   const changedCount = repo ? repo.files : snap.changes.length
   const fleet = activityFleetRows(snap.fleet, snap.blocks)
-  const workingAgents = fleet.filter(r => agentState(r.status).priority < 2).length
   const workingMembers = snap.swarm?.active ? swarmMemberCounts(snap.swarm.members).working : 0
   const runningTerminals = snap.terminals.filter(r => r.running).length
   const goal = parseGoal(snap.goal)
@@ -177,9 +166,10 @@ export function ThreadDetailsCard({
           }}><T3Icon name="gitPr" size={13} /><span>Create PR</span></button>
           <button type="button" role="menuitem" onClick={() => navigate('review')}><T3Icon name="fileDiff" size={13} /><span>Open Source Control</span></button>
         </SubMenu>
-        <NavRow icon="fileDiff" label="Changes" onClick={() => navigate('review')}
-          title={changedCount > 0 ? `${changedCount} changed file${changedCount === 1 ? '' : 's'} · Open Diff` : 'Open Diff'}
-          meta={(totalAdds > 0 || totalDels > 0) ? <span className="t3-drow__diff"><span className="add">+{totalAdds.toLocaleString()}</span><span className="del">-{totalDels.toLocaleString()}</span></span>
+        <PullRequestRows read={pulls} />
+        <NavRow icon="fileDiff" label="Changes" chevron={!base} onClick={() => navigate('review')} {...(base ? { note: `vs ${base.base.replace(/^origin\//, '')}` } : {})}
+          title={`${base ? `Changes vs ${base.base} · ` : ''}${changedCount > 0 ? `${changedCount} ${base ? 'uncommitted' : 'changed'} file${changedCount === 1 ? '' : 's'} · ` : ''}Open Diff`}
+          meta={(base || totalAdds > 0 || totalDels > 0) ? <span className="t3-drow__diff"><span className="add">+{totalAdds.toLocaleString()}</span><span className="del">-{totalDels.toLocaleString()}</span></span>
             : changedCount > 0 ? <span className="t3-drow__meta">{changedCount}</span> : repo ? <span className="t3-drow__meta">Clean</span> : null} />
       </section>
       <section className="t3-dsec">
@@ -187,12 +177,13 @@ export function ThreadDetailsCard({
         <NavRow icon="layers" label="Artifacts" onClick={() => navigate('docs')} />
         <NavRow icon="terminalSquare" label="Terminal" meta={runningTerminals > 0 && <span className="t3-drow__meta">{runningTerminals} running</span>} onClick={() => navigate('terminal')} />
         <NavRow icon="activity" label="Activity" meta={snap.turnActive && <span className="t3-drow__meta">Live</span>} onClick={() => navigate('activity')} />
-        {fleet.length > 0 && <NavRow icon="bot" label="Subagents" chevron={false} meta={<span className="t3-drow__meta">{workingAgents > 0 ? `${workingAgents} working` : `${fleet.length}`}</span>} onClick={() => navigate('subagents')} />}
         {todos.length > 0 && <NavRow icon="checkCircle" label="Plan & to-dos" chevron={false} selected={snap.tab === 'plan'} pressed={snap.tab === 'plan'}
           title={snap.tab === 'plan' ? 'Back to conversation' : 'Open Plan & to-dos'} meta={<span className="t3-drow__meta">{doneTodos}/{todos.length}</span>}
           onClick={() => { if (mode === 'popover') onClose(); store.setTab(snap.tab === 'plan' ? 'activity' : 'plan') }} />}
         {goal && <NavRow icon="sparkles" label={goal.objective} chevron={false} title={goal.objective} meta={<span className="t3-drow__meta">{goal.phase}</span>} onClick={() => navigate('activity')} />}
       </section>
+      <LineageSection snap={snap} fleet={fleet} onAgents={() => navigate('subagents')} onOpenThread={row => { dismissMenu(); openThread(row) }} />
+      <UsageSections tokens={snap.contextTokens} limit={snap.contextMax} machine={machine} />
     </aside>
   )
 }

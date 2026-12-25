@@ -58,22 +58,22 @@ export function ModelChooser({ machines, config, onOptions, onSave, onOpen, onCl
   const loading = config.options.phase === 'loading', ready = machineId !== '' && profile !== '' && model !== ''
   const rank = (m: (typeof machines.list)[number]): number => (m.id === machineId ? 0 : m.modelsSupported && m.health === 'online' ? 1 : m.modelsSupported ? 2 : 3)
   const sortedMachines = [...machines.list].sort((a, b) => rank(a) - rank(b))
-  const unconfigured = config.status === 'unconfigured' ? <p className="studio-muted">XERXES has no model yet. Choose a machine, provider profile, and model.</p> : null
+  const unconfigured = config.status === 'unconfigured' ? <p className="studio-muted">Superagent has no model yet. Choose a machine, provider profile and model.</p> : null
   const optEmpty = (kind: string): string => (loading ? 'Asking the machine…' : config.options.phase === 'error' ? `Could not load ${kind} from this machine.` : kind === 'profiles' ? 'This machine has no provider profile.' : 'This profile lists no models.')
 
   return (
-    <form className={`modelchooser${embedded === true ? ' modelchooser--embedded' : ''}`} aria-label="XERXES model" aria-busy={loading}
+    <form className={`modelchooser${embedded === true ? ' modelchooser--embedded' : ''}`} aria-label="Superagent model" aria-busy={loading}
       onSubmit={e => { e.preventDefault(); if (ready && editable) void onSave({ machineId, profile, model, effort: effort || null }).then(ok => { if (ok) onClose?.() }) }}>
       {embedded === true ? unconfigured : (
         <div className="modelchooser__head">
           <div className="modelchooser__title-row">
-            <XerxesLogoMark size={20} className="modelchooser__logo" decorative /><strong>XERXES model</strong>
+            <XerxesLogoMark size={20} className="modelchooser__logo" decorative /><strong>Superagent model</strong>
             {onClose ? <button type="button" className="btn" onClick={onClose}>Close</button> : null}
           </div>
           {unconfigured}
         </div>
       )}
-      {!editable && <p role="status" className="studio-muted">Only the Hub owner can change XERXES&apos;s model. This is what it uses now.</p>}
+      {!editable && <p role="status" className="studio-muted">Only the Hub owner can change this model. This is what Superagent uses now.</p>}
       {machines.error && <p role="alert" className="action-card__error">{machines.error}</p>}
       {machines.phase === 'ready' && machines.list.length === 0 && <p role="status" className="notice">No machine is linked to this Hub yet. Use “Link {localMachineLabel()}” in Settings → Hub &amp; phone.</p>}
       <Step num={1} labelId={machineLabelId} label="Machine" done={machineId !== ''}>

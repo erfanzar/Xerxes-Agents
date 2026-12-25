@@ -52,6 +52,8 @@ export class SupervisorDenied extends Error { constructor(message: string) { sup
 export type ActionState = 'pending' | 'confirming' | 'accepted' | 'rejected' | 'unknown' | 'cancelled' | 'expired'
 
 export interface ActionRecord {
+  /** Process-local dispatch context only; never accepted from arguments, persisted or sent on the wire. */
+  readonly computerUseDispatch?: { readonly localConfirmAt?: number; readonly signal?: AbortSignal; allowed(): boolean }
   readonly id: string; readonly threadId: string; readonly tool: ActionTool; readonly workspaceId: string; readonly sessionId?: string
   readonly args: JsonObject; readonly argsHash: string; readonly summary: string; readonly targets: readonly string[]
   readonly instanceId?: string; readonly targetRevision?: string; readonly requestedBy: string; readonly requestedByName: string
@@ -290,7 +292,7 @@ export class ActionService {
       }
       const target = strArg(args, 'target')
       if (target && host.prepare) {
-        try { await host.prepare(workspaceId, target, args) } catch (e) { throw new Error(e instanceof Error ? e.message : String(e)) }
+        try { await host.prepare(workspaceId, target, args, input.turn?.voice?.signal ?? this.options.dispatchSignal?.()) } catch (e) { throw new Error(e instanceof Error ? e.message : String(e)) }
       }
       const liveRev = target ? host.revision(workspaceId, target) : undefined, expected = strArg(args, 'expected_revision')
       if (!target || liveRev === undefined || (expected !== undefined && expected !== 'current' && expected !== liveRev)) throw new Error('Risky action target revision is stale or unavailable')
@@ -369,7 +371,7 @@ export class ActionService {
       const key = JSON.stringify([requester.id, workspaceId])
       if (!this.voiceHinted.has(key)) {
         this.voiceHinted.add(key)
-        hint = 'Autopilot is off for this workspace. Open Autopilot on the XERXES page and turn on Auto for voice actions.'
+        hint = 'Autopilot is off for this workspace. Open Autopilot on the Superagent page and turn on Auto for voice actions.'
         voice.onNotice?.(hint)
       }
     }
@@ -398,6 +400,9 @@ export class ActionService {
   }
 
   async respond(context: AuthenticatedContext, params: Readonly<Record<string, unknown>>): Promise<ActionRecord> {
+    // Sample receipt before any await. A remote confirmation must never excuse local HID activity.
+    const localConfirmAt = context.browserSessionId === 'local-daemon' && context.principal.kind === 'user'
+      && context.principal.deviceId === 'local-daemon' && 'origin' in context && context.origin === 'local' ? performance.now() : undefined
     if (this.disposed) throw new HubProtocolError('unavailable', 'Superagent actions are closed')
     exactKeys(params, ['confirmation_id', 'action_id', 'decision', 'response_id', 'thread_id'])
     const id = readConfirmationId(params), decision = params.decision
@@ -429,7 +434,7 @@ export class ActionService {
       this.announce(cancelled, `Cancelled by ${human.displayName}: ${cancelled.summary}`)
       return cancelled
     }
-    return this.confirmAndDispatch(id, human, grants, responseId, false)
+    return this.confirmAndDispatch(id, human, grants, responseId, false, undefined, false, localConfirmAt)
   }
 
   /** Autonomous computer control: only computer.use, only while the owner's switch is on right now. */
@@ -438,7 +443,7 @@ export class ActionService {
     return a.tool === 'risk.execute' && LIVE_OWNER_OPERATIONS.has(op) && OWNER_AUTONOMY_RISK_OPERATIONS.has(op) && this.options.risk?.autonomous?.(a.workspaceId, op, target) === true
   }
 
-  private async confirmAndDispatch(id: string, human: UserPrincipal, _grants: readonly HubGrant[], responseId: string | undefined, auto: boolean, turn?: ActionTurnInfo, ownerAutonomy = false): Promise<ActionRecord> {
+  private async confirmAndDispatch(id: string, human: UserPrincipal, _grants: readonly HubGrant[], responseId: string | undefined, auto: boolean, turn?: ActionTurnInfo, ownerAutonomy = false, localConfirmAt?: number): Promise<ActionRecord> {
     // Owner autonomy is the owner's own switch, not Autopilot: it never needs an Autopilot mode, even on a spoken turn.
     const voice = turn?.voice, needsAuto = !ownerAutonomy && (voice !== undefined || turn?.trigger !== undefined)
     const control = this.options.dispatchSignal?.()
@@ -462,7 +467,7 @@ export class ActionService {
     // Typed risk targets re-read their live state (bundle digests, window identity) before the stale check.
     if (confirming.tool === 'risk.execute') {
       const t = strArg(confirming.args, 'target')
-      try { if (t && this.options.risk?.prepare) await this.options.risk.prepare(confirming.workspaceId, t, confirming.args) }
+      try { if (t && this.options.risk?.prepare) await this.options.risk.prepare(confirming.workspaceId, t, confirming.args, signal) }
       catch (e) { return this.settle(this.finish(id, 'rejected', { reason: 'stale' }, { code: 'conflict', message: e instanceof Error ? e.message.slice(0, 400) : 'The exact risky action target changed or became unavailable.' }), human) }
     }
     const stale = this.staleReason(confirming); if (stale !== undefined) return this.settle(this.finish(id, 'rejected', { reason: 'stale' }, { code: 'conflict', message: stale }), human)
@@ -492,7 +497,7 @@ export class ActionService {
       return this.settle(this.finish(id, 'rejected', { reason: 'autonomy_changed' }, { code: 'forbidden', message: 'Autonomous computer control was turned off. Nothing was done.' }), human)
     }
     voice?.onAction?.(ownerAutonomy ? `Use ${computerApp(confirming.args)} on screen` : confirming.summary)
-    const outcome = await this.dispatch(confirming, liveHuman, stillAllowed, signal)
+    const outcome = await this.dispatch(confirming, liveHuman, stillAllowed, signal, localConfirmAt)
     return this.disposed ? this.interrupted(confirming) : this.settle(this.finish(id, outcome.state, outcome.detail, outcome.error), human)
   }
 
@@ -580,15 +585,26 @@ export class ActionService {
     return { ok: true, live, liveGrants }
   }
 
-  private async dispatch(action: ActionRecord, confirmer: UserPrincipal, stillAllowed: (sessionId?: string) => boolean, signal?: AbortSignal): Promise<DispatchOutcome> {
+  private async dispatch(action: ActionRecord, confirmer: UserPrincipal, stillAllowed: (sessionId?: string) => boolean, signal?: AbortSignal, localConfirmAt?: number): Promise<DispatchOutcome> {
     const args = action.args
     if (action.tool === 'risk.execute') {
       const host = this.options.risk
       if ((action.auto && !this.ownerAutonomous(action)) || host === undefined || !host.isOwner(confirmer.id)) return { state: 'rejected', detail: { reason: 'owner_confirmation_required' } }
       const stale = this.staleReason(action); if (stale !== undefined) return { state: 'rejected', detail: { reason: 'stale' }, error: { code: 'conflict', message: stale } }
       try {
-        const result = await host.execute(action, confirmer)
+        const computer = strArg(args, 'operation') === 'computer.use'
+        // The supervisor host can substitute its own control signal. Preserve the
+        // original (including voice cancellation) and live fence across AX awaits.
+        const dispatchAction = computer ? { ...action, computerUseDispatch: {
+          ...(signal ? { signal } : {}), ...(!action.auto && localConfirmAt !== undefined ? { localConfirmAt } : {}),
+          allowed: () => this.checkAuthority(action, confirmer, { workspaceId: action.workspaceId }, signal).ok
+            && host.isOwner(confirmer.id) && this.staleReason(action) === undefined && (!action.auto || this.ownerAutonomous(action)),
+        } } : action
+        const result = await host.execute(dispatchAction, confirmer, signal)
         if (Buffer.byteLength(JSON.stringify(result)) > 60 * 1024) throw new Error('Risk outcome exceeds bound')
+        if (computer && result.action !== 'observe' && (result.outcome !== 'verified' || result.ok !== true || result.dispatch !== 'acknowledged')) {
+          return { state: 'unknown', detail: { result }, error: { code: 'unavailable', message: 'The screen action could not be verified. Observe again before deciding. XERXES will not retry it.' } }
+        }
         return { state: 'accepted', detail: { result } }
       } catch (e) {
         // A typed refusal happens before any side effect, so it is a definite "nothing ran".

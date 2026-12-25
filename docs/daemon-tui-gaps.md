@@ -76,7 +76,7 @@ restores todos, goals, transcript and saved agent manifests. Native reconnect ac
 ## Captures and checks
 
 Current terminal captures live outside the repository at
-`/Users/erfan/Documents/Projects/xerxes-desktop-verification/tui-parity/`.
+`~/Documents/Projects/xerxes-desktop-verification/tui-parity/`.
 The acceptance host is `xerxes/test/fixtures/daemon/tuiParity.ts`: isolated home,
 socket, sessions, run database and scheduler lease. It uses seeded records and
 an in-memory runtime; no paid provider or external message is sent.

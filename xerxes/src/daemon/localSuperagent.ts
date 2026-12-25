@@ -134,6 +134,7 @@ const LIST_HANDLERS = {
 } as const
 
 const optionalText = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
+const validMessageId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9-]{1,80}$/u.test(value)
 const finiteOr = (value: unknown, fallback: number): number => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
 const finiteOrNull = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null)
 const parseTimestampMs = (raw: unknown, fallback: number): number => {
@@ -352,6 +353,7 @@ export class LocalSuperagent {
   private readonly stmtInsertAudit: Statement<unknown, [number, string, string, string | null, string | null, string, string, string]>
   private readonly supervisor: HubSupervisor
   private readonly attachments: SuperagentAttachments
+  private readonly submitting = new Map<string, AbortController>()
   private readonly threadId: string
   private readonly touchedSessions = new Map<string, TouchedSessionRecord>()
   private readonly knownAntigravitySessions = new Set<string>()
@@ -365,6 +367,7 @@ export class LocalSuperagent {
   private lastTasksDigest = ''
   private opened = false
   private currentConfig: LocalSuperagentConfig | null
+  private screenRoute: { revision: string; ticket: string } | undefined
   private closed = false
   private autopilotEmitQueued = false
 
@@ -1001,7 +1004,23 @@ export class LocalSuperagent {
     return memorySettings(this.supervisor.abilities.memory, LOCAL_OWNER_ID, this.supervisor.runner.busy(this.threadId), params)
   }
 
+  // Keep the profile fingerprint (including private routing settings) inside the daemon.
+  // The host can bind its reviewed preview to this destination, but the ticket grants no access.
+  private screenTicket(): string | null {
+    const config = this.currentConfig, profile = config && this.host.profiles.get(config.profile)
+    if (!profile) { this.screenRoute = undefined; return null }
+    const revision = createHash('sha256').update(JSON.stringify([config, profile])).digest('hex')
+    if (this.screenRoute?.revision !== revision) this.screenRoute = { revision, ticket: randomUUID() }
+    return this.screenRoute.ticket
+  }
+
   open(params: Readonly<Record<string, unknown>> = {}): JsonRpcPayload {
+    // The global launcher needs counts, not a transcript, provider selection or a remote refresh.
+    if (params.summary_only === true) return {
+      ok: true, working: this.supervisor.threads.isWorking(this.threadId) || this.supervisor.runner.busy(this.threadId),
+      pending_count: this.supervisor.actions.pendingCount(this.threadId), config: this.currentConfig,
+      ...(params.screen_preview === true ? { screen_ticket: this.screenTicket() } : {}),
+    }
     this.opened = true
     if (this.remoteWorkspaces.size > 0) void this.refreshRemoteSessions()
     if (this.host.takeUpdateReport) void this.host.takeUpdateReport().then(text => { if (text) this.notifySystem(text, 'app.update.result') }).catch(e => this.host.onError?.(e, 'app update report'))
@@ -1048,7 +1067,10 @@ export class LocalSuperagent {
     })
   }
 
-  async attach(path: string, screen = false): Promise<JsonRpcPayload> {
+  async attach(path: string, screen = false, ticket?: unknown): Promise<JsonRpcPayload> {
+    if (screen && (typeof ticket !== 'string' || ticket !== this.screenTicket())) {
+      return { ok: false, error: 'Screen sharing destination changed. Review the image again.' }
+    }
     const workspace = this.workspacesSnapshot().find(w => !w.isRemote)
     if (!workspace) return { ok: false, error: 'Images attach only from a local workspace. Open one first.' }
     if (!this.ensureConfig()) return { ok: false, error: 'XERXES has no model or its profile is missing. Choose an image-capable model with /model.' }
@@ -1061,7 +1083,8 @@ export class LocalSuperagent {
   async preview(id: unknown): Promise<JsonRpcPayload> { return { ok: true, preview: await this.attachments.preview(id) } }
   discard(id: unknown): JsonRpcPayload { return { ok: true, discarded: this.attachments.discard(id) } }
 
-  async send(params: Readonly<Record<string, unknown>>): Promise<JsonRpcPayload> {
+  async send(params: Readonly<Record<string, unknown>>, onAdmission?: () => void): Promise<JsonRpcPayload> {
+    if (this.closed) return { ok: true, accepted: false, error: 'Local Superagent is closed.' }
     const attached = params.attachment_ids !== undefined
     const voice = params.source === 'voice'
     // One exception: a spoken request may carry exactly one screenshot the Desktop host captured itself.
@@ -1070,7 +1093,7 @@ export class LocalSuperagent {
       return { ok: true, accepted: false, error: 'Attachments are only supported in typed messages to local XERXES.' }
     }
     const text = optionalText(params.text) ?? (attached && !voice ? ATTACHMENT_ONLY_TEXT : undefined)
-    if (voice && (params.dot_id !== undefined || typeof params.message_id !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/u.test(params.message_id))) {
+    if (voice && (params.dot_id !== undefined || !validMessageId(params.message_id))) {
       return { ok: true, accepted: false, error: 'Voice requires a main thread message ID.' }
     }
     if (!text) return { ok: true, accepted: false, error: 'Message text is required.' }
@@ -1090,30 +1113,57 @@ export class LocalSuperagent {
       void this.supervisor.runDotTurn(dot, text, { trigger: false, requester: LOCAL_OWNER_PRINCIPAL }).catch(error => this.host.onError?.(error, 'local superagent dot turn'))
       return { ok: true, accepted: true, dot_id: dot.id }
     }
+    const clientId = params.message_id === undefined ? randomUUID() : params.message_id
+    if (!validMessageId(clientId)) return { ok: true, accepted: false, error: 'Invalid message ID.' }
+    if (this.submitting.has(clientId)) return { ok: true, accepted: false, error: 'Message submission already in progress.' }
+    // Cover admission before the FIFO owns the request, including async image
+    // disclosure. Keep the key live through the acknowledgment microtask.
+    const controller = new AbortController(), { signal } = controller
+    this.submitting.set(clientId, controller)
     try {
+      onAdmission?.()
       if (attached) {
         if ([...text].length > MAX_MESSAGE_CHARS) throw new Error(`Message exceeds ${MAX_MESSAGE_CHARS} characters.`)
         const media = this.mediaTurn({ owner: LOCAL_OWNER_ID, threadId: this.threadId, ownerText: text })
         try {
           const id = await this.attachments.submit(params.attachment_ids, media, (clientMessageId, prepared) => {
+            signal.throwIfAborted()
             this.supervisor.submit(LOCAL_OWNER_PRINCIPAL, { threadId: this.threadId, text, clientMessageId, source: screenVoice ? 'voice' : 'text', media: prepared, ...(screenVoice ? { screenVoice: true as const } : {}) })
-          }, screenVoice && typeof params.message_id === 'string' ? params.message_id : undefined)
+          }, clientId, signal)
+          signal.throwIfAborted()
           return { ok: true, accepted: true, message_id: id }
         } catch (error) { media.close(); throw error }
       }
-      const result = await this.supervisor.handlers['supervisor.message.submit']!(OWNER_CTX, { thread_id: this.threadId, text, message_id: voice ? params.message_id : randomUUID(), source: voice ? 'voice' : 'text' }) as Record<string, unknown>
+      const result = await this.supervisor.handlers['supervisor.message.submit']!(OWNER_CTX, { thread_id: this.threadId, text, message_id: clientId, source: voice ? 'voice' : 'text' }) as Record<string, unknown>
+      signal.throwIfAborted()
       const message = Array.isArray(result.messages) ? result.messages[0] : undefined
       const messageId = isRecord(message) && typeof message.id === 'string' ? message.id : undefined
       return { ok: true, accepted: true, ...(messageId === undefined ? {} : { message_id: messageId }) }
-    } catch (error) { return { ok: true, accepted: false, error: error instanceof Error ? error.message : String(error) } }
+    } catch (error) {
+      if (signal.aborted) {
+        // A synchronous message observer can stop between append and enqueue.
+        this.supervisor.runner.cancel(this.threadId, clientId)
+        return { ok: true, accepted: false, error: 'Message cancelled.' }
+      }
+      return { ok: true, accepted: false, error: error instanceof Error ? error.message : String(error) }
+    } finally { this.submitting.delete(clientId) }
   }
 
   async cancel(params: Readonly<Record<string, unknown>> = {}): Promise<JsonRpcPayload> {
-    const dotId = optionalText(params.dot_id)
+    const dotId = optionalText(params.dot_id), id = validMessageId(params.message_id) ? params.message_id : undefined
+    if (this.closed || ('dot_id' in params && !dotId) || ('message_id' in params && (!id || dotId))) return { ok: true, cancelled: false }
     const targetThreadId = dotId === undefined ? this.threadId : this.supervisor.abilities.dots.get(LOCAL_OWNER_ID, dotId)?.threadId
     if (targetThreadId === undefined) return { ok: true, cancelled: false }
-    const result = await this.supervisor.handlers['supervisor.turn.cancel']!(OWNER_CTX, { thread_id: targetThreadId }) as Record<string, unknown>
-    return { ok: true, cancelled: result.cancelled === true }
+    this.supervisor.threads.access(targetThreadId, LOCAL_OWNER_PRINCIPAL)
+    let cancelled = false
+    if (dotId === undefined) {
+      for (const [key, controller] of [...this.submitting]) {
+        if (controller.signal.aborted || (id !== undefined && key !== id)) continue
+        cancelled = true
+        controller.abort(new Error('Message cancelled.'))
+      }
+    }
+    return { ok: true, cancelled: this.supervisor.runner.cancel(targetThreadId, id) || cancelled }
   }
 
   async respond(params: Readonly<Record<string, unknown>>): Promise<JsonRpcPayload> {
@@ -1260,6 +1310,7 @@ export class LocalSuperagent {
     if (this.taskWatcher !== undefined) { clearInterval(this.taskWatcher); this.taskWatcher = undefined }
     this.knownAntigravitySessions.clear(); this.touchedSessions.clear(); this.remoteWorkspaces.clear()
     this.eventObservers.clear(); this.lastTaskStates.clear(); this.liveSteps = []
+    for (const controller of this.submitting.values()) controller.abort(new Error('Local Superagent closed.'))
     this.attachments.close()
     try { this.supervisor.close() } finally { this.db.close() }
   }

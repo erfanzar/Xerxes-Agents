@@ -14,12 +14,12 @@ export type AutopilotStatus = 'off' | AutopilotMode
 const HOUR = 3_600_000
 const DURATIONS: Readonly<Record<Exclude<AutopilotExpiryChoice, 'keep' | 'none'>, number>> = { '1h': HOUR, '8h': 8 * HOUR, '24h': 24 * HOUR, '7d': 7 * 24 * HOUR }
 
-export const AUTOPILOT_EXPLANATION = 'In Auto, XERXES can start, steer or stop tasks, message subagents, run commands, and write or edit files for private voice requests, job reviews, schedules and events in the enabled workspace. It can change a model for one session without changing defaults or credentials. It can answer task questions and continue plans or send them back for revision. Only people can decide permission requests other than eligible Plan ready cards. Watch only proposes actions.'
+export const AUTOPILOT_EXPLANATION = 'In Auto, Superagent can start, steer or stop tasks, message subagents, run commands, and write or edit files for private voice requests, job reviews, schedules and events in the enabled workspace. It can change a model for one session without changing defaults or credentials. It can answer task questions and continue plans or send them back for revision. Only people can decide permission requests other than eligible Plan ready cards. Watch only proposes actions.'
 export const AUTOPILOT_STILL_ASKS = 'Confirm is still required for risky actions, conversations with other people, and wakes involving Antigravity, swarms or another workspace. Job reviews, schedules and events still ask before setting or replacing a goal. World Watcher, Satrap, retried and unverified wakes also ask.'
 export const AUTOPILOT_ALL_NOTE = 'Covers every workspace, including ones you link later. Individual settings take priority.'
 export const AUTOPILOT_READ_ONLY_NOTE = 'Only the Hub owner can change Autopilot. This is how it is set now.'
 export const AUTOPILOT_INSTRUCTION_PLACEHOLDER = 'Keep going until the goal is done; take the recommended option'
-export const AUTOPILOT_COMPOSER_HINT = 'In Auto, XERXES acts for you at once on eligible work. If another person is in context, actions wait for Confirm.'
+export const AUTOPILOT_COMPOSER_HINT = 'In Auto, Superagent acts for you at once on eligible work. If another person is in context, actions wait for Confirm.'
 export const AUTOPILOT_EXPIRY_LAPSED_NOTE = 'The previous expiry has passed. Choose a new one before you save.'
 export const AUTOPILOT_THREAD_PREFIX = 'autopilot-'
 export const AUTOPILOT_THREAD_NOTE = 'Private to you. Autopilot\u2019s wake-ups, its replies and the actions waiting for your Confirm appear here.'

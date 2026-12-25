@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 import { parseSupervisorMessage, type SupervisorConfirmation, type SupervisorMessage } from '../src/client/hubParsers.js'
 import { isOpenCard, withRecords } from '../src/client/supervisorRecords.js'
+import { needsDecision } from '../src/desktop/renderer/supervisorAction.js'
 import { ThreadMessages, VISIBLE_EVENTS, noticeTone, threadItems } from '../src/desktop/renderer/SupervisorThread.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
@@ -61,6 +62,14 @@ test('only pending or confirming cards stay cards; every settled one is a record
   expect(isOpenCard(card('a', { state: 'pending' }))).toBe(true)
   expect(isOpenCard(card('a', { state: 'confirming' }))).toBe(true)
   for (const state of ['confirmed', 'cancelled', 'expired', 'failed'] as const) expect(isOpenCard(card('a', { state }))).toBe(false)
+})
+
+test('Autopilot actions never count as waiting for the owner, even while they run', () => {
+  for (const state of ['pending', 'confirming'] as const) {
+    expect(needsDecision(card('a', { state }))).toBe(false)
+    expect(needsDecision(card('a', { state, auto: false }))).toBe(true)
+  }
+  expect(needsDecision(card('a', { state: 'confirmed', auto: false }))).toBe(false)
 })
 
 test('a settled card is placed in the timeline at its own time, never piled under newer replies', () => {

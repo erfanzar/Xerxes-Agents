@@ -27,7 +27,6 @@ easy del = EasyDeL
 sat rap = Satrap
 sat raps = Satraps
 spectra x = spectrax
-prism core = PrismCore
 cloud code = Claude Code
 code x = Codex
 air pods = AirPods`

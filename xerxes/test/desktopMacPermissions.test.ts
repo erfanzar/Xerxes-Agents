@@ -7,19 +7,23 @@ import { expect, test } from 'bun:test'
 import { createBridge } from '../src/desktop/bridgeApi.js'
 import { MAC_PERMISSION_SETTINGS_URLS, asMacPermissionsState, macPermissionNoticeNeeded, type MacPermissionsResult, type MacPermissionsState } from '../src/desktop/macPermissionsShared.js'
 import { FOCUS_RECHECK_MS, createMacPermissions, macPermissionsChannels, readPermissionsDismissed, registerMacPermissionsIpc, writePermissionsDismissed, type MacPermissionsPort, type MediaAccessAnswer } from '../src/desktop/main/macPermissions.js'
+import { parseDriverGrants } from '../src/runtime/cuaDriverInstall.js'
 import { withTempDir } from './support/tempWorkspace.js'
 
 interface FakePort extends MacPermissionsPort {
-  trusted: boolean; screen: MediaAccessAnswer; microphone: MediaAccessAnswer; dismissed: boolean
+  /** CuaDriver's own grants; `screen` below is this app's. */
+  trusted: boolean; driverScreen: boolean; driverMissing: boolean; driverReads: number; screen: MediaAccessAnswer; microphone: MediaAccessAnswer; dismissed: boolean
   clock: number; readonly opened: string[]; readonly prompts: string[]; relaunched: number; screenRequestFails: boolean
 }
 
-function fakePort(patch: Partial<Pick<FakePort, 'trusted' | 'screen' | 'microphone' | 'dismissed' | 'platform'>> = {}): FakePort {
+function fakePort(patch: Partial<Pick<FakePort, 'trusted' | 'driverScreen' | 'screen' | 'microphone' | 'dismissed' | 'platform'>> = {}): FakePort {
   const port: FakePort = {
     platform: patch.platform ?? 'darwin', appLabel: 'Xerxes Agents', trusted: patch.trusted ?? true,
+    driverScreen: patch.driverScreen ?? true, driverMissing: false, driverReads: 0,
     screen: patch.screen ?? 'granted', microphone: patch.microphone ?? 'granted', dismissed: patch.dismissed ?? false,
     clock: 1_000_000, opened: [], prompts: [], relaunched: 0, screenRequestFails: false,
-    isTrustedAccessibilityClient(prompt) { if (prompt) port.prompts.push('accessibility'); return port.trusted },
+    readDriverGrants: async () => { port.driverReads += 1; return port.driverMissing ? 'missing' : { accessibility: port.trusted, screen: port.driverScreen } },
+    openDriverSetup: async () => { port.prompts.push('setup') },
     getMediaAccessStatus: media => (media === 'screen' ? port.screen : port.microphone),
     askForMicrophone: async () => { port.prompts.push('microphone'); port.microphone = 'granted'; return true },
     requestScreenCapture: async () => { port.prompts.push('screen'); if (port.screenRequestFails) throw new Error('capturer refused'); port.screen = 'denied' },
@@ -31,20 +35,35 @@ function fakePort(patch: Partial<Pick<FakePort, 'trusted' | 'screen' | 'micropho
 
 const statusOf = (state: MacPermissionsState, id: string) => state.items.find(i => i.id === id)
 
-test('each Electron answer maps onto one status, and a silent check never prompts', () => {
-  const port = fakePort({ trusted: false, screen: 'not-determined', microphone: 'restricted' }), permissions = createMacPermissions(port), state = permissions.check()
+test('the startup check never starts CuaDriver and never claims its permissions are off', () => {
+  const port = fakePort({ trusted: false, driverScreen: false }), state = createMacPermissions(port).check()
+  expect(port.driverReads).toBe(0); expect(state.notice).toBe(false)
+  for (const id of ['accessibility', 'screen']) expect(statusOf(state, id)?.status).toBe('unknown')
+})
+
+test('only a complete CuaDriver answer counts', () => {
+  expect(parseDriverGrants('{"accessibility":true,"screen_recording":true,"screen_recording_capturable":null}')).toEqual({ accessibility: true, screen: true })
+  expect(parseDriverGrants('{"accessibility":true,"screen_recording":true,"screen_recording_capturable":false}')).toEqual({ accessibility: true, screen: false })
+  for (const bad of ['', 'not json', '{"status":"unknown"}', '{"accessibility":true}', '[]']) expect(parseDriverGrants(bad)).toBe('unknown')
+})
+
+test('CuaDriver and Electron answers map onto one status each, and a check never prompts', async () => {
+  const port = fakePort({ trusted: false, driverScreen: false, screen: 'not-determined', microphone: 'restricted' }), permissions = createMacPermissions(port), state = await permissions.refresh()
   expect(state.platform).toBe('darwin')
   expect(statusOf(state, 'accessibility')?.status).toBe('denied')
-  expect(statusOf(state, 'screen')?.status).toBe('not_determined')
+  expect(statusOf(state, 'screen')?.status).toBe('denied')
+  expect(statusOf(state, 'app_screen')?.status).toBe('not_determined')
   expect(statusOf(state, 'microphone')?.status).toBe('denied')
   expect(port.prompts).toEqual([]); expect(port.opened).toEqual([])
-  port.trusted = true; port.screen = 'granted'; port.microphone = 'unknown'
-  const later = permissions.check()
+  port.trusted = true; port.driverScreen = true; port.screen = 'granted'; port.microphone = 'unknown'
+  const later = await permissions.refresh()
   expect(statusOf(later, 'accessibility')?.status).toBe('granted')
   expect(statusOf(later, 'screen')?.status).toBe('granted')
+  expect(statusOf(later, 'app_screen')?.status).toBe('granted')
   expect(statusOf(later, 'microphone')?.status).toBe('unknown')
   port.screen = 'denied'
-  expect(statusOf(permissions.check(), 'screen')?.status).toBe('denied')
+  const own = permissions.check()
+  expect(statusOf(own, 'app_screen')?.status).toBe('denied'); expect(statusOf(own, 'screen')?.status).toBe('granted')
 })
 
 test('automation, app management and full disk are unknown with a reason, never probed', () => {
@@ -59,43 +78,55 @@ test('automation, app management and full disk are unknown with a reason, never 
   expect(MAC_PERMISSION_SETTINGS_URLS.app_management).toBe('x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles')
 })
 
-test('a throwing Electron read reports unknown instead of failing the whole check', () => {
+test('a throwing read reports unknown instead of failing the whole check', async () => {
   const port = fakePort(); port.getMediaAccessStatus = () => { throw new Error('boom') }
-  const state = createMacPermissions(port).check()
-  expect(statusOf(state, 'screen')?.status).toBe('unknown')
+  const permissions = createMacPermissions(port), state = await permissions.refresh()
+  expect(statusOf(state, 'app_screen')?.status).toBe('unknown')
   expect(statusOf(state, 'accessibility')?.status).toBe('granted')
+  port.readDriverGrants = async () => { throw new Error('boom') }
+  expect(statusOf(await permissions.refresh(), 'accessibility')?.status).toBe('unknown')
 })
 
 test('off macOS every item is not_applicable, nothing is requestable, and actions are refused', async () => {
-  const port = fakePort({ platform: 'linux', trusted: false, screen: 'denied' }), permissions = createMacPermissions(port), state = permissions.check()
-  expect(state.platform).toBe('other'); expect(state.notice).toBe(false)
+  const port = fakePort({ platform: 'linux', trusted: false, screen: 'denied' }), permissions = createMacPermissions(port), state = await permissions.refresh()
+  expect(state.platform).toBe('other'); expect(state.notice).toBe(false); expect(port.driverReads).toBe(0)
   expect(state.items.every(i => i.status === 'not_applicable' && !i.can_request)).toBe(true)
   expect(await permissions.handle('open', { id: 'screen' })).toMatchObject({ ok: false, code: 'unsupported' })
   expect(port.opened).toEqual([])
 })
 
-test('the notice shows when Accessibility or Screen Recording is missing, hides when granted or dismissed', async () => {
+test('the notice shows when CuaDriver lacks Accessibility or Screen Recording, hides when granted or dismissed', async () => {
   const port = fakePort({ trusted: false }), permissions = createMacPermissions(port)
-  expect(permissions.check().notice).toBe(true)
-  port.trusted = true; port.screen = 'not-determined'; expect(permissions.check().notice).toBe(true)
-  port.screen = 'granted'; port.microphone = 'denied'; expect(permissions.check().notice).toBe(false)
-  port.trusted = false
+  expect((await permissions.refresh()).notice).toBe(true)
+  port.trusted = true; port.driverScreen = false; expect((await permissions.refresh()).notice).toBe(true)
+  port.driverScreen = true; port.screen = 'denied'; port.microphone = 'denied'; expect((await permissions.refresh()).notice).toBe(false)
+  port.trusted = false; await permissions.refresh()
   expect(await permissions.handle('dismiss', {})).toMatchObject({ ok: true, state: { dismissed: true, notice: false } })
   expect(port.dismissed).toBe(true)
   expect(await permissions.handle('remind', {})).toMatchObject({ ok: true, state: { dismissed: false, notice: true } })
   expect(macPermissionNoticeNeeded([{ id: 'screen', label: 'Screen Recording', status: 'unknown', required_for: 'x', settings_url: MAC_PERMISSION_SETTINGS_URLS.screen, can_request: false, detail: null }], false)).toBe(false)
 })
 
-test('focus re-checks are throttled and listeners hear only real changes', () => {
+test('focus re-checks are throttled, ask CuaDriver only until it is ready, and announce only real changes', async () => {
   const port = fakePort({ trusted: false }), permissions = createMacPermissions(port), heard: MacPermissionsState[] = []
   permissions.onChange(s => heard.push(s))
-  permissions.check(); expect(heard).toHaveLength(1)
+  await permissions.refresh(); expect(heard).toHaveLength(1)
   port.trusted = true; port.clock += 1_000
   expect(permissions.recheckOnFocus()).toBeNull(); expect(heard).toHaveLength(1)
   port.clock += FOCUS_RECHECK_MS
-  expect(permissions.recheckOnFocus()?.notice).toBe(false); expect(heard).toHaveLength(2)
+  expect(permissions.recheckOnFocus()).not.toBeNull()
+  expect((await permissions.refresh()).notice).toBe(false); expect(heard).toHaveLength(2); expect(port.driverReads).toBe(2)
   port.clock += FOCUS_RECHECK_MS
-  expect(permissions.recheckOnFocus()).not.toBeNull(); expect(heard).toHaveLength(2)
+  expect(permissions.recheckOnFocus()).not.toBeNull(); expect(heard).toHaveLength(2); expect(port.driverReads).toBe(2)
+})
+
+test('opening a granted driver pane rechecks for revocation on return, even inside the usual focus throttle', async () => {
+  const port = fakePort(), permissions = createMacPermissions(port)
+  await permissions.refresh(); await permissions.handle('open', { id: 'screen' })
+  port.driverScreen = false; permissions.recheckOnFocus()
+  await Bun.sleep(1)
+  expect(statusOf(permissions.current(), 'screen')).toMatchObject({ status: 'denied', can_request: true })
+  expect(port.driverReads).toBe(2)
 })
 
 test('open reaches only the allowlisted pane; unknown ids, extra keys and unknown actions are refused', async () => {
@@ -108,19 +139,25 @@ test('open reaches only the allowlisted pane; unknown ids, extra keys and unknow
   expect(port.opened).toEqual([MAC_PERMISSION_SETTINGS_URLS.screen])
 })
 
-test('request shows macOS prompts only where supported and falls back to the pane once answered', async () => {
-  const port = fakePort({ trusted: false, screen: 'not-determined', microphone: 'not-determined' }), permissions = createMacPermissions(port), first = permissions.check()
-  for (const id of ['accessibility', 'screen', 'microphone']) expect(statusOf(first, id)?.can_request).toBe(true)
-  for (const id of ['accessibility', 'microphone', 'screen']) await permissions.handle('request', { id })
-  expect(port.prompts).toEqual(['accessibility', 'microphone', 'screen']); expect(port.opened).toEqual([])
-  expect(await permissions.handle('request', { id: 'screen' })).toMatchObject({ ok: true, opened_settings: true })
-  expect(port.prompts).toEqual(['accessibility', 'microphone', 'screen']); expect(port.opened).toEqual([MAC_PERMISSION_SETTINGS_URLS.screen])
+test('request opens the setup window or a macOS prompt, and falls back to the pane once answered', async () => {
+  const port = fakePort({ trusted: false, driverScreen: false, screen: 'not-determined', microphone: 'not-determined' }), permissions = createMacPermissions(port), first = await permissions.refresh()
+  for (const id of ['accessibility', 'screen', 'app_screen', 'microphone']) expect(statusOf(first, id)?.can_request).toBe(true)
+  for (const id of ['accessibility', 'microphone', 'app_screen']) await permissions.handle('request', { id })
+  expect(port.prompts).toEqual(['setup', 'microphone', 'screen']); expect(port.opened).toEqual([])
+  expect(await permissions.handle('request', { id: 'app_screen' })).toMatchObject({ ok: true, opened_settings: true })
+  expect(port.opened).toEqual([MAC_PERMISSION_SETTINGS_URLS.app_screen])
+  port.trusted = true; port.driverScreen = true
+  expect(await permissions.handle('request', { id: 'screen' })).toMatchObject({ ok: true })
+  expect(port.prompts).toEqual(['setup', 'microphone', 'screen'])
+  port.driverMissing = true
+  const missing = await permissions.handle('request', { id: 'screen' })
+  expect(!missing.ok && missing.message).toContain('not installed yet'); expect(port.prompts).toHaveLength(3)
   for (const id of ['automation', 'full_disk']) expect(await permissions.handle('request', { id })).toMatchObject({ ok: false, code: 'unsupported' })
 })
 
 test('a failed screen request opens the pane instead', async () => {
   const port = fakePort({ screen: 'not-determined' }); port.screenRequestFails = true
-  expect(await createMacPermissions(port).handle('request', { id: 'screen' })).toMatchObject({ ok: true, opened_settings: true })
+  expect(await createMacPermissions(port).handle('request', { id: 'app_screen' })).toMatchObject({ ok: true, opened_settings: true })
   expect(port.opened).toEqual([MAC_PERMISSION_SETTINGS_URLS.screen])
 })
 
@@ -160,7 +197,7 @@ test('bridge: unknown actions never reach the host, pushed states are validated'
   expect(asMacPermissionsState(JSON.parse(JSON.stringify(good)))).toEqual(good)
 })
 
-test('"Don\'t remind me" persists in its own settings file and survives a bad file', () => withTempDir(async directory => {
+test('turning off the startup setup persists in its own settings file and survives a bad file', () => withTempDir(async directory => {
   const file = join(directory, 'desktop-permissions.json')
   expect(readPermissionsDismissed(file)).toBe(false)
   writePermissionsDismissed(file, true); expect(readPermissionsDismissed(file)).toBe(true)

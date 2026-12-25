@@ -120,7 +120,13 @@ test('local daemon Superagent opens, auto-selects local profile, runs God Agent 
   try {
     await server.start(); client = await connectRaw(socketPath)
 
+    expect(await client.call('superagent.open', { summary_only: true })).toEqual({ ok: true, working: false, pending_count: 0, config: null })
+    expect(seenModels).toHaveLength(0)
     const opened = await client.call('superagent.open', {}); expect(opened.ok).toBe(true); expect(typeof opened.hostname).toBe('string')
+    expect(await client.call('superagent.open', { summary_only: true })).toEqual({ ok: true, working: false, pending_count: 0, config: opened.config })
+    const preview = await client.call('superagent.open', { summary_only: true, screen_preview: true })
+    expect(preview.screen_ticket).toEqual(expect.any(String))
+    expect(preview.messages).toBeUndefined()
     expect(opened.config).toEqual({ profile: 'openrouter', model: 'anthropic/claude-sonnet-4', effort: null }); expect(opened.working).toBe(false)
     expect(Array.isArray(opened.workspaces)).toBe(true)
     expect((opened.workspaces as Array<{ id: string; project_dir: string }>)[0]).toMatchObject({ id: 'local', project_dir: root })
@@ -129,6 +135,8 @@ test('local daemon Superagent opens, auto-selects local profile, runs God Agent 
     await expect(client.call('superagent.config', { profile: 'nonexistent', model: 'foo' })).rejects.toThrow('No provider profile')
     const cfgRes = await client.call('superagent.config', { profile: 'Gemini', model: 'gemini-2.5-pro', effort: null })
     expect(cfgRes).toEqual({ ok: true, config: { profile: 'Gemini', model: 'gemini-2.5-pro', effort: null } })
+    const changed = await client.call('superagent.open', { summary_only: true, screen_preview: true })
+    expect(changed.screen_ticket).not.toBe(preview.screen_ticket)
     expect(client.notifications.some(n => n.method === 'superagent_event' && n.params.kind === 'config')).toBe(true)
 
     const sent = await client.call('superagent.send', { text: 'Read README, save preference (Prefer Bun tests.), create schedule/job, and propose hub.status.' })

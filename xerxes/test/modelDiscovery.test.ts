@@ -295,6 +295,17 @@ test("model discovery preserves provider-reported context metadata", async () =>
   ).toEqual([{ id: "camel", contextLimit: 32_768 }]);
 });
 
+test('model discovery reads image support only when the server states it', () => {
+  expect(modelCatalogFromResponse({ data: [
+    { id: 'flag-off', vision: false }, { id: 'nested-on', capabilities: { vision: true } },
+    { id: 'list-wins', vision: true, input_modalities: ['text'] },
+    { id: 'openrouter', architecture: { input_modalities: ['text', 'image'] } }, { id: 'silent' },
+  ] })).toEqual([
+    { id: 'flag-off', imageInput: false }, { id: 'nested-on', imageInput: true }, { id: 'list-wins', imageInput: false },
+    { id: 'openrouter', imageInput: true }, { id: 'silent' },
+  ])
+})
+
 test('anthropic-transport and versioned-root providers build the right discovery URL', () => {
   expect(modelDiscoveryEndpoint('https://api.minimaxi.com/anthropic', 'minimax-cn'))
     .toBe('https://api.minimaxi.com/anthropic/v1/models')

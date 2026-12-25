@@ -36,7 +36,7 @@ const view = (state: HubState, extra: Partial<SupervisorViewProps> = {}) => rend
 }))
 
 test('the owner with an active workspace gets an Autopilot thread switch with the pending-card badge', () => {
-  expectMarkupContainsAll(view(hub()), ['aria-label="XERXES view"', 'aria-label="1 waiting for you"', 'aria-label="Message to XERXES"'])
+  expectMarkupContainsAll(view(hub()), ['aria-label="Superagent view"', 'aria-label="1 waiting for you"', 'aria-label="Message to Superagent"'])
   expect(autopilotPendingCount(hub())).toBe(1)
 })
 
@@ -44,7 +44,7 @@ test('open, the thread shows pending cards with Confirm/Cancel and auto cards as
   const html = view(hub({ thread: { messages: [{ id: 'm1', role: 'system', text: 'Autopilot: woke for a question in “Fix tests”.', at: new Date().toISOString(), source: 'text' }] } }), { autopilotThreadOpen: true })
   expectMarkupContainsAll(html, ['aria-label="Autopilot activity"', 'class="xevent" data-tone="autopilot"', 'Autopilot: woke for a question', '>Confirm<', '>Cancel<', 'Task update sent automatically', 'Steer it', '<button type="button" aria-pressed="false">Chat</button>'])
   expect(html).not.toContain('Done automatically on behalf of Ann.')
-  expect(html).not.toContain('aria-label="Message to XERXES"')
+  expect(html).not.toContain('aria-label="Message to Superagent"')
   expect(html.match(/<article class="action-card/g)).toHaveLength(1)
   expect(html).toMatch(/<button type="button" aria-pressed="true">Activity/)
 })
@@ -52,15 +52,15 @@ test('open, the thread shows pending cards with Confirm/Cancel and auto cards as
 test('a non-owner never gets the view', () => {
   const state = hub({ canEdit: false }), html = view(state, { autopilotThreadOpen: true })
   expect(autopilotThreadAvailable(state)).toBe(false)
-  expect(html).not.toContain('aria-label="XERXES view"'); expect(html).not.toContain('waiting for you')
-  expect(html).toContain('aria-label="Message to XERXES"')
+  expect(html).not.toContain('aria-label="Superagent view"'); expect(html).not.toContain('waiting for you')
+  expect(html).toContain('aria-label="Message to Superagent"')
 })
 
 test('no view without a known signed-in user, without an active workspace, or after the Hub said not_found', () => {
   for (const s of [hub({ self: undefined }), hub({ rows: [row({ active: false })], thread: { confirmations: [] } }), hub({ thread: { phase: 'hidden' } })]) {
     expect(autopilotThreadAvailable(s)).toBe(false)
   }
-  expect(view(hub({ thread: { phase: 'hidden' } }), { autopilotThreadOpen: true })).not.toContain('aria-label="XERXES view"')
+  expect(view(hub({ thread: { phase: 'hidden' } }), { autopilotThreadOpen: true })).not.toContain('aria-label="Superagent view"')
   expect(autopilotThreadAvailable(hub({ rows: [row({ active: false })] }))).toBe(true)
 })
 

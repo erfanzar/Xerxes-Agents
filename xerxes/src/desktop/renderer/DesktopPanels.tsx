@@ -763,7 +763,7 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
 export function scheduleOptions(current: string) {
   const presets = ['0 8 * * 1-5', '0 2 * * *', '0 * * * *', ...scheduleStarters.map(i => i.schedule)]
   if (!presets.includes(current)) presets.unshift(current)
-  return [...new Set(presets)].map(value => ({ value, label: value === '0 * * * *' ? 'Every hour' : cronInEnglish(value) || 'Custom expression' }))
+  return [...new Set(presets)].map(value => ({ value, label: cronInEnglish(value) || 'Custom expression' }))
 }
 
 function SchedulesPanel({ snap }: { snap: Snapshot }): ReactElement {

@@ -1,0 +1,59 @@
+/* One floating surface: request, filters, tasks, footer. Colours come from the workspace's look. */
+* { box-sizing: border-box }
+:root { --hover: color-mix(in srgb, var(--x-title) 7%, transparent) }
+body { margin: 0; overflow: hidden; background: var(--x-popover); color: var(--x-title); font: 13px/1.35 -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; user-select: none }
+main { height: 100vh; display: flex; flex-direction: column }
+svg { flex: none }
+p { margin: 0 }
+.space { flex: 1 }
+.hint { color: var(--x-meta); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+
+form, nav, footer, button, .scope { display: flex; align-items: center }
+form, nav, footer { flex: none; -webkit-app-region: drag }
+input, button, .scope { -webkit-app-region: no-drag }
+
+button, select { height: 28px; border: 0; background: transparent; color: var(--x-secondary); font: inherit; font-size: 12px; cursor: pointer }
+button { gap: 6px; padding: 0 10px; border-radius: 999px; font-weight: 500; white-space: nowrap }
+button:hover:enabled { background: var(--hover); color: var(--x-title) }
+button:disabled, select:disabled { opacity: .5; cursor: default }
+button:focus-visible, .scope:focus-within:has(:focus-visible) { outline: 2px solid var(--x-focus); outline-offset: -2px }
+.round { width: 30px; height: 30px; padding: 0; justify-content: center; flex: none }
+
+form { height: 60px; padding: 0 12px 0 18px; gap: 4px; border-bottom: 1px solid var(--x-divider) }
+form > svg { color: var(--x-accent); margin-right: 8px }
+input { flex: 1; min-width: 0; height: 100%; padding: 0; margin-right: 8px; border: 0; outline: none; background: transparent; color: var(--x-title); font: inherit; font-size: 18px; user-select: text }
+input::placeholder { color: var(--x-meta); opacity: 1 }
+.send:enabled, .send:hover:enabled { background: var(--x-accent); color: var(--x-on-accent) }
+
+nav { height: 44px; padding: 0 12px; gap: 2px }
+nav button[aria-pressed=true] { background: var(--hover); color: var(--x-title) }
+.count { color: var(--x-meta); font-weight: 400 }
+
+.tasks { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 8px }
+.task { width: 100%; height: 36px; padding: 0 12px; gap: 10px; border-radius: 8px; color: var(--x-title); font-size: 13px; font-weight: 400 }
+.task bdi { flex: 1; min-width: 0; text-align: left }
+.task bdi, small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+small { flex: none; max-width: 160px; color: var(--x-meta); font-size: 12px }
+.dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--x-dot-working, var(--x-working)) }
+.dot[data-state=waiting] { background: var(--x-dot-needs, var(--x-needs-text)) }
+.dot[data-state=failed] { background: var(--x-dot-failed, var(--x-failed-text)) }
+.state { flex: none; font-size: 12px }
+.state[data-state=waiting] { color: var(--x-needs-text) }
+.state[data-state=failed], [role=alert] { color: var(--x-failed-text) }
+.notice { padding: 8px 12px; color: var(--x-secondary); user-select: text }
+.notice[role=alert] { color: var(--x-failed-text) }
+.empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--x-secondary) }
+
+footer { height: 44px; padding: 0 12px; gap: 10px; border-top: 1px solid var(--x-divider) }
+.scope { flex: none; position: relative; height: 28px; border-radius: 999px; color: var(--x-secondary) }
+.scope:hover:not(:has(:disabled)) { background: var(--hover) }
+.scope > svg { position: absolute; left: 10px; pointer-events: none }
+.scope > svg:last-child { left: auto; right: 10px }
+select { appearance: none; outline: none; padding: 0 26px 0 30px; border-radius: inherit; font-weight: 500 }
+option { background: var(--x-popover); color: var(--x-title) }
+
+@media (forced-colors: active) {
+  form:focus-within { outline: 1px solid Highlight; outline-offset: -1px }
+  .dot { forced-color-adjust: none }
+}

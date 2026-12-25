@@ -28,6 +28,7 @@ import type { PermissionMode } from '../streaming/permissions.js';
 import type { SwarmMemberActivitySnapshot } from '../swarm/index.js';
 import type { ChatMessage } from '../types/messages.js';
 import type { JsonObject } from '../types/toolCalls.js';
+import { readTurnOutcome } from '../types/turnOutcome.js';
 import type { AcpPromptResourceInput } from './acpBridgeHost.js';
 import type { LocalProviderSelection } from './remoteProviderBindings.js';
 import type { DaemonSession, DaemonTranscriptMessage, SavedDaemonSession } from './runtime.js';
@@ -385,6 +386,7 @@ export function sessionPayload(session: DaemonSession, contextLimit: number, cos
   requestedHistory?: number, historySession: DaemonSession = session, resolvedTodos?: readonly Record<string, unknown>[],
   inflightChronology?: { readonly messages: Array<DaemonSession['messages'][number]>; readonly toolExecutions: Array<Record<string, unknown>> }): JsonRpcPayload {
   const title = lazyTitleGenerator().displayTitle(optionalString(session.metadata.title) ?? '') || undefined;
+  const lastStop = readTurnOutcome(session.messages.at(-1)?.turn_outcome)?.reason;
   const subagentSnapshots = subagentSnapshotPanelPayloads(session.metadata);
   const transcript = projectTranscriptForPayload(requestedHistory === undefined ? historySession.messages : []); const goal = lazyGoalDomain().getGoal(session.metadata, session.id);
   const firstUser = session.messages.find(m => m.role === 'user'); return { id: session.id, key: session.sessionKey, ...sessionHierarchyPayload(session.metadata),
@@ -407,6 +409,7 @@ export function sessionPayload(session: DaemonSession, contextLimit: number, cos
     total_tokens: session.totalInputTokens + session.totalOutputTokens, ...sessionRuntimeTelemetryPayload(session.extra.runtime_telemetry),
     ...(costUsd === undefined ? {} : { cost_usd: costUsd }), mcp_status: mcpStatus,
     context_tokens: sessionContextTokens(session, session.model), context_limit: contextLimit, max_context: contextLimit, ...sessionCallsPayload(session),
+    ...(lastStop ? { last_stop_reason: lastStop } : {}),
     cancel_requested: session.cancelRequested, last_active: session.lastActive / 1000, status: session.status }; }
 const nonNegMetric = (r: Record<string, unknown>, k: string): number => typeof r[k] === 'number' && Number.isFinite(r[k]) && r[k] >= 0 ? r[k] : 0;
 export function sessionCacheTokens(session: DaemonSession): { readonly read: number; readonly write: number } {

@@ -85,7 +85,8 @@ test('named-account identity reaches auxiliary and SSH-relay client factories to
 test('all daemon profile rebuilds pass account sessions as factory options, not wire overrides', async () => {
   const source = await Bun.file(new URL('../src/cli.ts', import.meta.url)).text()
   const calls = source.split('\n').filter(l => l.includes('createLlmClient(') && l.includes('profile.api_key'))
-  expect(calls.length).toBeGreaterThanOrEqual(6)
+  // Mid-turn compaction reuses the already gated client; it must not rebuild a session default.
+  expect(calls.map(call => call.trim().split(':')[0]).sort()).toEqual(['fallback', 'planner', 'route', 'swarmWorker', 'turn'])
   for (const call of calls) expect(call).toContain('profileSessionOptions(profile)')
   expect(source).not.toContain('...oauthSessions,')
 })

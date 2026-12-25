@@ -22,7 +22,7 @@ output. No new destination trust is persisted. Existing TUI review uses the same
 extracted public inventory parser.
 
 Native acceptance used the packaged desktop main/preload/renderer, a production
-local CLI daemon, and a real SSH tunnel to an isolated daemon on n_server_spot_m.
+local CLI daemon, and a real SSH tunnel to an isolated daemon on `remote.example` (placeholder).
 The remote bootstrap address was injected; the managed installer was not exercised.
 A local synthetic HTTP provider accepted the first saved key, then the replacement
 key without another review. Revocation prevented another provider call; the same
@@ -34,7 +34,7 @@ All task-owned native test processes were stopped afterward; user daemons and
 active work were not restarted.
 
 Evidence is saved outside the repository at
-`/Users/erfan/Documents/Projects/xerxes-desktop-verification/desktop-provider-continuity-2026-09-21/`:
+`~/Documents/Projects/xerxes-desktop-verification/desktop-provider-continuity-2026-09-21/`:
 
 - `gui-result.json`: native-path assertions and preserved session ID.
 - `requests.json`: sanitized first/rotated credential labels only.

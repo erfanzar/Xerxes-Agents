@@ -80,13 +80,13 @@ describe('Chromium performance switches', () => {
 describe('Startup surface planner (lazy multi-view restoration)', () => {
   test('deduplicates accumulated views and boots only the active surface per OS window group', () => {
     const saved: SavedWindow[] = [
-      savedLocal('/repo/xerxes', 's1'),
-      savedLocal('/repo/eyvan', 's2'),
-      savedRemote('tpu', '198.51.100.25', '/home/erfan/src/', 'r1'),
-      savedLocal('/repo/xerxes', 's3'),
-      savedLocal('/repo/xerxes', 's3'), // duplicate local session
-      savedRemote('tpu', '198.51.100.25', '/home/erfan/src', 'r1'), // duplicate remote session (trailing slash normalized)
-      savedLocal('/repo/eyvan', 's-active', { active: true }),
+      savedLocal('/repo/demo-project', 's1'),
+      savedLocal('/repo/demo-other-project', 's2'),
+      savedRemote('demo-remote', '198.51.100.25', '/home/demo/src/', 'r1'),
+      savedLocal('/repo/demo-project', 's3'),
+      savedLocal('/repo/demo-project', 's3'), // duplicate local session
+      savedRemote('demo-remote', '198.51.100.25', '/home/demo/src', 'r1'), // duplicate remote session (trailing slash normalized)
+      savedLocal('/repo/demo-other-project', 's-active', { active: true }),
     ]
     const plans = planStartupSurfaces(saved)
     expect(plans).toHaveLength(1)

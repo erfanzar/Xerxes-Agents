@@ -9,7 +9,7 @@ import { initialHubState, initialSupervisorConfig, type HubState } from '../src/
 import { ActionConfirmationCard } from '../src/desktop/renderer/ActionConfirmationCard.js'
 import { SidebarViews } from '../src/desktop/renderer/App.js'
 import { clearLegacyHubUrl } from '../src/desktop/renderer/hubPrefs.js'
-import { CONNECT_HUB_TITLE, ConnectHub, SUPERVISOR_OLD_HUB, SignInFailed, SupervisorView, modelChipText, type SupervisorViewProps } from '../src/desktop/renderer/SupervisorPage.js'
+import { CONNECT_HUB_TITLE, ConnectHub, ConnectionPanel, SUPERVISOR_OLD_HUB, SignInFailed, SupervisorView, modelChipText, type SupervisorViewProps } from '../src/desktop/renderer/SupervisorPage.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
 const noop = (): void => {}
@@ -47,18 +47,18 @@ test('outside the desktop app the tab says so instead of offering a setup', () =
 test('a failed sign-in offers Try again, or Pair again when the Hub refused this desktop', () => {
   const retry = renderToStaticMarkup(createElement(SignInFailed, { message: 'The Hub did not answer: timeout', denied: false, onRetry: noop, onSignInAgain: noop, onOpenSettings: noop }))
   expectMarkupContainsAll(retry, ['role="alert"', 'The Hub did not answer: timeout', '>Try again<'])
-  notContainsAll(retry, ['Pair this desktop again', 'Use Local XERXES'])
+  notContainsAll(retry, ['Pair this desktop again', 'Use Local Superagent'])
   const denied = renderToStaticMarkup(createElement(SignInFailed, { message: 'pairing expired', denied: true, onRetry: noop, onSignInAgain: noop, onOpenSettings: noop, onUseLocal: noop }))
-  expectMarkupContainsAll(denied, ['Pair this desktop again', '>Use Local XERXES<'])
+  expectMarkupContainsAll(denied, ['Pair this desktop again', '>Use Local Superagent<'])
   expect(denied).not.toContain('>Try again<')
 })
 
 test('switching hosts does not advertise local dashboards on a Hub', () => {
-  const html = view(ready(), { onSwitchHost: noop })
-  expectMarkupContainsAll(html, ['aria-label="Superagent host"', 'aria-pressed="true">Hub<'])
-  expect(html).toMatch(/aria-label="Connection"><div class="xseg xmode"/)
-  expect(html).toMatch(/aria-label="Hub settings"[^>]*>.*?<\/button><\/div><\/header>/)
-  notContainsAll(html, ['>Satraps<', '>Inbox<', '>Watches<', '>Jobs<'])
+  const panel = (isLocal: boolean, onSwitchHost?: () => void) => renderToStaticMarkup(createElement(ConnectionPanel, { isLocal, live: true, label: 'hub.example.ts.net', note: undefined, onSwitchHost, onOpenSettings: noop }))
+  expectMarkupContainsAll(panel(false, noop), ['aria-label="Superagent host"', 'aria-pressed="true">Hub<', 'hub.example.ts.net', 'Connected', 'Hub &amp; phone settings'])
+  expect(panel(true, noop)).toContain('aria-pressed="true">Local<')
+  expect(panel(false)).not.toContain('aria-label="Superagent host"')
+  notContainsAll(view(ready(), { onSwitchHost: noop }), ['>Home<', '>Satraps<', '>Inbox<', '>Watches<', '>Jobs<'])
 })
 
 test('the old env-var instructions are gone; an old Hub gets a plain update notice', () => {
@@ -67,10 +67,13 @@ test('the old env-var instructions are gone; an old Hub gets a plain update noti
   expect(html).not.toContain('XERXES_HUB_SUPERVISOR')
 })
 
-test('the header shows the model chip with model and effort, and a Model button', () => {
+test('the model lives in the composer only, and the header has one Controls button', () => {
   const html = view(ready())
-  expectMarkupContainsAll(html, ['title="Model: model-a · high"', '<span class="xpill__value">model-a · high</span>', '>Model<', 'aria-expanded="false"'])
-  expect(html).not.toContain('aria-label="XERXES model" aria-busy')
+  expectMarkupContainsAll(html, ['title="Model: model-a · high"', '>Controls<', 'aria-expanded="false"'])
+  expect(html.match(/<span>model-a · high<\/span>/g)).toHaveLength(1)
+  const header = html.slice(html.indexOf('<header'), html.indexOf('</header>'))
+  notContainsAll(header, ['model-a', '>Model<', '>Safety<'])
+  expect(html).not.toContain('aria-label="Superagent model" aria-busy')
 })
 
 test('the model chip states: unconfigured, offline, loading, unavailable, no effort', () => {
@@ -85,10 +88,10 @@ test('the model chip states: unconfigured, offline, loading, unavailable, no eff
 test('an unconfigured XERXES keeps logs unobstructed, opens the chooser via modal, disables the composer and never mentions env vars', () => {
   const state = ready({ supervisorConfig: { ...initialSupervisorConfig(), phase: 'ready', status: 'unconfigured', canEdit: true } })
   const closedHtml = view(state)
-  notContainsAll(closedHtml, ['aria-label="XERXES model"', 'class="supervisor__panel"', 'XERXES_HUB_SUPERVISOR'])
-  expectMarkupContainsAll(closedHtml, ['XERXES has no model yet', '>Choose model<', 'Choose a model first'])
-  expect(closedHtml).toMatch(/<button[^>]*aria-label="Send to XERXES"[^>]*disabled=""/)
-  expectMarkupContainsAll(view(state, { chooserOpen: true }), ['aria-label="XERXES model"', 'XERXES has no model yet', '>Close<'])
+  notContainsAll(closedHtml, ['aria-label="Superagent model"', 'class="supervisor__panel"', 'XERXES_HUB_SUPERVISOR'])
+  expectMarkupContainsAll(closedHtml, ['Superagent has no model yet', '>Choose model<', 'Choose a model first'])
+  expect(closedHtml).toMatch(/<button[^>]*aria-label="Send to Superagent"[^>]*disabled=""/)
+  expectMarkupContainsAll(view(state, { chooserOpen: true }), ['aria-label="Superagent model"', 'Superagent has no model yet', '>Close<'])
   const machinesHtml = view(ready({
     machines: { phase: 'ready', list: [
       { id: 'off', label: 'Offline Box', health: 'offline', readOnly: false, modelsSupported: false, workspaceIds: [] },
@@ -125,8 +128,8 @@ test('returning to Superagent restores elapsed time despite later actions and qu
 
 test('Superagent shares message dictation, shortcuts and stop control, and respects an unconfigured model', () => {
   const chat = view(ready())
-  expectMarkupContainsAll(chat, ['aria-label="Dictate"', 'aria-keyshortcuts=', 'aria-label="Send to XERXES"'])
-  expect(view(ready({ supervisor: { ...ready().supervisor, working: true } }), { onCancel: async () => true })).toContain('aria-label="Stop XERXES"')
+  expectMarkupContainsAll(chat, ['aria-label="Dictate"', 'aria-keyshortcuts=', 'aria-label="Send to Superagent"'])
+  expect(view(ready({ supervisor: { ...ready().supervisor, working: true } }), { onCancel: async () => true })).toContain('aria-label="Stop Superagent"')
   expect(view(ready({ supervisorConfig: { ...configured, status: 'unconfigured' } }))).not.toContain('aria-label="Dictate"')
 })
 
@@ -137,7 +140,7 @@ test('a XERXES reply is never a scroll box inside the conversation', async () =>
 test('the XERXES toolbar adapts to its content width with sidebars open', async () => {
   expectMarkupContainsAll(await Bun.file(new URL('../src/desktop/renderer/atelier.css', import.meta.url)).text(), [
     '.supervisor{display:flex;flex-direction:column;flex:1 1 auto;min-width:0;min-height:0;overflow:hidden;container-type:inline-size}',
-    '@container (max-width:980px){.xpill__value{display:none}.supervisor__hub{max-width:28px}.supervisor__hubname{display:none}}',
+    '@container (max-width:980px){.xpill__value{display:none}}',
   ])
 })
 
@@ -195,10 +198,9 @@ test('card states are honest: failed shows the error, expired offers no buttons,
 })
 
 test('only actionable Superagent confirmations get the response contour', () => {
-  const card = (state: 'pending' | 'confirming' | 'confirmed' | 'cancelled' | 'failed' | 'expired', canAct = true, auto = false) =>
-    renderToStaticMarkup(createElement(ActionConfirmationCard, { item: { id: 'confirm', tool: 'task.stop', summary: 'Stop it', targets: [], state, auto }, canAct, onRespond: noop }))
+  const card = (state: 'pending' | 'confirming' | 'confirmed' | 'cancelled' | 'failed' | 'expired', canAct = true) =>
+    renderToStaticMarkup(createElement(ActionConfirmationCard, { item: { id: 'confirm', tool: 'task.stop', summary: 'Stop it', targets: [], state }, canAct, onRespond: noop }))
   expect(card('pending')).toContain('decision-edge')
   expect(card('pending', false)).not.toContain('decision-edge')
-  expect(card('pending', true, true)).not.toContain('decision-edge')
   for (const state of ['confirming', 'confirmed', 'cancelled', 'failed', 'expired'] as const) expect(card(state)).not.toContain('decision-edge')
 })

@@ -17,7 +17,7 @@ test('empty storage gets exactly the editable spellings and corrections', () => 
     ...['artimus', 'artimuses', 'art miss', 'artem is', 'artemiss', 'artemys'].map(x => `${x} = Artemis`),
     ...['zerxes', 'zerk sees', 'zirk sees', 'zerkses', 'xer xes'].map(x => `${x} = Xerxes`),
     'easy dell = EasyDeL', 'easy del = EasyDeL', 'sat rap = Satrap', 'sat raps = Satraps', 'spectra x = spectrax',
-    'prism core = PrismCore', 'cloud code = Claude Code', 'code x = Codex', 'air pods = AirPods']
+    'cloud code = Claude Code', 'code x = Codex', 'air pods = AirPods']
   const prefs = readVoicePreferences()
   expect(prefs.dictionary.split('\n')).toEqual(lines)
   for (const line of lines) {

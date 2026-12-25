@@ -10,10 +10,11 @@ source: https://raw.githubusercontent.com/NousResearch/hermes-agent/main/skills/
 
 # Computer Use (Xerxes native tool)
 
-Xerxes's native `computer_use` tool drives the desktop through a
-host-configured privileged desktop backend. If no backend is configured, the
-tool is unavailable; do not simulate its results. All actions below go through
-that single tool.
+Xerxes's native `computer_use` tool drives the desktop through CuaDriver, which
+Xerxes installs automatically on macOS. It is the only way to control the
+screen: do not script the UI from a shell with `osascript`, `cliclick`,
+`screencapture` or similar. If the tool reports that CuaDriver is not ready or
+lacks a macOS permission, tell the user what it says; do not simulate results.
 
 ## Actions
 
@@ -51,28 +52,33 @@ after any UI change, so re-capture before the next targeted action.
 
 ## Scope and focus discipline
 
-- Scope captures to one app (`app="Chrome"`); it is less noisy and does not
-  enumerate the user's other windows.
-- Use `list_apps` to find running apps and `focus_app` to route input; avoid
-  raising windows or switching virtual desktops unless the task requires it.
-- The user may be actively using the machine. Do not grab focus, move their
-  cursor, or pop windows to the front without need.
+- Scope captures to one app (`app="Chrome"`). A named capture never launches
+  an app. If a capture warns that another window of that app was selected,
+  verify the intended window before acting. A desktop-only image is for
+  inspection; capture a specific window before sending input.
+- Prefer background work. Xerxes can deliver an approved input in the foreground
+  if it cannot be sent in the background. Do not pass a delivery mode yourself.
+- If the app is missing, has no usable window, or needs visible focus, use
+  `focus_app(app="…")` once. It can open or raise the app. Follow it with a named
+  `capture` and verify the window, document or tab before continuing. Never assume
+  a successful launch opened the requested document.
+- The user can work in another app. Do not ask for an idle Mac by default. Yield
+  if they take over the target. Do not use global keys to switch apps or Spaces.
 
 ## Field-tested macOS notes
 
-- The `type` action can fail with AppleScript error -2700 on some setups. Fall
-  back to the shell/terminal tool running System Events keystroke synthesis,
-  for example:
-  `osascript -e 'tell application "System Events" to keystroke "hello"'` or
-  `osascript -e 'tell application "System Events" to key code 126'` for special
-  keys.
+- Accessibility and Screen Recording belong to CuaDriver, not to Xerxes or the
+  terminal. Desktop shows a setup window; without Desktop, CuaDriver shows its
+  own guide. Only the user can grant access. This does not turn on Screen control
+  in Xerxes. If it is off, stop and ask the user. Never grant or approve a step
+  for them.
 - Accessibility element extraction can come back empty (some apps expose no
   tree). Read the content you need from the screenshot capture (`mode="vision"`
   or the `som` image) instead, then act on coordinates.
 - Prefer element-index targeting over raw pixel coordinates whenever elements
   are available; coordinates are the last resort, not the default.
-- Use the host's idiomatic modifiers: `command+s`, `command+tab` on macOS;
-  `ctrl+s`, `alt+tab` on Windows/Linux. When unsure, capture and read the
+- Use the host's idiomatic modifiers: `command+s` on macOS; `ctrl+s` on
+  Windows/Linux. When unsure, capture and read the
   app's menu hints.
 
 ## Safety — hard rules
@@ -102,10 +108,13 @@ after any UI change, so re-capture before the next targeted action.
 
 | Symptom | Remedy |
 |---|---|
-| `type` fails with AppleScript error -2700 (macOS) | Use the shell tool with `osascript` System Events `keystroke`/`key code` as above |
-| Element list is empty or stale | Re-capture; if extraction stays empty, work from the screenshot pixels |
-| Click had no effect | Verify with a fresh capture, then retry once; if it still fails, try `set_value` for fields or the app's own menu/keyboard path |
-| Capture shows "no on-screen window" | `focus_app` the target first, or ask the user to bring the window up; on remote/headless hosts there may be no interactive desktop |
+| CuaDriver is not installed or lacks permission | Tell the user what the error says; do not switch to shell scripting |
+| Outcome is `unknown`, `suspected_noop`, or `capture_after` failed | Do not assume success or repeat the input. If still authorized, check the intended window with a fresh capture |
+| Element list is empty or stale | Re-capture; only use pixels from a valid screenshot of the intended window |
+| No usable window | Check the name with `list_apps`, use `focus_app` once and capture again. If the intended document is still missing, report that specific blocker |
+| Background input is unsupported | Inspect the window. Prefer a verified element. If the task needs visible control, use `focus_app` and a fresh named capture before deciding what remains to do |
+| Repeated scrolling shows the same content | Stop scrolling. Use Find or follow the named AX capture's `element` and `text_offset` hint to read the next page |
+| Consent or user activity changed | Stop and yield to the user; a pending input may already have been delivered |
 | App swallows synthetic input | Write content to the file with file tools and let the app reload it, or use the app's CLI interface; do not loop retries against a surface that verifiably discards synthetic input |
 
 ## Verification

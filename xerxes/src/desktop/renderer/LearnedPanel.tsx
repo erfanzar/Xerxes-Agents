@@ -9,6 +9,8 @@ import { DecisionEdge } from './DecisionEdge.js'
 import { AgentOrb } from './AgentOrb.js'
 import { WorkspaceMessage } from './WorkspaceLibrary.js'
 import { T3Icon } from './T3Icons.js'
+import { LearnWorkflow } from './LearnWorkflow.js'
+import { profileAvailable } from './profileClient.js'
 
 type Actions = Pick<Store, 'refreshLearning' | 'reviewLearning' | 'reviewAllLearning' | 'openLearning'>
 interface ReviewProps { readonly snap: Snapshot; readonly actions: Actions }
@@ -122,7 +124,7 @@ export function ProposalCard({ stored, snap, actions }: ReviewProps & { stored: 
   const review = <button type="button" className="btn btn--solid" aria-expanded={expanded} aria-controls={previewId} onClick={() => setExpanded(!expanded)}>{expanded ? 'Hide content' : 'Review'}</button>
   return <article className="learned-card learned-proposal" tabIndex={-1} data-learning-proposal={stored.id} aria-label={`${proposalKindLabel(p.kind)}: ${p.target}`}>
     <ProposalSummary proposal={p} status={stored.status} snap={snap}>
-      {stored.status === 'pending' ? <LearningReviewControls target="proposal" id={stored.id} snap={snap} actions={actions}>{review}</LearningReviewControls> : review}
+      {stored.status === 'pending' && (stored.trigger !== 'user_workflow' || (expanded && profileAvailable(snap))) ? <LearningReviewControls target="proposal" id={stored.id} snap={snap} actions={actions}>{review}</LearningReviewControls> : review}
     </ProposalSummary>
     <div className="learning-preview" id={previewId} hidden={!expanded}>
       <div>Target: <code>{p.target}</code></div>
@@ -171,7 +173,7 @@ export function LearnedLessons({ snap, actions }: ReviewProps): ReactElement {
   })}</section>
 }
 
-export function LearnedPanel({ snap, actions = store }: { snap: Snapshot; actions?: Actions }): ReactElement {
+export function LearnedPanel({ snap, actions = store }: { snap: Snapshot; actions?: Actions & Pick<Store, 'previewWorkflow' | 'proposeWorkflow'> }): ReactElement {
   const pendingProposals = snap.learningCounts?.pending_proposals ?? 0, pendingLessons = snap.learningCounts?.pending_lessons ?? 0
   const [tab, setTab] = useState<'proposals' | 'lessons'>(() => !snap.learningProposalId && !pendingProposals && pendingLessons ? 'lessons' : 'proposals'), [confirmApproveAllProposals, setConfirmApproveAllProposals] = useState(false)
   const root = useRef<HTMLDivElement>(null), focusedRequest = useRef(''), picked = useRef(false)
@@ -187,9 +189,10 @@ export function LearnedPanel({ snap, actions = store }: { snap: Snapshot; action
     if (card) { focusedRequest.current = req; card.scrollIntoView({ block: 'start' }); card.focus({ preventScroll: true }) }
   }, [snap.learningOpenRevision, snap.learning, tab])
   const offline = snap.connection !== 'online', loading = snap.learningLoading || (!snap.learning && !snap.learningError && !offline), showEmpty = !!snap.learning && !loading && !snap.learningError && !offline
-  const loadedPendingProposals = snap.learning?.proposals.filter(p => p.status === 'pending').length ?? 0, approveProposalsDisabled = snap.learningReviewBusy || snap.learningLoading || offline
+  const loadedPendingProposals = snap.learning?.proposals.filter(p => p.status === 'pending' && p.trigger !== 'user_workflow').length ?? 0, approveProposalsDisabled = snap.learningReviewBusy || snap.learningLoading || offline
   useEffect(() => { if (loadedPendingProposals === 0 || snap.learningReviewBusy) setConfirmApproveAllProposals(false) }, [loadedPendingProposals, snap.learningReviewBusy])
   return <div ref={root} className="learned-panel">
+    <LearnWorkflow key={`${snap.sessionKey}:${snap.sessionOpenRevision}:${snap.turnActive}`} snap={snap} actions={actions} />
     <div className="learned-panel__toolbar">
       <div className="learned-panel__tabs" role="tablist" aria-label="Learned views" onKeyDown={e => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return

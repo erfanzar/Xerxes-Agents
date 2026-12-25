@@ -12,7 +12,7 @@ import { browserCallModels, browserCallOutput } from '../../mobile/voice/call/br
 import { CallEngine, STREAM_NOTICES } from '../../mobile/voice/call/engine.js'
 import { browserLiveCaptureDeps } from '../../mobile/voice/liveCapture.js'
 import { voiceViewOf, type VoiceView } from '../voiceView.js'
-import { handsFreeCommand, screenRequest, voiceControl, type WakeName, type WakeWord } from '../wake.js'
+import { handsFreeCommand, screenScope, voiceControl, type WakeName, type WakeWord } from '../wake.js'
 import { useDesktopNavigation } from './DesktopPanels.js'
 import { isVscodeHost } from './host.js'
 import { Icon } from './Icon.js'
@@ -87,6 +87,22 @@ export function LiveVoiceHost({ children, requests }: { children: ReactNode; req
   const active = !!(destination || mirror)
   const [{ wake, backgroundWake = false, wakeName = 'Artemis' }, setWake] = useState(readVoicePreferences)
   const [dictating, setDictating] = useState(false)
+  useEffect(() => {
+    const { voice, onArtemis, superagentCall: call, onSuperagentEvent: onEvent } = window.xerxes
+    if (isVscodeHost() || !voice || !onArtemis) return
+    let current = true
+    const off = onArtemis(command => {
+      if (command.kind !== 'voice') return
+      const accept = !!call && !!onEvent && !active && !dictating
+      void voice('artemis-voice', { requestId: command.requestId, accept }).then(ok => {
+        if (!current || ok !== true || !accept || !call || !onEvent) return
+        const target = { bridge: { call, onEvent } }
+        store.closeSettings(); setDestination(target); show.current(target)
+      }).catch(() => { /* Host times out the pending request in the launcher. */ })
+    })
+    void voice('artemis-ready').catch(() => { /* Older hosts have no launcher. */ })
+    return () => { current = false; off() }
+  }, [active, dictating])
   const [wakeStatus, setWakeStatus] = useState<WakeLabel>('Off')
   useEffect(() => {
     const refresh = (event: Event) => {
@@ -233,12 +249,12 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
     const checkScope = () => { if (background && scopeChanged()) end() }
     // Captions go only to the floating hands-free panel, never to other workspace views.
     const captions = background && readVoicePreferences().overlayCaptions === true
-    let looking = false
+    let looking = ''
     const panelCaptions = createCallCaptions()
     const captionOf = () => {
       const steps = session?.getSnapshot().hub.supervisor.steps ?? []
       const running = [...steps].reverse().find(step => step.state === 'running' && step.kind === 'tool')
-      return panelCaptions.caption(engine!.getSnapshot(), looking ? 'Looking at your screen' : running ? running.text || running.tool || 'Working' : '')
+      return panelCaptions.caption(engine!.getSnapshot(), looking ? `Review ${looking} before sharing` : running ? running.text || running.tool || 'Working' : '')
     }
     const paint = () => {
       if (closed || !entered || !engine) return
@@ -336,8 +352,8 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
         await session.open()
         if (closed) return
         const snap = session.getSnapshot()
-        if (snap.hub.supervisor.phase === 'error') throw new Error(snap.hub.supervisor.error || 'Could not connect to XERXES.')
-        if (snap.hub.supervisorConfig.status !== 'configured') throw new Error('Choose a model for XERXES before starting live voice.')
+        if (snap.hub.supervisor.phase === 'error') throw new Error(snap.hub.supervisor.error || 'Could not connect to Superagent.')
+        if (snap.hub.supervisorConfig.status !== 'configured') throw new Error('Choose a model for Superagent before starting live voice.')
         if (!snap.liveVoice) throw new Error('Live voice needs the matching desktop runtime. Restart the runtime and try again.')
       }
       const capture = browserLiveCaptureDeps(new URL('./voice-worklet.js', location.href).href)
@@ -458,13 +474,27 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
       buffered.length = 0
       if (session) {
         const look = async (text: string) => {
-          if (!readVoicePreferences().screenLook || !screenRequest(text)) return undefined
-          looking = true; sent = undefined; paint()
-          const shot = await voice('screen-look', {}).catch(() => null).finally(() => { looking = false; sent = undefined; paint() })
+          const scope = screenScope(text)
+          if (!scope) return undefined
+          if (!readVoicePreferences().screenLook) return { error: 'Screen sharing is off. You can enable it in Voice settings.' }
+          if (looking) return { error: 'Finish the open preview first.' }
+          looking = scope; sent = undefined; paint()
+          const shot = await voice('screen-look', { scope }).catch(() => null).finally(() => { looking = ''; sent = undefined; paint() })
+          if (isPlainObject(shot) && typeof shot.id === 'string' && !readVoicePreferences().screenLook) {
+            await window.xerxes.superagentCall?.('superagent.discard', { id: shot.id })
+            return { error: 'Screen sharing is off.' }
+          }
           if (isPlainObject(shot) && shot.ok === true && typeof shot.id === 'string') return { id: shot.id }
           return { error: isPlainObject(shot) && typeof shot.error === 'string' ? shot.error : 'I could not look at the screen.' }
         }
-        const supervisor = link = connectVoice(session, sink, background, look)
+        const supervisor = link = connectVoice(session, sink, background, look, {
+          async local(text) {
+            const result = await voice('artemis-local', { text })
+            return typeof result === 'string' ? result : 'Check Xerxes for the result.'
+          },
+          interrupt() { void voice('artemis-interrupt').catch(() => { if (!closed) fail('Could not close the preview. Check Xerxes.') }) },
+          async discard(id) { await window.xerxes.superagentCall?.('superagent.discard', { id }) },
+        })
         const approvals = () => {
           const { approval, waitingInteractions } = store.getSnapshot()
           // A question can be in front of a permission in the desktop queue.

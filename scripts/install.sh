@@ -229,6 +229,32 @@ shell_single_quote() {
     printf "'%s'" "$escaped_value"
 }
 
+is_off() {
+    # Match the runtime's trimmed, case-insensitive flags.
+    set -- "${1#"${1%%[![:space:]]*}"}"
+    case "${1%"${1##*[![:space:]]}"}" in
+        0|[Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Agents see and control apps through CuaDriver only. The installed launcher
+# downloads the pinned release and checks its checksum and signature. A failure
+# is not fatal. Leave launcher diagnostics on their original streams.
+ensure_cua_driver() {
+    [ "$(uname -s)" = "Darwin" ] || return 0
+    if [ "${XERXES_SKIP_COMPANION_INSTALL:-0}" = "1" ] || is_off "${XERXES_AUTO_INSTALL_COMPANIONS:-1}" \
+        || is_off "${XERXES_AUTO_INSTALL_CUA_DRIVER:-1}" || is_off "${XERXES_COMPUTER_USE:-1}" \
+        || [ "${XERXES_CUA_DRIVER+x}" = x ]; then
+        note "skipping CuaDriver install"
+        return 0
+    fi
+    note "installing CuaDriver so agents can see and control apps"
+    if ! "$BIN_DIRECTORY/xerxes" install --cua-driver; then
+        warn "CuaDriver did not install; retry with xerxes install --cua-driver"
+    fi
+}
+
 fish_single_quote() {
     escaped_value="$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g")"
     printf "'%s'" "$escaped_value"
@@ -559,6 +585,7 @@ main() {
     info "verifying the installation"
     "$BIN_DIRECTORY/xerxes" --help >/dev/null || die "the installed launcher did not run successfully"
     ok "launcher runs"
+    ensure_cua_driver
     warn_running_xerxes_processes "$source_root"
 
     printf '\n'

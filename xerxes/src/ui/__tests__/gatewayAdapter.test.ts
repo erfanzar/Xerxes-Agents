@@ -128,10 +128,10 @@ describe('gatewayAdapter', () => {
     const longCommand = `grep -aE 'LOADED' engine.log ${'x'.repeat(300)}`
     const rows = transcriptFromStoredMessages([{
       content: '', role: 'assistant',
-      tool_calls: [{ function: { arguments: JSON.stringify({ args: ['-o', 'BatchMode=yes', 'n_server_spot_m', longCommand] }), name: 'exec_command' }, id: 'call_long' }],
+      tool_calls: [{ function: { arguments: JSON.stringify({ args: ['-o', 'BatchMode=yes', 'demo-remote', longCommand] }), name: 'exec_command' }, id: 'call_long' }],
     }])
     const context = rows[0]?.context ?? ''
-    expect(context.startsWith('-o BatchMode=yes n_server_spot_m')).toBe(true)
+    expect(context.startsWith('-o BatchMode=yes demo-remote')).toBe(true)
     expect(context).not.toContain('"args"')
     expect(context.endsWith('\u2026')).toBe(true)
     expect(context.length).toBeLessThanOrEqual(200)

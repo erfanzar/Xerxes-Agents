@@ -3,14 +3,16 @@
 
 import { useId, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { relativeTime } from '../../client/format.js'
+import { ActionDialog } from './ActionDialog.js'
 import { cronInEnglish } from './desktopRpc.js'
 import { elapsedOf } from './duration.js'
 import type { DesktopDotEntry, DesktopInboxEntry, DesktopJobEntry, DesktopMemoryEntry, DesktopScheduleEntry, DesktopWatchEntry } from './localSuperagentClient.js'
 import { Markdown } from './markdown.js'
 import { usePanelDraft } from './panelDrafts.js'
 import { SelectField } from './SelectField.js'
+import { exactTime, Facts, Lane, LedgerRow, upcoming, type RowTone } from './SuperagentLedger.js'
 import { T3Icon, type T3IconName } from './T3Icons.js'
-import { WorkspaceGlyph, WorkspaceMessage, WorkspaceReader, WorkspaceStarters } from './WorkspaceLibrary.js'
+import { WorkspaceGlyph, WorkspaceMessage } from './WorkspaceLibrary.js'
 
 type Draft = (prompt: string, accepted?: () => void) => void
 
@@ -27,59 +29,97 @@ function useSetupDraft(panel: 'satrap' | 'watch' | 'job') {
   }
   return { editing, setEditing, text: draft.text, setText: draft.write, schedule: frequency.text || (panel === 'watch' ? 'hourly' : 'daily'), setSchedule: frequency.write, clear }
 }
-type Panel = { error?: string | null; loading: boolean; now: number; onRefresh(): void }
+/** `openId` is the row that starts open, when Home links straight to one item. */
+type Panel = { error?: string | null; loading: boolean; now: number; openId?: string | null; onRefresh(): void }
 
-const PanelHeader = ({ title, description, loading, onRefresh, children }: { title: string; description: string; children?: ReactNode } & Pick<Panel, 'loading' | 'onRefresh'>): ReactElement => (
+/** `intro` is the centred first-run page. Opening a view already reads it again, so it needs no refresh button. */
+const PanelHeader = ({ title, description, loading, onRefresh, intro = false, children }: { title: string; description: string; intro?: boolean; children?: ReactNode } & Pick<Panel, 'loading' | 'onRefresh'>): ReactElement => (
   <header className="super-page__header">
     <div><h2>{title}</h2><p>{description}</p></div>
     <div className="workspace-buttons">
-      <button type="button" className="super-refresh" title={'Refresh ' + title} aria-label={'Refresh ' + title} disabled={loading} onClick={onRefresh}>{loading ? <span className="studio-spinner" /> : <T3Icon name="refresh" size={16} />}</button>
+      {!intro && <button type="button" className="super-refresh" title={'Refresh ' + title} aria-label={'Refresh ' + title} disabled={loading} onClick={onRefresh}>{loading ? <span className="studio-spinner" /> : <T3Icon name="refresh" size={16} />}</button>}
       {children}
     </div>
   </header>
 )
-const Section = ({ title, count, children }: { title: string; count: number; children: ReactNode }): ReactElement => <section className="super-section" aria-label={title}><h3>{title}<span>{count}</span></h3>{children}</section>
 const PanelError = ({ message, onRefresh }: { message: string; onRefresh(): void }): ReactElement => (
-  <div role="alert" className="notice is-error"><p>{message}</p><button type="button" className="btn" onClick={onRefresh}>Refresh</button></div>
+  <div role="alert" className="notice is-error"><p>{message}</p><button type="button" className="btn" onClick={onRefresh}>Try again</button></div>
 )
 const Loading = ({ label }: { label: string }): ReactElement => <p className="studio-progress" role="status">Loading {label}…</p>
 const Search = ({ label, value, change }: { label: string; value: string; change(v: string): void }): ReactElement => <label className="super-search"><T3Icon name="search" /><input type="search" aria-label={label} placeholder={label + '…'} value={value} onChange={e => change(e.currentTarget.value)} /></label>
-const Status = ({ label, tone }: { label: string; tone: 'on' | 'warn' | 'off' | 'working' | 'error' }): ReactElement => <span className="super-status" data-tone={tone}>{label}</span>
-const Meta = ({ children }: { children: ReactNode }): ReactElement => <span className="super-meta">{children}</span>
-const DateLabel = ({ value, now }: { value?: string; now: number }): ReactElement | null => value ? <time dateTime={value} title={new Date(value).toLocaleString()}>{relativeTime(value, now)}</time> : null
+/** Lanes already group a short list. Searching and filtering only earn their space on a longer one. */
+const FILTER_FROM = 6
+/** Below this many items a list still has room to suggest the next one. */
+const SUGGEST_BELOW = 4
 const Filters = <T extends string>({ choices, value, onChange, label, children }: { choices: readonly T[]; value: T; onChange(v: T): void; label: string; children?: ReactNode }): ReactElement => (
   <div className="super-filters"><div role="group" aria-label={label} className="super-options">{choices.map(c => <button key={c} type="button" aria-pressed={value === c} onClick={() => onChange(c)}>{c}</button>)}</div>{children}</div>
 )
-const NoResults = ({ clear }: { clear(): void }): ReactElement => <div className="super-none"><span role="status">No matches for these filters.</span><button type="button" className="btn" onClick={clear}>Clear filters</button></div>
+const NoResults = ({ clear }: { clear(): void }): ReactElement => <div className="super-none"><span role="status">No matches for these filters</span><button type="button" className="btn" onClick={clear}>Clear filters</button></div>
 const ToggleEditorBtn = ({ open, label, onToggle }: { open: boolean; label: string; onToggle(): void }): ReactElement => <button type="button" className={open ? 'btn' : 'btn btn--solid'} onClick={onToggle}>{!open && <T3Icon name="plus" />}{open ? 'Close editor' : label}</button>
+const Actions = ({ children }: { children: ReactNode }): ReactElement => <div className="xrow__actions">{children}</div>
+const Report = ({ label, text }: { label: string; text: string }): ReactElement => <div className="xrow__report"><h4>{label}</h4><p>{text}</p></div>
+const sentence = (v: string): string => v ? v[0]!.toUpperCase() + v.slice(1).replaceAll('_', ' ') : v
+const ago = (iso: string | undefined, now: number): string => iso ? relativeTime(iso, now) : ''
+export const workspaceOf = (label: string | undefined): string => label === undefined ? '' : label === 'local' ? 'This computer' : label
 
 const checks = [{ value: 'hourly', label: 'Every hour' }, { value: 'daily', label: 'Daily at 09:00' }, { value: 'weekdays', label: 'Weekdays at 09:00' }, { value: 'weekly', label: 'Mondays at 09:00' }]
 export const satrapStarters = [
-  { title: 'Repository digest', icon: 'gitBranch', frequency: 'weekdays', description: 'Summarize commits, new issues and open reviews.', prompt: 'Summarize recent commits, issues and open reviews in my repository. Highlight anything waiting on me.' },
-  { title: 'Release tracker', icon: 'layers', frequency: 'daily', description: 'Catch new releases and flag breaking changes.', prompt: 'Track releases of a dependency I choose. Report new versions, breaking changes and relevant migration notes.' },
-  { title: 'CI monitor', icon: 'activity', frequency: 'hourly', description: 'Report failed builds and when they recover.', prompt: 'Check the latest CI runs for my repository. Tell me when a build fails or recovers, with a link to the relevant run.' },
-  { title: 'Weekly review', icon: 'checkCircle', frequency: 'weekly', description: 'Collect completed work and unresolved blockers.', prompt: 'Review the past week of project activity. Summarize completed work, unresolved blockers and decisions I need to make.' },
+  { title: 'Repository digest', icon: 'gitBranch', frequency: 'weekdays', description: 'Summarize commits, new issues and open reviews', prompt: 'Summarize recent commits, issues and open reviews in my repository. Highlight anything waiting on me.' },
+  { title: 'Release tracker', icon: 'layers', frequency: 'daily', description: 'Catch new releases and flag breaking changes', prompt: 'Track releases of a dependency I choose. Report new versions, breaking changes and relevant migration notes.' },
+  { title: 'CI monitor', icon: 'activity', frequency: 'hourly', description: 'Report failed builds and when they recover', prompt: 'Check the latest CI runs for my repository. Tell me when a build fails or recovers, with a link to the relevant run.' },
+  { title: 'Weekly review', icon: 'checkCircle', frequency: 'weekly', description: 'Collect completed work and unresolved blockers', prompt: 'Review the past week of project activity. Summarize completed work, unresolved blockers and decisions I need to make.' },
 ] as const
 const cadence = (v: string): string => checks.find(i => i.value === v)?.label ?? 'Daily at 09:00'
+interface Starter { readonly title: string; readonly icon: T3IconName; readonly description: string; readonly prompt: string; readonly frequency?: string }
+const watchStarters: readonly Starter[] = [
+  { title: 'New releases', icon: 'layers', frequency: 'daily', description: 'Hear about each new version of a project', prompt: 'new releases of ' },
+  { title: 'Issues and pull requests', icon: 'gitBranch', frequency: 'hourly', description: 'Follow what people open in a repository', prompt: 'new issues and pull requests in ' },
+  { title: 'Status page', icon: 'activity', frequency: 'hourly', description: 'Know when a service goes down or recovers', prompt: 'the status page at https://' },
+  { title: 'Any web page', icon: 'globe', frequency: 'daily', description: 'Catch edits to docs, pricing or a changelog', prompt: 'changes to the page at https://' },
+]
+const jobStarters: readonly Starter[] = [
+  { title: 'Fix a failing test', icon: 'activity', description: 'Find the cause, fix it and show the test passing', prompt: 'Find and fix the failing tests in my project. It is done when the full suite passes and the cause is explained.' },
+  { title: 'Upgrade a dependency', icon: 'layers', description: 'Move to the new version and handle breaking changes', prompt: 'Upgrade a dependency I choose to its latest version. It is done when breaking changes are handled and all checks pass.' },
+  { title: 'Review a branch', icon: 'gitBranch', description: 'Look for bugs, risks and missing tests', prompt: 'Review a branch I choose against its base. It is done when every finding names the file, the risk and a suggested fix.' },
+  { title: 'Finish a cleanup', icon: 'checkCircle', description: 'Remove dead code without changing behavior', prompt: 'Remove dead code and duplication from a module I choose. It is done when behavior is unchanged and all checks pass.' },
+]
+const inboxStarters: readonly Starter[] = [
+  { title: 'What changed today', icon: 'activity', description: 'Finished work, new commits and updates', prompt: 'What changed across my tasks and projects today?' },
+  { title: 'What is waiting on me', icon: 'checkCircle', description: 'Open questions, approvals and reviews', prompt: 'What is waiting on me right now? List open questions, approvals and reviews.' },
+  { title: 'What went wrong', icon: 'search', description: 'Failures from this week and what caused them', prompt: 'What failed this week, and what caused each failure?' },
+]
+const Starters = ({ title, items, onPick }: { title: string; items: readonly Starter[]; onPick(s: Starter): void }): ReactElement => <Lane title={title}>{items.map(s => (
+  <button key={s.title} type="button" className="xrow xrow--start" onClick={() => onPick(s)}>
+    <T3Icon name={s.icon} size={18} /><span className="xrow__title">{s.title}<small>{s.description}</small></span>{s.frequency && <span className="xrow__time">{cadence(s.frequency)}</span>}
+  </button>
+))}</Lane>
 
 const CheckEditor = ({ children, schedule, setSchedule, onReview, disabled }: { children: ReactNode; schedule: string; setSchedule(v: string): void; onReview(): void; disabled: boolean }): ReactElement => (
   <form className="super-editor" onSubmit={e => { e.preventDefault(); if (!disabled) onReview() }}>
     {children}
     <div className="super-editor__bar">
       <div className="workspace-buttons"><T3Icon name="alarmClock" /><SelectField ariaLabel="Check frequency" listLabel="Check frequency" options={checks} value={schedule} onChange={setSchedule} /></div>
-      <button type="submit" className="btn btn--solid" disabled={disabled}>Review in chat <T3Icon name="arrowRight" /></button>
+      <button type="submit" className="btn btn--solid" disabled={disabled}>Review in chat</button>
     </div>
   </form>
 )
 
-export function SuperagentAgentsPanel({ error, dots, activeDotId, loading, now, onSelectDot, onControlDot, onRefresh, onAskSpawn }: Panel & {
+const dotLanes = [['active', 'Active'], ['paused', 'Paused'], ['retired', 'Retired']] as const
+
+export function SuperagentAgentsPanel({ error, dots, activeDotId, loading, now, openId, onSelectDot, onControlDot, onRefresh, onAskSpawn }: Panel & {
   dots: readonly DesktopDotEntry[]; activeDotId: string | null; onSelectDot(dotId: string | null): void; onControlDot(dotId: string, action: 'pause' | 'resume' | 'retire' | 'wake_now'): void; onAskSpawn: Draft
 }): ReactElement {
   const { editing, setEditing, text: task, setText: setTask, schedule, setSchedule, clear } = useSetupDraft('satrap')
-  const field = useRef<HTMLTextAreaElement>(null)
+  const field = useRef<HTMLTextAreaElement>(null), [retiring, setRetiring] = useState<DesktopDotEntry | null>(null)
   return (
-    <div className="super-page" aria-label="Superagent satraps">
-      <PanelHeader title="Satraps" description="Give an agent a recurring task. It remembers previous checks and reports changes to your inbox." loading={loading} onRefresh={onRefresh}>
+    <div className="super-page" data-intro={!dots.length || undefined} aria-label="Superagent satraps">
+      {retiring && (
+        <ActionDialog title={`Retire ${retiring.name}?`} confirmLabel="Retire" destructive onCancel={() => setRetiring(null)} onConfirm={() => {
+          setRetiring(null); if (activeDotId === retiring.id) onSelectDot(null)
+          onControlDot(retiring.id, 'retire')
+        }}><p>It stops checking and leaves this list. You can’t resume it later. Reports already in your inbox stay there.</p></ActionDialog>
+      )}
+      <PanelHeader title="Satraps" description="Agents that repeat a task, remember earlier checks and report changes to your inbox" intro={!dots.length} loading={loading} onRefresh={onRefresh}>
         {dots.length > 0 && <ToggleEditorBtn open={editing} label="New Satrap" onToggle={() => { setEditing(!editing); if (!editing) requestAnimationFrame(() => field.current?.focus()) }} />}
       </PanelHeader>
       {error && <PanelError message={error} onRefresh={onRefresh} />}
@@ -87,184 +127,183 @@ export function SuperagentAgentsPanel({ error, dots, activeDotId, loading, now, 
         <CheckEditor schedule={schedule} setSchedule={setSchedule} disabled={!task.trim()} onReview={() => onAskSpawn('Create a persistent Satrap. ' + task.trim() + '\nSchedule: ' + cadence(schedule) + '. Confirm the source and time zone with me before starting.', clear)}>
           <textarea ref={field} rows={3} value={task} aria-label="Satrap instructions" placeholder="What should this Satrap check for you?" onChange={e => setTask(e.target.value)} />
         </CheckEditor>
-        <WorkspaceStarters items={satrapStarters} busy={false} caption={i => cadence(i.frequency)} onPick={i => { setSchedule(i.frequency); setTask(i.prompt); field.current?.focus() }} />
+        <Starters title="Templates" items={satrapStarters} onPick={s => { if (s.frequency) setSchedule(s.frequency); setTask(s.prompt); field.current?.focus() }} />
       </>}
       {loading && !dots.length && <Loading label="Satraps" />}
-      {!!dots.length && <Section title="Your Satraps" count={dots.length}>
-        {dots.map(d => (
-          <article key={d.id} className="super-row">
-            <WorkspaceGlyph icon="bot" />
-            <div className="super-row__main">
-              <div className="super-row__title">{d.name}</div>
-              <Meta>
-                <Status label={d.status} tone={d.status === 'active' ? 'on' : d.status === 'paused' ? 'warn' : 'off'} />
-                {d.cadenceCron && <span title={d.cadenceCron}>{cronInEnglish(d.cadenceCron)}</span>}
-                <span>{d.memoryCount} {d.memoryCount === 1 ? 'memory' : 'memories'}</span><span>{d.wakeCount} wakes ({d.silentTicks} quiet)</span>
-                {d.lastWakeAt && <span>Last check <DateLabel value={d.lastWakeAt} now={now} /></span>}
-                {d.status === 'active' && d.nextWakeAt && <span>Next check {new Date(d.nextWakeAt).toLocaleString()}</span>}
-              </Meta>
-              <p>{d.role}</p>
-              {d.lastSummary && <details><summary>Latest report</summary><p>{d.lastSummary}</p></details>}
-            </div>
-            <div className="workspace-buttons">
-              <button type="button" className="btn" onClick={() => onSelectDot(d.id)}>{activeDotId === d.id ? 'Open chat' : 'Chat'}</button>
-              {d.status !== 'retired' && <><button type="button" className="btn" disabled={loading} onClick={() => onControlDot(d.id, 'wake_now')}>Wake</button><button type="button" className="btn" disabled={loading} onClick={() => onControlDot(d.id, d.status === 'paused' ? 'resume' : 'pause')}>{d.status === 'paused' ? 'Resume' : 'Pause'}</button></>}
-            </div>
-          </article>
-        ))}
-      </Section>}
+      <div className="super-board">{dotLanes.map(([status, title]) => {
+        const group = dots.filter(d => d.status === status)
+        return group.length > 0 && <Lane key={status} title={title}>{group.map(d => (
+          <LedgerRow key={d.id} open={d.id === openId} tone={status === 'active' ? 'done' : 'off'} title={d.name} preview={d.lastSummary || d.role} detail={d.cadenceCron ? cronInEnglish(d.cadenceCron) : 'On request'}
+            time={status === 'active' && d.nextWakeAt ? upcoming(Date.parse(d.nextWakeAt), now) : ago(d.lastWakeAt, now)}>
+            <p>{d.role}</p>
+            {d.lastSummary && <Report label="Latest report" text={d.lastSummary} />}
+            <Facts items={[['Last check', d.lastWakeAt && exactTime(d.lastWakeAt)], ['Next check', status === 'active' && d.nextWakeAt ? exactTime(d.nextWakeAt) : undefined], ['Checks', `${d.wakeCount} (${d.silentTicks} with nothing new)`], ['Memories', d.memoryCount]]} />
+            <Actions>
+              <button type="button" className="btn" onClick={() => onSelectDot(d.id)}>{activeDotId === d.id ? 'Return to chat' : 'Chat'}</button>
+              {status !== 'retired' && <>
+                <button type="button" className="btn" disabled={loading} onClick={() => onControlDot(d.id, 'wake_now')}>Check now</button>
+                <button type="button" className="btn" disabled={loading} onClick={() => onControlDot(d.id, status === 'paused' ? 'resume' : 'pause')}>{status === 'paused' ? 'Resume' : 'Pause'}</button>
+                <button type="button" className="btn" disabled={loading} onClick={() => setRetiring(d)}>Retire…</button>
+              </>}
+            </Actions>
+          </LedgerRow>
+        ))}</Lane>
+      })}</div>
+      {!editing && dots.length > 0 && dots.length < SUGGEST_BELOW && <Starters title="Add another" items={satrapStarters} onPick={s => { if (s.frequency) setSchedule(s.frequency); setTask(s.prompt); setEditing(true); requestAnimationFrame(() => field.current?.focus()) }} />}
     </div>
   )
 }
 
 const inboxGroups = ['Needs review', 'New updates', 'Already read'] as const, inboxFilters = ['All', 'Unread', 'Needs review'] as const
-const inboxGroup = (i: DesktopInboxEntry): typeof inboxGroups[number] => i.read ? 'Already read' : (['error', 'alert', 'decision'].includes(i.kind) || ['high', 'urgent'].includes(i.priority) ? 'Needs review' : 'New updates')
-const inboxIcon = (i: DesktopInboxEntry): T3IconName => inboxGroup(i) === 'Needs review' ? 'alertCircle' : i.kind === 'briefing' ? 'fileText' : i.sourceKind === 'watch' ? 'globe' : 'inbox'
-const excerpt = (v: string): string => v.slice(0, 500).replace(/!?(?:\[([^\]]+)\]\([^)]+\))/g, '$1').replace(/^[\s#>*-]+/gm, '').replace(/[*`]/g, '').replace(/\s+/g, ' ').trim()
-const MessageMeta = ({ item, now }: { item: DesktopInboxEntry; now: number }): ReactElement => <Meta><span>{item.kind}</span><span>{item.sourceName === 'superagent' ? 'Xerxes' : item.sourceName}</span><DateLabel value={item.createdAt} now={now} /></Meta>
+export const inboxGroup = (i: DesktopInboxEntry): typeof inboxGroups[number] => i.read ? 'Already read' : (['error', 'alert', 'decision'].includes(i.kind) || ['high', 'urgent'].includes(i.priority) ? 'Needs review' : 'New updates')
+/** Older runtimes sign the main thread's reports as "superagent" or "XERXES". */
+export const inboxSource = (i: DesktopInboxEntry): string => /^(?:superagent|xerxes)$/i.test(i.sourceName) ? 'Superagent' : i.sourceName
+/** The first line of prose, without its Markdown marks. */
+const inboxPreview = (body: string): string => (body.split('\n').find(l => l.trim() && !/^\s*#/.test(l)) ?? '').replace(/[*_`>]+/g, '').trim().slice(0, 200)
+const inboxTone = (i: DesktopInboxEntry): RowTone => i.read ? 'off' : i.kind === 'error' ? 'failed' : inboxGroup(i) === 'Needs review' ? 'needs' : 'new'
 
-export function SuperagentInboxPanel({ error, items, unreadCount, loading, now, onMarkRead, onGenerateBriefing, onRefresh }: Panel & { items: readonly DesktopInboxEntry[]; unreadCount: number; onMarkRead(target: string): void; onGenerateBriefing(): void }): ReactElement {
-  const [filter, setFilter] = useState<typeof inboxFilters[number]>('All'), [query, setQuery] = useState(''), [opened, setOpened] = useState<string | null>(null)
-  const current = items.find(i => i.id === opened), q = query.trim().toLowerCase()
+export function SuperagentInboxPanel({ error, items, unreadCount, loading, now, openId, onMarkRead, onGenerateBriefing, onRefresh, onDraft }: Panel & { items: readonly DesktopInboxEntry[]; unreadCount: number; onMarkRead(target: string): void; onGenerateBriefing(): void; onDraft?: Draft }): ReactElement {
+  const [filter, setFilter] = useState<typeof inboxFilters[number]>('All'), [query, setQuery] = useState('')
+  const q = query.trim().toLowerCase()
   const matching = items.filter(i => (filter !== 'Unread' || !i.read) && (filter !== 'Needs review' || inboxGroup(i) === 'Needs review') && (!q || [i.title, i.sourceName, i.kind, i.body].some(v => v.toLowerCase().includes(q))))
-  const markRead = (id: string): ReactElement => <button type="button" className="btn" disabled={loading} onClick={() => { if (opened === id) setOpened(null); onMarkRead(id) }}><T3Icon name="check" />Mark read</button>
+  const intro = !items.length && !loading && !error
   return (
-    <div className="super-page" aria-label="Superagent inbox">
-      <PanelHeader title="Inbox" description={unreadCount ? unreadCount + ' unread' : 'Briefings, findings and requests from your agents.'} loading={loading} onRefresh={onRefresh}>
+    <div className="super-page" data-intro={intro || undefined} aria-label="Superagent inbox">
+      <PanelHeader title={intro ? 'Your inbox is clear' : 'Inbox'} description={intro ? 'New reports and decisions appear here. Generate a briefing to catch up on current work' : unreadCount ? unreadCount + ' unread' : 'Briefings, findings and requests from your agents'} intro={intro} loading={loading} onRefresh={onRefresh}>
         {unreadCount > 0 && <button type="button" className="btn" disabled={loading} onClick={() => onMarkRead('all')}>Mark all read</button>}
-        <button type="button" className="btn btn--solid" onClick={onGenerateBriefing}><T3Icon name="sparkles" />Generate briefing in chat</button>
+        <button type="button" className="btn btn--solid" onClick={onGenerateBriefing}>Generate briefing in chat</button>
       </PanelHeader>
       {error && <PanelError message={error} onRefresh={onRefresh} />}
-      {!items.length ? (error ? null : loading ? <Loading label="inbox" /> : <WorkspaceMessage icon="inbox" title="Your inbox is clear">New reports and decisions will appear here. Generate a briefing to catch up on current work.</WorkspaceMessage>) : <>
-        <Filters<typeof inboxFilters[number]> choices={inboxFilters} label="Filter inbox" value={filter} onChange={setFilter}><Search label="Search inbox" value={query} change={setQuery} /></Filters>
+      {!items.length ? (error ? null : loading ? <Loading label="inbox" /> : onDraft ? <Starters title="Or ask" items={inboxStarters} onPick={s => onDraft(s.prompt)} /> : null) : <>
+        {items.length >= FILTER_FROM && <Filters<typeof inboxFilters[number]> choices={inboxFilters} label="Filter inbox" value={filter} onChange={setFilter}><Search label="Search inbox" value={query} change={setQuery} /></Filters>}
         {!matching.length && <NoResults clear={() => { setQuery(''); setFilter('All') }} />}
-        {inboxGroups.map(title => {
-          const g = matching.filter(i => inboxGroup(i) === title)
-          return g.length ? (
-            <Section key={title} title={title} count={g.length}>{g.map(item => (
-              <article key={item.id} className="super-row" data-unread={!item.read || undefined}>
-                <button type="button" className="super-open" aria-haspopup="dialog" aria-label={'Open ' + item.title} onClick={() => setOpened(item.id)}>
-                  <WorkspaceGlyph icon={inboxIcon(item)} />
-                  <span className="super-row__main"><span className="super-row__title">{item.title}</span><MessageMeta item={item} now={now} />{item.body && <span className="super-excerpt">{excerpt(item.body)}</span>}</span>
-                  <T3Icon name="chevronRight" size={17} />
-                </button>
-                {!item.read && markRead(item.id)}
-              </article>
-            ))}</Section>
-          ) : null
-        })}
+        <div className="super-board">{inboxGroups.map(title => {
+          const group = matching.filter(i => inboxGroup(i) === title)
+          return group.length > 0 && <Lane key={title} title={title}>{group.map(i => (
+            <LedgerRow key={i.id} open={i.id === openId} tone={inboxTone(i)} title={i.title} preview={inboxPreview(i.body)} detail={inboxSource(i)} time={ago(i.createdAt, now)}>
+              {i.body ? <div className="super-report"><Markdown text={i.body} className="msg__text" /></div> : <p>No additional details</p>}
+              <Facts items={[['Type', sentence(i.kind)], ['Received', exactTime(i.createdAt)]]} />
+              {(onDraft || !i.read) && <Actions>
+                {onDraft && <button type="button" className="btn" onClick={() => onDraft(`About “${i.title}” from ${inboxSource(i)}: `)}>Reply in chat</button>}
+                {!i.read && <button type="button" className="btn" disabled={loading} onClick={() => onMarkRead(i.id)}>Mark read</button>}
+              </Actions>}
+            </LedgerRow>
+          ))}</Lane>
+        })}</div>
       </>}
-      {current && <WorkspaceReader name={current.title} icon={inboxIcon(current)} onClose={() => setOpened(null)} footer={!current.read && markRead(current.id)}><MessageMeta item={current} now={now} />{current.body ? <div className="super-report"><Markdown text={current.body} className="msg__text" /></div> : <p>No additional details.</p>}</WorkspaceReader>}
     </div>
   )
 }
 
-export function SuperagentWatchesPanel({ error, watches, memory, schedules, loading, now, onControlWatch, onRefresh, onDraft }: Panel & {
+const watchDetail = (w: DesktopWatchEntry): string => !w.enabled ? 'Paused' : w.lastError ? 'Last check failed' : w.kind === 'webhook' ? 'When notified' : `Every ${elapsedOf(w.cadenceSeconds)}`
+
+export function SuperagentWatchesPanel({ error, watches, memory, schedules, loading, now, openId, onControlWatch, onRefresh, onDraft }: Panel & {
   watches: readonly DesktopWatchEntry[]; memory: readonly DesktopMemoryEntry[]; schedules: readonly DesktopScheduleEntry[]
   onControlWatch(watchId: string, action: 'toggle' | 'remove' | 'check_now', enabled?: boolean): void; onDraft?: Draft
 }): ReactElement {
   const { editing, setEditing, text: target, setText: setTarget, schedule: freq, setSchedule: setFreq, clear } = useSetupDraft('watch')
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(''), [removing, setRemoving] = useState<DesktopWatchEntry | null>(null)
   const id = useId(), field = useRef<HTMLInputElement>(null)
   const matching = memory.filter(i => [i.key, i.value, i.kind, i.scope].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+  const intro = Boolean(onDraft) && !watches.length && !schedules.length && !memory.length
   return (
-    <div className="super-page" aria-label="Superagent watches and memory">
-      <PanelHeader title="Watches & memory" description="Follow changes to a repository or web page and review what Xerxes remembers." loading={loading} onRefresh={onRefresh}>
+    <div className="super-page" data-intro={intro || undefined} aria-label="Superagent watches and memory">
+      {removing && (
+        <ActionDialog title={`Remove ${removing.name}?`} confirmLabel="Remove" destructive onCancel={() => setRemoving(null)} onConfirm={() => { setRemoving(null); onControlWatch(removing.id, 'remove') }}>
+          <p>Superagent stops checking this source and deletes its check history. Reports already in your inbox stay there.</p>
+        </ActionDialog>
+      )}
+      <PanelHeader title="Watches & memory" description="Sources Superagent follows for you, and what it remembers" intro={intro} loading={loading} onRefresh={onRefresh}>
         {onDraft && !!watches.length && <ToggleEditorBtn open={editing} label="New watch" onToggle={() => { setEditing(!editing); if (!editing) requestAnimationFrame(() => field.current?.focus()) }} />}
       </PanelHeader>
       {error && <PanelError message={error} onRefresh={onRefresh} />}
-      {onDraft && (editing || !watches.length) && (
+      {onDraft && (editing || !watches.length) && <>
         <CheckEditor schedule={freq} setSchedule={setFreq} disabled={!target.trim()} onReview={() => onDraft('Set up a watch for ' + target.trim() + '. Check frequency: ' + cadence(freq) + '. Report meaningful changes to my inbox. Confirm the source and timing before starting.', clear)}>
           <div className="super-source"><WorkspaceGlyph icon="globe" /><div><label htmlFor={id}>Watch a source</label><input id={id} ref={field} type="text" spellCheck={false} autoComplete="off" placeholder="GitHub owner/repository or a public web address" value={target} onChange={e => setTarget(e.target.value)} /></div></div>
         </CheckEditor>
-      )}
-      {loading && !watches.length && !memory.length && !schedules.length ? <Loading label="watches and memory" /> : <>
-        {!!watches.length && <Section title="Sources" count={watches.length}>{watches.map(w => (
-          <article key={w.id} className="super-row">
-            <WorkspaceGlyph icon={w.kind === 'github' ? 'gitBranch' : 'globe'} />
-            <div className="super-row__main">
-              <div className="super-row__title">{w.name}</div>
-              <Meta><Status label={w.enabled ? 'Watching' : 'Paused'} tone={w.enabled ? 'on' : 'off'} /><span>{w.kind === 'github' ? 'GitHub' : w.kind}</span>{w.kind !== 'webhook' && <span>Every {elapsedOf(w.cadenceSeconds)}</span>}{w.checkCount !== undefined && <span>{w.checkCount} checks</span>}<span>{w.changeCount} {w.changeCount === 1 ? 'change' : 'changes'}</span>{w.lastCheckAt && <span>Last check <DateLabel value={w.lastCheckAt} now={now} /></span>}</Meta>
-              <p>{w.target}</p>{w.lastError && <p className="studio-error">{w.lastError}</p>}{w.lastPreview && <details><summary>Latest change</summary><p>{w.lastPreview}</p></details>}
-            </div>
-            <div className="workspace-buttons"><button type="button" className="btn" disabled={loading} onClick={() => onControlWatch(w.id, 'check_now')}>Check now</button><button type="button" className="btn" disabled={loading} onClick={() => onControlWatch(w.id, 'toggle', !w.enabled)}>{w.enabled ? 'Pause' : 'Resume'}</button></div>
-          </article>
-        ))}</Section>}
-        <Section title="Saved memory" count={memory.length}>
-          {!error && !memory.length && <WorkspaceMessage icon="layers" title="No saved memories">Ask Xerxes to remember a project preference or a way of working.</WorkspaceMessage>}
-          {(memory.length > 4 || query) && <Search label="Search memory" value={query} change={setQuery} />}
-          {!matching.length && !!query && <NoResults clear={() => setQuery('')} />}
-          {matching.map(e => (
-            <article className="super-row" key={e.scope + ':' + e.key}>
-              <WorkspaceGlyph icon="layers" />
-              <div className="super-row__main">
-                <div className="super-row__title">{e.key}</div>
-                <Meta>{e.kind && <span>{e.kind}</span>}<span>{e.scope === 'global' ? 'All workspaces' : e.scope}</span>{e.updatedAt && <DateLabel value={e.updatedAt} now={now} />}</Meta>
-                {e.value.length > 320 ? <details><summary>Read memory</summary><p>{e.value}</p></details> : <p>{e.value.trim() && e.value !== '""' ? e.value : 'No saved text'}</p>}
-              </div>
-            </article>
-          ))}
-        </Section>
-        {!!schedules.length && <Section title="Scheduled checks" count={schedules.length}>{schedules.map(s => (
-          <article key={s.id} className="super-row">
-            <WorkspaceGlyph icon="alarmClock" />
-            <div className="super-row__main"><div className="super-row__title">{s.prompt || s.id}</div><Meta><Status label={s.enabled ? 'Enabled' : 'Paused'} tone={s.enabled ? 'on' : 'off'} /><span title={s.cron}>{cronInEnglish(s.cron)} {s.timezone}</span>{s.enabled && s.nextRunAt && <span>Next run {new Date(s.nextRunAt).toLocaleString()}</span>}</Meta></div>
-          </article>
-        ))}</Section>}
+        <Starters title="Ideas" items={watchStarters} onPick={s => { if (s.frequency) setFreq(s.frequency); setTarget(s.prompt); field.current?.focus() }} />
       </>}
+      {loading && !watches.length && !memory.length && !schedules.length ? <Loading label="watches and memory" /> : <div className="super-board">
+        {!!watches.length && <Lane title="Sources">{watches.map(w => (
+          <LedgerRow key={w.id} open={w.id === openId} tone={!w.enabled ? 'off' : w.lastError ? 'failed' : 'done'} title={w.name} preview={w.lastError || w.lastPreview || w.target} detail={watchDetail(w)} time={ago(w.lastCheckAt, now)}>
+            <p>{w.target}</p>
+            {w.lastError && <p className="studio-error">{w.lastError}</p>}
+            {w.lastPreview && <Report label="Latest change" text={w.lastPreview} />}
+            <Facts items={[['Last check', w.lastCheckAt && exactTime(w.lastCheckAt)], ['Checks', w.checkCount], ['Changes found', w.changeCount]]} />
+            <Actions>
+              <button type="button" className="btn" disabled={loading} onClick={() => onControlWatch(w.id, 'check_now')}>Check now</button>
+              <button type="button" className="btn" disabled={loading} onClick={() => onControlWatch(w.id, 'toggle', !w.enabled)}>{w.enabled ? 'Pause' : 'Resume'}</button>
+              <button type="button" className="btn" disabled={loading} onClick={() => setRemoving(w)}>Remove…</button>
+            </Actions>
+          </LedgerRow>
+        ))}</Lane>}
+        {!!schedules.length && <Lane title="Scheduled">{schedules.map(s => (
+          <LedgerRow key={s.id} open={s.id === openId} tone={s.enabled ? 'done' : 'off'} title={s.prompt || 'Scheduled check'} detail={s.enabled ? cronInEnglish(s.cron) : 'Paused'} time={s.enabled && s.nextRunAt ? upcoming(Date.parse(s.nextRunAt), now) : ''}>
+            <Facts items={[['Repeats', cronInEnglish(s.cron)], ['Time zone', s.timezone], ['Next run', s.enabled && s.nextRunAt ? exactTime(s.nextRunAt) : undefined]]} />
+          </LedgerRow>
+        ))}</Lane>}
+        <Lane title="Memory">
+          {!error && !memory.length && <p className="xlane__empty">Nothing saved yet. Ask Superagent to remember a preference or a way of working.</p>}
+          {(memory.length >= FILTER_FROM || query) && <Search label="Search memory" value={query} change={setQuery} />}
+          {!matching.length && !!query && <NoResults clear={() => setQuery('')} />}
+          {matching.map(e => {
+            const value = e.value.trim() && e.value !== '""' ? e.value : 'No saved text'
+            return <LedgerRow key={e.scope + ':' + e.key} tone="off" title={e.key} preview={value} detail={e.scope === 'global' ? 'All projects' : e.scope} time={ago(e.updatedAt, now)}>
+              <p className="super-prose">{value}</p>
+              <Facts items={[['Type', e.kind && sentence(e.kind)], ['Used in', e.scope === 'global' ? 'All projects' : e.scope]]} />
+            </LedgerRow>
+          })}
+        </Lane>
+      </div>}
+      {onDraft && !editing && watches.length > 0 && watches.length < SUGGEST_BELOW && <Starters title="Watch something else" items={watchStarters} onPick={s => { if (s.frequency) setFreq(s.frequency); setTarget(s.prompt); setEditing(true); requestAnimationFrame(() => field.current?.focus()) }} />}
     </div>
   )
 }
 
-const jobFilters = ['All', 'Active', 'Needs review', 'Finished'] as const
-const jobGroup = (j: DesktopJobEntry): typeof jobFilters[number] => ['failed', 'escalated'].includes(j.status) || j.blockedBy?.length ? 'Needs review' : ['done', 'completed', 'cancelled'].includes(j.status) ? 'Finished' : 'Active'
-const JobInfo = ({ job, now }: { job: DesktopJobEntry; now: number }): ReactElement => (
-  <Meta><Status label={job.status} tone={jobGroup(job) === 'Needs review' ? 'warn' : job.status === 'cancelled' ? 'off' : jobGroup(job) === 'Finished' ? 'on' : 'working'} />{job.workspaceLabel && <span>{job.workspaceLabel === 'local' ? 'This Mac' : job.workspaceLabel}</span>}{job.attempts && <span>Attempt {job.attempts}</span>}{job.updatedAt && <DateLabel value={job.updatedAt} now={now} />}</Meta>
-)
+const jobGroups = ['Needs review', 'Active', 'Finished'] as const, jobFilters = ['All', ...jobGroups] as const
+export const jobGroup = (j: DesktopJobEntry): typeof jobGroups[number] => ['failed', 'escalated'].includes(j.status) ? 'Needs review' : ['done', 'completed', 'cancelled'].includes(j.status) ? 'Finished' : 'Active'
+const jobTone = (j: DesktopJobEntry): RowTone => j.status === 'failed' ? 'failed' : jobGroup(j) === 'Needs review' ? 'needs' : j.status === 'cancelled' ? 'off' : jobGroup(j) === 'Finished' ? 'done' : j.blockedBy?.length ? 'next' : 'working'
+const jobDetail = (j: DesktopJobEntry): string => j.status === 'failed' ? 'Failed' : j.status === 'escalated' ? 'Needs a decision' : j.blockedBy?.length ? 'Waiting on another job' : j.status === 'cancelled' ? 'Cancelled' : workspaceOf(j.workspaceLabel)
+const flat = (v: string): string => v.trim().replace(/\s+/g, ' ')
 
-export function SuperagentJobsPanel({ error, jobs, loading, now, onRefresh, onDraft }: Panel & { jobs: readonly DesktopJobEntry[]; onDraft?: Draft }): ReactElement {
-  const [filter, setFilter] = useState<typeof jobFilters[number]>('All'), [query, setQuery] = useState(''), [opened, setOpened] = useState<string | null>(null)
+export function SuperagentJobsPanel({ error, jobs, loading, now, openId, onRefresh, onDraft }: Panel & { jobs: readonly DesktopJobEntry[]; onDraft?: Draft }): ReactElement {
+  const [filter, setFilter] = useState<typeof jobFilters[number]>('All'), [query, setQuery] = useState('')
   const { editing: creating, setEditing: setCreating, text: task, setText: setTask, clear } = useSetupDraft('job')
   const field = useRef<HTMLTextAreaElement>(null)
-  const current = jobs.find(j => j.id === opened), q = query.trim().toLowerCase()
+  const q = query.trim().toLowerCase()
   const shown = jobs.filter(j => (filter === 'All' || jobGroup(j) === filter) && (!q || [j.title, j.status, j.summary, j.workspaceLabel, ...(j.criteria ?? [])].join(' ').toLowerCase().includes(q)))
-  const summary = (j: DesktopJobEntry): string | undefined => j.summary?.trim().replace(/\s+/g, ' ') === j.title.trim().replace(/\s+/g, ' ') ? '' : j.summary
   return (
-    <div className="super-page" aria-label="Superagent jobs">
-      <PanelHeader title="Jobs" description="Track delegated work and review the evidence for each result." loading={loading} onRefresh={onRefresh}>
+    <div className="super-page" data-intro={!jobs.length || undefined} aria-label="Superagent jobs">
+      <PanelHeader title="Jobs" description="Work you handed over, with the evidence for each result" intro={!jobs.length} loading={loading} onRefresh={onRefresh}>
         {onDraft && !!jobs.length && <ToggleEditorBtn open={creating} label="New job" onToggle={() => { setCreating(!creating); if (!creating) requestAnimationFrame(() => field.current?.focus()) }} />}
       </PanelHeader>
       {error && <PanelError message={error} onRefresh={onRefresh} />}
-      {onDraft && (creating || !jobs.length) && (
+      {onDraft && (creating || !jobs.length) && <>
         <form className="super-editor" onSubmit={e => { e.preventDefault(); if (task.trim()) onDraft('Create a supervised job for this objective: ' + task.trim() + '\nConfirm the workspace and success criteria with me before starting.', clear) }}>
           <textarea ref={field} rows={3} value={task} aria-label="Job objective" placeholder="Describe the job and how you’ll know it’s done…" onChange={e => setTask(e.target.value)} />
-          <div className="super-editor__bar"><span>Review the request before sending.</span><button type="submit" className="btn btn--solid" disabled={!task.trim()}>Review in chat <T3Icon name="arrowRight" /></button></div>
+          <div className="super-editor__bar"><span>You can edit the request before sending it</span><button type="submit" className="btn btn--solid" disabled={!task.trim()}>Review in chat</button></div>
         </form>
-      )}
-      {!jobs.length && loading && <Loading label="jobs" />}
-      {!jobs.length && !loading && !error && !onDraft && <WorkspaceMessage icon="workflow" title="No jobs yet">Ask Xerxes to supervise a task in your workspace.</WorkspaceMessage>}
-      {jobs.length > 0 && <>
-        <Filters<typeof jobFilters[number]> choices={jobFilters} value={filter} onChange={setFilter} label="Filter jobs"><Search label="Search jobs" value={query} change={setQuery} /></Filters>
-        {!shown.length && <NoResults clear={() => { setQuery(''); setFilter('All') }} />}
-        {shown.length > 0 && <Section title={filter === 'All' ? 'All jobs' : filter} count={shown.length}>{shown.map(j => (
-          <article key={j.id} className="super-row">
-            <button type="button" className="super-open" aria-haspopup="dialog" onClick={() => setOpened(j.id)}>
-              <WorkspaceGlyph icon={jobGroup(j) === 'Finished' ? 'checkCircle' : jobGroup(j) === 'Needs review' ? 'alertCircle' : 'workflow'} />
-              <span className="super-row__main"><JobInfo job={j} now={now} /><span className="super-row__title super-objective">{j.title}</span>{summary(j) && <span className="super-excerpt">{summary(j)}</span>}</span>
-              <T3Icon name="chevronRight" size={17} />
-            </button>
-          </article>
-        ))}</Section>}
+        <Starters title="Ideas" items={jobStarters} onPick={s => { setTask(s.prompt); field.current?.focus() }} />
       </>}
-      {current && (
-        <WorkspaceReader icon="workflow" name="Job details" onClose={() => setOpened(null)} footer={onDraft && <button type="button" className="btn" onClick={() => { setOpened(null); onDraft('Give me a progress update on job ' + current.id + '. Summarize recent evidence, any blockers and the next step.') }}>Ask for an update <T3Icon name="arrowRight" /></button>}>
-          <JobInfo job={current} now={now} /><p className="super-prose">{current.title}</p>{summary(current) && <p className="super-prose">{summary(current)}</p>}
-          {current.blockedBy?.length ? <p>Waiting on {current.blockedBy.join(', ')}</p> : null}
-          {current.criteria?.length ? <><h3>Success criteria</h3><ul>{current.criteria.map((c, i) => <li key={i}>{c}</li>)}</ul></> : null}
-          {current.evidence?.length ? <><h3>Evidence</h3>{current.evidence.map((e, i) => <div key={i}><strong>Attempt {e.attempt} · {e.verdict}</strong><p className="super-prose">{e.summary}</p></div>)}</> : null}
-          {current.strategy && <p>Strategy · {current.strategy}</p>}<p className="studio-muted">Job ID · {current.id}</p>
-        </WorkspaceReader>
-      )}
+      {!jobs.length && loading && <Loading label="jobs" />}
+      {!jobs.length && !loading && !error && !onDraft && <WorkspaceMessage icon="workflow" title="No jobs yet">Ask Superagent to supervise a task in your project.</WorkspaceMessage>}
+      {jobs.length > 0 && <>
+        {jobs.length >= FILTER_FROM && <Filters<typeof jobFilters[number]> choices={jobFilters} value={filter} onChange={setFilter} label="Filter jobs"><Search label="Search jobs" value={query} change={setQuery} /></Filters>}
+        {!shown.length && <NoResults clear={() => { setQuery(''); setFilter('All') }} />}
+        <div className="super-board">{jobGroups.map(title => {
+          const group = shown.filter(j => jobGroup(j) === title)
+          return group.length > 0 && <Lane key={title} title={title}>{group.map(j => (
+            <LedgerRow key={j.id} open={j.id === openId} tone={jobTone(j)} title={j.title} preview={j.evidence?.at(-1)?.summary ?? j.criteria?.join(', ') ?? ''} detail={jobDetail(j)} time={ago(j.updatedAt, now)}>
+              {j.summary && flat(j.summary) !== flat(j.title) && <p className="super-prose">{j.summary}</p>}
+              {j.criteria?.length ? <div className="xrow__report"><h4>Success criteria</h4><ul>{j.criteria.map((c, i) => <li key={i}>{c}</li>)}</ul></div> : null}
+              {j.evidence?.map((e, i) => <Report key={i} label={`Attempt ${e.attempt}${e.verdict ? `: ${e.verdict}` : ''}`} text={e.summary} />)}
+              <Facts items={[['Status', sentence(j.status)], ['Project', workspaceOf(j.workspaceLabel)], ['Attempt', j.attempts], ['Waiting on', j.blockedBy?.join(', ')], ['Strategy', j.strategy], ['Job ID', j.id]]} />
+              {onDraft && <Actions><button type="button" className="btn" onClick={() => onDraft('Give me a progress update on job ' + j.id + '. Summarize recent evidence, any blockers and the next step.')}>Ask for an update</button></Actions>}
+            </LedgerRow>
+          ))}</Lane>
+        })}</div>
+        {onDraft && !creating && jobs.length < SUGGEST_BELOW && <Starters title="Hand over another" items={jobStarters} onPick={s => { setTask(s.prompt); setCreating(true); requestAnimationFrame(() => field.current?.focus()) }} />}
+      </>}
     </div>
   )
 }

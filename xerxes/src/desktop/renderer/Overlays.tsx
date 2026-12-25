@@ -264,7 +264,7 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
                     <h3 className="settings-nav-group__title">{group}</h3>
                     <div className="settings-nav-group__list">
                       {tabs.map(tab => (
-                        <button key={tab.id} type="button" aria-current={activeTab === tab.id ? 'page' : undefined} className={`mtab${activeTab === tab.id ? ' is-on' : ''}`} onClick={() => store.setSettingsTab(tab.id)}>
+                        <button key={tab.id} type="button" data-artemis-guide={tab.id} aria-current={activeTab === tab.id ? 'page' : undefined} className={`mtab${activeTab === tab.id ? ' is-on' : ''}`} onClick={() => store.setSettingsTab(tab.id)}>
                           <span className="mtab__icon" aria-hidden="true"><T3Icon name={tab.icon} size={15} /></span><span className="mtab__label">{tab.label}</span>
                         </button>
                       ))}

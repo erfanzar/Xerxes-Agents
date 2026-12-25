@@ -13,8 +13,12 @@ import { deriveDataTrust } from '../security/dataBoundary.js'
 
 export interface RoutedProvider {
   readonly llm: LlmClient; readonly createLlmForModel?: (model: string) => LlmClient
-  readonly providerOverrides?: ProviderOverrides; readonly contextLimit?: number | undefined
+  readonly providerOverrides?: ProviderOverrides
+  /** A fixed window belongs only to the selected model. Some providers report it on the first reply. */
+  readonly contextLimit?: number | ((model: string) => number | undefined)
   readonly maxOutputTokens?: (model: string) => number | undefined
+  /** The session profile's thinking defaults as they are now; they replace the runner's start-time `thinking`/`reasoningEffort`. */
+  readonly thinkingDefaults?: { readonly thinking?: boolean; readonly reasoningEffort?: string }
 }
 export type TurnRoute =
   | { readonly ok: true; readonly model: string; readonly routeId: string; readonly profile: string; readonly trust: DataTrust; readonly provider: RoutedProvider; readonly reason: string }

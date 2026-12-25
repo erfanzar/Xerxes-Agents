@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { Database } from 'bun:sqlite'
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { chmod, link, mkdir, open, readdir, readFile, rmdir, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -37,7 +37,7 @@ import { sseResponse } from './support/mockProvider.js'
 import { disposeAll } from './hubHarness.js'
 import { makeWorld, toolCall } from './hubSupervisorHarness.js'
 import { captureEnvelope, png } from './support/captureImage.js'
-import { SocketDaemonClient, withInMemoryDaemon } from './support/daemonHarness.js'
+import { SocketDaemonClient, withInMemoryDaemon, withSocketDaemon } from './support/daemonHarness.js'
 import { waitUntil, withTempDir } from './support/tempWorkspace.js'
 
 const profile: ProviderProfile = { name: 'work', model: 'gpt-5.1', provider: 'openai', base_url: 'https://api.openai.com/v1', api_key: '', sampling: {} }
@@ -546,6 +546,10 @@ mediaTest('attachment gates apply to the original path and the chosen model, sha
     await expect(store.register(file, 'local', turn({ data_boundary: 'cloud', boundary: { private_paths: ['photo.png'] } }))).rejects.toThrow('boundary')
     const first = await select()
     const fail = () => { throw new Error('not admitted') }
+    const screen = await store.register(file, 'local', turn(), true)
+    const changed = createLocalMediaTurn({ ...options(dir), profile: () => ({ ...profile, name: 'another-owner-route' }) })
+    await expect(store.submit([screen.id], changed, fail)).rejects.toThrow('destination changed')
+    expect(store.discard(screen.id)).toBe(true)
     await expect(store.submit([first.id], turn({ data_boundary: 'cloud', boundary: { approve_outbound: 'every' } }), fail)).rejects.toThrow('disclosure')
     await expect(store.submit([first.id], turn(), fail)).rejects.toThrow('not admitted')
     expect(await readdir(cache)).toHaveLength(0)
@@ -576,6 +580,64 @@ mediaTest('attachment gates apply to the original path and the chosen model, sha
     expect(failed).toMatchObject({ ok: false, error: 'Failed to register' })
     expect(await readdir(join(dir, 'superagent-clipboard'))).toEqual([])
   } finally { store.close(); db.close() }
+}))
+
+for (const timing of ['immediate', 'in flight']) test(`Stop on the same Desktop socket reaches media admission before send returns (${timing})`, () => withTempDir(async dir => {
+  const profiles = new ProfileStore(join(dir, 'profiles.json'))
+  profiles.save({ name: 'work', provider: 'openai', model: profile.model, baseUrl: profile.base_url, apiKey: 'fixture', setActive: true })
+  const entered = Promise.withResolvers<void>(), exit = Promise.withResolvers<void>()
+  const submit = spyOn(SuperagentAttachments.prototype, 'submit').mockImplementation(async (_ids, _turn, _enqueue, _id, signal) => {
+    entered.resolve()
+    await exit.promise
+    signal?.throwIfAborted()
+    throw new Error('admission was not stopped')
+  })
+  try {
+    await withSocketDaemon(async ({ client }) => {
+      await client.call('superagent.open')
+      const message_id = crypto.randomUUID()
+      const sending = client.call('superagent.send', { message_id, text: 'Review', attachment_ids: ['draft'] })
+      if (timing === 'in flight') await entered.promise
+      let otherReturned = false
+      const other = client.call('superagent.open', { summary_only: true }).then(() => { otherReturned = true })
+      const stop = client.call('superagent.cancel', { message_id })
+      const timer = setTimeout(() => exit.resolve(), 1000)
+      try {
+        const result = await stop
+        expect(otherReturned).toBe(false)
+        exit.resolve()
+        expect(await sending).toMatchObject({ accepted: false, error: 'Message cancelled.' })
+        expect(result).toEqual({ ok: true, cancelled: true })
+        await other
+      } finally { clearTimeout(timer); exit.resolve() }
+    }, { serverOptions: { profileStore: profiles, localSuperagentDbPath: join(dir, 'local.db') } })
+  } finally { exit.resolve(); submit.mockRestore() }
+}))
+
+test('Stop during screenshot admission consumes the draft without enqueue or preview, even if admission ignores abort', () => withTempDir(async dir => {
+  const db = new Database(':memory:'), store = new SuperagentAttachments(db, join(dir, 'cache'))
+  const gate = Promise.withResolvers<void>(), controller = new AbortController()
+  let enqueued = false
+  const fake = {
+    ...createLocalMediaTurn(options(dir)),
+    async prepare() {
+      return { input: image, frames: [{ image: {
+        kind: 'xerxes-media/v1' as const, mime: 'image/jpeg' as const, imageUrl: JPEG_PREFIX + 'AA==',
+        width: 1, height: 1, byteLength: 1, sha256: 'test', viewId: 'test',
+      } }] }
+    },
+    async attach() { await gate.promise },
+  }
+  try {
+    const { id } = await store.register('shot.png', 'local', fake, true)
+    const submission = store.submit([id], fake, () => { enqueued = true }, 'shot', controller.signal)
+    controller.abort(new Error('cancelled')); gate.resolve()
+    await expect(submission).rejects.toThrow('cancelled')
+    expect(enqueued).toBe(false)
+    expect(store.discard(id)).toBe(false)
+    expect(store.forMessage('shot')).toEqual([])
+    expect(await store.preview(id)).toBeNull()
+  } finally { gate.resolve(); store.close(); db.close() }
 }))
 
 test('an attachment queued behind more than 40 newer messages still reaches the model', async () => {

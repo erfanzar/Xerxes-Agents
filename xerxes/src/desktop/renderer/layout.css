@@ -5,7 +5,6 @@
   & .supervisor>header.supervisor__bar{height:auto;min-height:44px;padding-block:6px;flex-wrap:wrap;overflow:visible}
   & .supervisor__bar{& .supervisor__views{max-width:100%;overflow-x:auto;min-width:0}&>.xpills{margin-inline-start:auto;max-width:100%;flex-wrap:wrap}}
   & .supervisor__views>button,& .rsec__open>svg,& .rsec>:is(.rsec__bar,.rsec__meta),& .desktop-rail>header>nav>button{flex:none}
-  & .supervisor__connection{display:inline-flex;align-items:center;gap:6px;min-width:0}
   & .top,& .desktop-rail .railcard:last-child,& .result-fields>div:last-child{border-bottom:0}
   & .chat,& .desktop-rail{margin:0;border:0;overflow:hidden}
   & .chat__head{height:44px;min-height:44px;border-bottom:0;gap:8px;min-width:0;& .chat__title{flex:0 1 auto;min-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
@@ -54,7 +53,8 @@
   & .studio-segment>button{border:0;border-bottom:0;font-weight:400}
   & .seg button{border:0;font-weight:400}
   & :not(pre):not(.code-editor__row)>code:not(pre code){border:0;padding:.1em .4em;font-size:.88em}
-  & .code-editor__row{&>code{border:0;padding:0 16px 0 0;font-size:inherit}& :is(.hljs-keyword,.hljs-selector-tag,.hljs-doctag){color:var(--syn-keyword)}& :is(.hljs-literal,.hljs-variable.language_,.hljs-template-variable){color:var(--syn-literal)}& :is(.hljs-string,.hljs-regexp,.hljs-char,.hljs-subst .hljs-string){color:var(--syn-string)}& :is(.hljs-number,.hljs-symbol){color:var(--syn-number)}& :is(.hljs-comment,.hljs-quote){color:var(--syn-comment);font-style:italic}& :is(.hljs-title.function_,.hljs-title.function_ *){color:var(--syn-function)}& :is(.hljs-title.class_,.hljs-type,.hljs-title.class_.inherited__){color:var(--syn-type)}& .hljs-built_in{color:var(--syn-builtin)}& :is(.hljs-params,.hljs-attr,.hljs-property,.hljs-variable){color:var(--syn-variable)}& :is(.hljs-meta,.hljs-meta .hljs-keyword,.hljs-decorator){color:var(--syn-meta)}& :is(.hljs-section,.hljs-name,.hljs-tag){color:var(--syn-keyword)}& .hljs-addition{color:var(--syn-string)}}
+  & .code-editor__row>code{border:0;padding:0 16px 0 0;font-size:inherit}
+  & :is(.code-editor__row,.diff-code){& :is(.hljs-keyword,.hljs-selector-tag,.hljs-doctag){color:var(--syn-keyword)}& :is(.hljs-literal,.hljs-variable.language_,.hljs-template-variable){color:var(--syn-literal)}& :is(.hljs-string,.hljs-regexp,.hljs-char,.hljs-subst .hljs-string){color:var(--syn-string)}& :is(.hljs-number,.hljs-symbol){color:var(--syn-number)}& :is(.hljs-comment,.hljs-quote){color:var(--syn-comment);font-style:italic}& :is(.hljs-title.function_,.hljs-title.function_ *){color:var(--syn-function)}& :is(.hljs-title.class_,.hljs-type,.hljs-title.class_.inherited__){color:var(--syn-type)}& .hljs-built_in{color:var(--syn-builtin)}& :is(.hljs-params,.hljs-attr,.hljs-property,.hljs-variable){color:var(--syn-variable)}& :is(.hljs-meta,.hljs-meta .hljs-keyword,.hljs-decorator){color:var(--syn-meta)}& :is(.hljs-section,.hljs-name,.hljs-tag){color:var(--syn-keyword)}& .hljs-addition{color:var(--syn-string)}}
   & .code-editor__row .hljs-deletion,& .browser-panel__port[data-state='failed'] .browser-panel__portstate{color:var(--x-failed)}
   & .code-editor__row{& .tok-keyword{color:var(--syn-keyword)}& .tok-string{color:var(--syn-string)}}
   & .code-editor__row{& .tok-number{color:var(--syn-number)}& .tok-comment{color:var(--syn-comment)}}
@@ -217,7 +217,7 @@
   & .tool-timeline__think>summary>.frow__icon{display:inline-flex;align-items:center;justify-content:center;flex:none;width:14px;height:14px}
   & .tool-timeline__body .thinkrow__body{margin:4px 0 4px 20px;padding:0}
 }
-@container (max-width:640px){:root:not(#layout) .atelier .supervisor__bar>.supervisor__views{flex-basis:100%}:root:not(#layout) .atelier .supervisor__bar>.xpills{margin-inline-start:0}:root:not(#layout) .atelier .supervisor__connection{margin-inline-start:auto}}
+@container (max-width:640px){:root:not(#layout) .atelier .supervisor__bar>.supervisor__views{flex-basis:100%}:root:not(#layout) .atelier .supervisor__bar>.xpills{margin-inline-start:0}}
 :root:not([data-host='vscode']):not(#layout){--x-popover:var(--x-dialog)}
 :root:not([data-host='vscode']):not(#layout){--sh-composer:var(--x-card);--sh-card-edge:var(--x-hairline);--sh-switch-off:var(--x-separator);--sh-input:var(--x-separator);--sh-shadow-lg:var(--mac-shadow)}
 :root:not(#layout){
@@ -381,6 +381,21 @@
   & :is(.activity-group__body,.tool-timeline__body,.toolcalls__list) .execution__command::before{content:'$';position:absolute;left:0;color:var(--x-meta)}
 }
 :root:not(#layout) .atelier .composer-wrap.agent-dock{display:block;margin:0 auto;padding-top:0;isolation:auto}
+:root:not(#layout) .atelier pre.change-review__source{
+  &>span:not(.change-review__state){grid-template-columns:var(--diff-gutter-w) var(--diff-gutter-w) 2.5ch var(--code-width,minmax(max-content,1fr))}
+  & .diff-gutter{border-right:0}
+  & .diff-sign{text-align:center;user-select:none}
+  & .diff-code{padding:0 14px 0 0;color:var(--x-prose)}
+  & .diff-indent{display:inline-block;text-indent:0;white-space:pre}
+  & .diff-code :is(.hljs-comment,.hljs-quote){color:var(--x-meta)}
+  & .diff-code .diff-mark.diff-mark{border-radius:3px;color:var(--x-title)}
+  & .studio-diff-add{&>.diff-sign,&>.diff-gutter{color:var(--x-done)}&>.diff-gutter:first-child{box-shadow:inset 2px 0 0 var(--x-done)}& .diff-mark{background:color-mix(in srgb,var(--x-done) 28%,transparent)}}
+  & .studio-diff-del{&>.diff-sign,&>.diff-gutter{color:var(--x-failed-text)}&>.diff-gutter:first-child{box-shadow:inset 2px 0 0 var(--x-failed-text)}& .diff-mark{background:color-mix(in srgb,var(--x-failed-text) 28%,transparent)}}
+  & .diff-note{grid-column:1/-1;position:sticky;left:0;display:flex;align-items:center;gap:10px;box-sizing:border-box;width:fit-content;max-width:100%;min-height:28px;padding:0 14px;font:400 var(--ui-small)/1.4 var(--sans);color:var(--x-meta);white-space:nowrap}
+  & .studio-diff-hunk{margin-block:6px;background:var(--x-card);border-block:1px solid var(--x-hairline)}
+  & .studio-diff-hunk:first-child{margin-top:0;border-top:0}
+  & .diff-section{min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--mono);color:var(--x-secondary)}
+}
 :root:not(#layout) .atelier .scm:not(.scm--empty){
   display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:100%;overflow:hidden;
   &.scm--reading{grid-template-columns:var(--scm-list-width) 1px minmax(0,1fr)}
@@ -413,13 +428,14 @@
   & .scm-group__actions button[aria-label="Discard all changes"]{opacity:0;pointer-events:none}
   & .scm-group__head:is(:hover,:focus-within) .scm-group__actions button{opacity:1;pointer-events:auto}
   & .scm-count{font:400 var(--ui-small)/1.4 var(--sans);color:var(--x-meta);padding:0 4px;background:transparent}
-  & .scm-file{min-height:36px;padding:5px 8px;gap:8px;position:relative}
+  & .scm-file{min-height:28px;padding:0 8px;gap:8px;position:relative}
   & .scm-file>.app-icon{color:var(--x-meta);flex:none}
   & .scm-file.is-selected>.app-icon{color:var(--x-accent-text)}
-  & .scm-file__open{min-width:0;overflow:hidden;padding:1px 0;flex-direction:column;align-items:stretch;gap:2px;border:0}
-  & .scm-file__name{font:400 var(--ui-font)/1.35 var(--sans);min-width:0}
-  & .scm-file__dir{font:400 var(--ui-small)/1.3 var(--sans);min-width:0;max-width:100%}
-  & .scm-badge{width:auto;height:auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:0;font:400 var(--ui-small)/1.3 var(--sans)}
+  & .scm-file__open{min-width:0;overflow:hidden;padding:4px 0;align-items:baseline;gap:8px;border:0}
+  & .scm-file__name{flex:0 1 auto;font:400 var(--ui-font)/1.35 var(--sans);min-width:0}
+  & .scm-file__dir{flex:1 1000 0;font:400 var(--ui-small)/1.3 var(--sans);min-width:0}
+  & .scm-file:has(.scm-badge--D) .scm-file__name{color:var(--x-meta);text-decoration:line-through}
+  & .scm-badge{width:16px;height:auto;border:0;text-align:center;font:500 var(--ui-small)/1.3 var(--mono)}
   & .scm-file__actions{position:absolute;right:6px;opacity:0;pointer-events:none;transition:none}
   & .scm-file:has(.scm-file__actions):is(:hover,:focus-within) .scm-badge{visibility:hidden;min-width:54px}
   & .scm-file:is(:hover,:focus-within) .scm-file__actions{opacity:1;pointer-events:auto}
@@ -457,16 +473,17 @@
   & .scm-mode button{flex:none;min-height:24px;font-size:var(--ui-small);white-space:nowrap}
   & .scm-wrap{width:30px;height:30px}
   & .scm-wrap[aria-pressed=true]{background:var(--x-accent-soft);color:var(--x-accent-text)}
-  & .scm__diff>pre.change-review__source{border:0;border-radius:0;background:var(--x-screen);--diff-bg:var(--x-screen);--diff-gutter-w:5.5ch;--code-width:minmax(max-content,1fr);padding:10px 0;margin:0;font:400 var(--ui-font)/1.6 var(--mono);tab-size:4;white-space:pre}
+  & .scm__diff>pre.change-review__source{border:0;border-radius:0;background:var(--x-screen);--diff-bg:var(--x-screen);--diff-gutter-w:5.5ch;--code-width:minmax(max-content,1fr);--code-pad:0px;padding:0 0 10px;margin:0;font:400 var(--ui-font)/1.6 var(--mono);tab-size:4;white-space:pre}
 
   & pre.change-review__source[data-wrap=true]{display:block;--code-width:minmax(0,1fr)}
-  & pre.change-review__source>span:not(.change-review__state){grid-template-columns:var(--diff-gutter-w) var(--diff-gutter-w) var(--code-width)}
-  & pre.change-review__source.scm-source>.scm-source-line{grid-template-columns:var(--diff-gutter-w) var(--code-width);color:var(--x-secondary)}
+  & .scm__diff>pre.change-review__source.scm-source{--code-pad:14px;padding-top:10px}
+  & pre.change-review__source.scm-source>.scm-source-line{grid-template-columns:var(--diff-gutter-w) var(--code-width)}
   & .scm-source-line:hover{background:var(--mac-control)}
   & .scm-source-line .hljs-section{color:var(--x-accent-text);font-weight:500}
   & .scm__diff .diff-gutter{line-height:calc(var(--ui-font)*1.6)}
-  & .scm__diff .diff-code{padding:0 14px;min-width:0;line-height:inherit;white-space:pre}
+  & .scm__diff .diff-code{padding:0 14px 0 var(--code-pad);min-width:0;line-height:inherit;white-space:pre}
   & [data-wrap=true] .diff-code{white-space:pre-wrap;overflow-wrap:anywhere}
+  & .scm__diff>[data-wrap=true] .diff-code{padding-left:calc(var(--code-pad) + var(--code-hang,0ch));text-indent:calc(var(--code-hang,0ch)*-1)}
   & :is(button,input,textarea):focus-visible{outline:2px solid var(--x-focus);outline-offset:-2px}
 }
 @container scm-inspector (max-width:450px){:root:not(#layout) .atelier{& .scm .scm-inspect{padding:8px 10px;gap:6px;& .scm-path{flex-basis:calc(100% - 44px)}& .scm-mode{order:1}& .scm-wrap{order:2}}}}

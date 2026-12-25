@@ -154,9 +154,11 @@ describe('Desktop Settings, Dialogs & Copy UX fixes', () => {
     expectMarkupContainsAll(readR('SupervisorPage.tsx'), ["props.chooserOpen && supervisor.phase !== 'unsupported' ? 'model' : undefined", "if (tab === 'model' && !props.chooserOpen) props.onChooserChange(true)"])
     const unconfiguredState: HubState = { ...initialHubState(), connection: { state: 'live' }, supervisor: { phase: 'ready', busy: false, messages: [], confirmations: [] }, supervisorConfig: { ...initialSupervisorConfig(), phase: 'ready', status: 'unconfigured', canEdit: true } }
     const renderSup = (state: HubState, chooserOpen: boolean) => render(createElement(SupervisorView, { state, hubLabel: 'hub.test', now: Date.now(), onSend: async () => true, onRespond: noop, onReopen: noop, onOpenSettings: noop, chooserOpen, onChooserChange: noop, onChooserShown: noop, onOptions: noop, onSaveModel: async () => true }))
-    expectMarkupContainsAll(renderSup(unconfiguredState, false), ['title="Choose a model for XERXES"', '>Choose model<'])
-    expect(renderSup(unconfiguredState, true)).toContain('aria-label="XERXES model"')
-    expect(renderSup({ ...unconfiguredState, supervisor: { phase: 'unsupported', busy: false, messages: [], confirmations: [] } }, false)).toMatch(/<button[^>]*class="xpill"[^>]*disabled=""[^>]*>[\s\S]*?Model/)
+    expectMarkupContainsAll(renderSup(unconfiguredState, false), ['title="Choose a model for Superagent"', '>Choose model<'])
+    expect(renderSup(unconfiguredState, true)).toContain('aria-label="Superagent model"')
+    const unsupported = renderSup({ ...unconfiguredState, supervisor: { phase: 'unsupported', busy: false, messages: [], confirmations: [] } }, true)
+    expect(unsupported).toContain('>Controls<')
+    for (const s of ['aria-label="Superagent model"', '>Choose model<', 'supervisor__model-btn']) expect(unsupported).not.toContain(s)
   })
 
   test('Fix 8: Command Palette displays accurate New task wizard shortcut hint (not New window)', () => {

@@ -21,6 +21,7 @@ import {
 import { FILE_ACTION_CHANNEL, asFileActionResult, fileActionRequestOf, type FileActionResult } from './fileActionShared.js'
 import { parseFreshDraft, type FreshDraft } from './freshTask.js'
 import { voiceViewOf, type VoiceView } from './voiceView.js'
+import { workspaceAction, type WorkspaceAction } from './artemis.js'
 import type { AttachmentListener } from './superagentDrop.js'
 import {
   APPEARANCE_PUSH_CHANNEL, SET_APPEARANCE_CHANNEL, normalizeVscodeAppearance, validateVscodeAppearancePatch,
@@ -50,6 +51,7 @@ const VOICE_ACTIONS = new Set([
   'call-prepare', 'call-progress', 'call-view', 'call-synthesize', 'call-phonon', 'call-phonon-stop', 'speaker-check', 'speaker-preview',
   'options', 'check', 'transcribe', 'cancel', 'stream-start', 'stream-audio', 'stream-finish', 'stream-cancel',
   'model-state', 'model-download', 'model-cancel', 'model-remove', 'wake-state', 'wake-recognize', 'screen-look',
+  'artemis-local', 'artemis-shortcut', 'artemis-interrupt', 'artemis-ready', 'artemis-voice',
 ])
 const UPDATE_ACTIONS = new Set(['state', 'check', 'install', 'skip', 'dismiss', 'open-release'])
 const REMOTE_ACTIONS = new Set([
@@ -147,6 +149,8 @@ export function createBridge(transport: BridgeTransport) {
       transport.on('desktop:window-chrome', s => { if (s && typeof s === 'object' && 'trafficLights' in s && typeof s.trafficLights === 'boolean') handler({ trafficLights: s.trafficLights }) }),
     onMenuCommand: (handler: (command: string) => void): (() => void) =>
       transport.on('desktop:menu', c => { if (typeof c === 'string' && c && c.length <= 64) handler(c) }),
+    onArtemis: (handler: (command: WorkspaceAction) => void): (() => void) =>
+      transport.on('desktop:artemis', value => { const command = workspaceAction(value); if (command) handler(command) }),
     onNavigate: (handler: (target: { sessionId?: string; panel?: 'docs' | 'xerxes'; artifactId?: string }) => void): (() => void) =>
       transport.on('desktop:navigate', v => { const t = parseNavTarget(v); if (t) handler({ ...t }) }),
     onToast: (handler: (toast: ToastPayload) => void): (() => void) =>

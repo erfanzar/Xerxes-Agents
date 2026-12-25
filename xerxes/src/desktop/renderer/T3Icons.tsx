@@ -33,6 +33,7 @@ export type T3IconName =
   | 'refresh'
   | 'copy'
   | 'arrowLeft'
+  | 'cornerLeftUp'
   | 'arrowRight'
   | 'mic'
   | 'sliders'
@@ -242,6 +243,13 @@ function glyphOf(name: T3IconName): ReactElement {
         <>
           <path d="M5 12h14" />
           <path d="m12 5 7 7-7 7" />
+        </>
+      )
+    case 'cornerLeftUp':
+      return (
+        <>
+          <path d="M14 9 9 4 4 9" />
+          <path d="M20 20h-7a4 4 0 0 1-4-4V4" />
         </>
       )
     case 'mic':

@@ -31,19 +31,19 @@ and durable session store with a deterministic gated runner. It does not invoke
 external providers, use user credentials or execute workspace tools.
 
 - Local actual OpenTUI at 100×28: submitted work, exited using `/exit` while it
-  was running, released the runner after 111.343 seconds, then reopened session
-  `2c4484ca31d1`. The terminal displayed `FINISHED_WITHOUT_CLIENT`. Daemon PID
-  21091 remained unchanged and recorded `cancelled: false`. The fixture lacks a
+  was running, released the runner after 111.343 seconds, then reopened the same
+  session. The terminal displayed `FINISHED_WITHOUT_CLIENT`. The daemon PID
+  remained unchanged and the daemon recorded `cancelled: false`. The fixture lacks a
   canonical outcome record, so its restored footer said `ended · outcome unknown`.
   Evidence: `/tmp/xerxes-detach-tui.raw` captures submission/exit (not the reopened
   screen); `/tmp/xerxes-detach-local-20260920/started.json` and `completed.json`
   record daemon identity and completion. The reopened screen was inspected in
   the actual PTY.
-- SSH host `n_server_spot_m`: a separate daemon, isolated home and Unix socket
+- SSH test host: a separate daemon, isolated home and Unix socket
   under `/tmp/xerxes-detach-ssh-20260920`. Production desktop `DaemonRpc` connected
   through SSH, submitted work, disposed the client, and opened a new connection
-  after lease expiry. Session `7d65b573e2be` restored its completed output with
-  daemon PID 1943491 unchanged. Evidence:
+  after lease expiry. The same session restored its completed output with
+  the daemon PID unchanged. Evidence:
   `/tmp/xerxes-detach-ssh-result.json`, `/tmp/xerxes-detach-ssh-finish.log`,
   `/tmp/xerxes-detach-desktop-ssh.ts`, and `/tmp/xerxes-detach-desktop-resume.ts`.
   This establishes desktop transport behavior, not native GUI interaction or

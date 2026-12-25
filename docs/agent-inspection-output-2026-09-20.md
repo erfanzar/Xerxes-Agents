@@ -43,7 +43,7 @@ repository root): `agent-packaged.png`, `command-packaged.png`,
   `/tmp/xerxes-agent-inspection-native-20260920/result.json` records this run.
   The host fixture is `xerxes/test/fixtures/daemon/agentInspection.ts`.
 - Production `DaemonRpc` passed the same metadata/output access, foreign-session
-  rejection and resume checks locally and through SSH to `n_server_spot_m`.
+  rejection and resume checks locally and through SSH to the test host.
   SSH ran an isolated home, socket, daemon and Bun subprocess. The agent record
   was seeded deterministic data. No external provider calls or user-agent
   control actions were made.

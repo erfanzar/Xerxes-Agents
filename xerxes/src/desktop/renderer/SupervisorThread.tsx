@@ -99,13 +99,19 @@ function RecordBody({ record }: { readonly record: SupervisorConfirmation }): Re
   </div>
 }
 
-function EventRow({ line, now }: { readonly line: EventLine; readonly now: number }): ReactElement {
-  const { record, step } = line, at = Date.parse(line.at)
+function EventTime({ iso, now }: { readonly iso: string; readonly now: number }): ReactElement | null {
+  const at = Date.parse(iso)
+  return Number.isFinite(at) && at > 0
+    ? <time className="xevent__time" dateTime={iso} title={new Date(at).toLocaleString()}>{Math.abs(now - at) < 86_400_000 ? eventClock.format(at) : relativeTime(iso, now)}</time> : null
+}
+
+/** `titled` is false when the fold above already names this one action. */
+function EventRow({ line, now, titled = true }: { readonly line: EventLine; readonly now: number; readonly titled?: boolean }): ReactElement {
+  const { record, step } = line
   if (step) return step.kind === 'say'
     ? <li className="xstep xstep--say">{step.text}</li>
-    : <li className="xstep" data-state={step.state}><Icon name={STEP_ICON[step.state]} size={13} /><span>{step.text}</span></li>
-  const time = Number.isFinite(at) && at > 0
-    ? <time className="xevent__time" dateTime={line.at} title={new Date(at).toLocaleString()}>{Math.abs(now - at) < 86_400_000 ? eventClock.format(at) : relativeTime(line.at, now)}</time> : null
+    : <li className="xstep" data-state={step.state}><Icon name={STEP_ICON[step.state]} size={13} /><span>{step.state === 'done' ? step.text.replace(/^Running /, 'Ran ') : step.text}</span></li>
+  const time = <EventTime iso={line.at} now={now} />
   const issue = issueFor(line)
   if (issue) return (
     <li className="xevent" data-tone="error">
@@ -126,15 +132,15 @@ function EventRow({ line, now }: { readonly line: EventLine; readonly now: numbe
     <li className="xevent" data-tone={line.tone}><Icon name={TONE_ICON[line.tone]} size={14} /><span className="xevent__text">{line.text}</span>{line.count > 1 && <span className="xevent__count" aria-label={`${line.count} times`}>×{line.count}</span>}{time}</li>
   )
   const action = supervisorAction(record)
-  const icon = record.state === 'expired' ? 'clock' : record.state === 'cancelled' ? 'stop' : record.auto ? 'spark' : 'checkCircle'
+  const icon = record.state === 'expired' || record.state === 'confirming' ? 'clock' : record.state === 'cancelled' ? 'stop' : record.auto ? 'spark' : 'checkCircle'
   return (
     <li className="xevent" data-tone={line.tone}>
       <div className="xevent__record" data-state={record.state}>
-        <div className="xevent__heading">
+        {titled && <div className="xevent__heading">
           <Icon name={icon} size={15} />
           <span className="xevent__label">{action.label} {action.status}</span>
           {time}
-        </div>
+        </div>}
         <RecordBody record={record} />
       </div>
     </li>
@@ -177,9 +183,10 @@ function Events({ lines, now }: { readonly lines: readonly EventLine[]; readonly
     if (!isHistory(first)) return <Notices key={first.id} lines={group} now={now} />
     const note = group.findLast(l => l.step?.kind === 'say')?.text
     const failed = group.some(l => l.step?.state === 'error' || l.record?.state === 'failed')
+    const single = group.length === 1 && first.record !== undefined
     return <details key={first.id} className="xevents__history" data-failed={failed || undefined}>
-      <summary><Icon name="chevron" size={12} />{historyLabel(group)}{note && <span className="xevents__preview">{note}</span>}</summary>
-      <ul className="xevents__list">{group.map(line => <EventRow key={line.id} line={line} now={now} />)}</ul>
+      <summary><Icon name="chevron" size={12} />{historyLabel(group)}{note && <span className="xevents__preview">{note}</span>}{single && <EventTime iso={first.at} now={now} />}</summary>
+      <ul className="xevents__list">{group.map(line => <EventRow key={line.id} line={line} now={now} titled={!single} />)}</ul>
     </details>
   })}</>
 }
@@ -224,7 +231,7 @@ function SentAttachment({ file }: { file: SupervisorAttachment }): ReactElement 
     : <span className="supervisor__file" title={file.name}><Icon name="file" size={16} /><span>{file.name}</span></span>
 }
 
-function MessageRow({ message: m, now, pending = false, assistantLabel = 'XERXES' }: { readonly message: SupervisorMessage; readonly now: number; readonly pending?: boolean; readonly assistantLabel?: string }): ReactElement {
+function MessageRow({ message: m, now, pending = false, assistantLabel = 'Superagent' }: { readonly message: SupervisorMessage; readonly now: number; readonly pending?: boolean; readonly assistantLabel?: string }): ReactElement {
   const time = <time dateTime={m.at}>{pending ? 'just now' : relativeTime(m.at, now)}</time>
   return m.role === 'xerxes' ? (
     <li className="supervisor__message supervisor__message--xerxes">
@@ -258,7 +265,7 @@ export interface ThreadMessagesProps {
   readonly now: number; readonly label: string; readonly assistantLabel?: string; readonly steps?: readonly SupervisorStep[]; readonly records?: readonly SupervisorConfirmation[]
 }
 
-export function ThreadMessages({ messages, pending, now, label, assistantLabel = 'XERXES', steps, records }: ThreadMessagesProps): ReactElement | null {
+export function ThreadMessages({ messages, pending, now, label, assistantLabel = 'Superagent', steps, records }: ThreadMessagesProps): ReactElement | null {
   const all = useMemo(() => withRecords(messages, records ?? []), [messages, records])
   const items = useMemo(() => threadItems(all, records, steps), [all, records, steps])
   if (!items.length && pending === undefined) return null

@@ -20,10 +20,20 @@ export const holdThresholdMs = 350
 /** Settings saved before this version stored the old "off" hands-free defaults rather than a choice. */
 const VOICE_DEFAULTS_VERSION = 2
 
+// Previous versions saved the full factory dictionary even on unrelated settings changes.
+// Match that snapshot as a whole so custom dictionaries (including empty ones) stay intact.
+function isFactorySnapshot(text: string): boolean {
+  if (text.length !== 444) return false
+  let hash = 2166136261
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619)
+  return (hash >>> 0) === 0xbc338123
+}
+
 export function readVoicePreferences(): VoicePreferences {
   let prefs: Partial<VoicePreferences> = {}
   try { prefs = JSON.parse(localStorage.getItem(preferencesKey) || '{}') ?? {} } catch { /* no storage */ }
-  const saved = typeof prefs.dictionary === 'string' && (prefs.rules !== undefined || prefs.dictionary.trim()) ? prefs.dictionary : defaultNames
+  const saved = typeof prefs.dictionary === 'string' && (prefs.rules !== undefined || prefs.dictionary.trim()) && !isFactorySnapshot(prefs.dictionary)
+    ? prefs.dictionary : defaultNames
   const legacy = typeof prefs.rules === 'string' ? prefs.rules : ''
   // Hands-free switches default on. Older saves recorded the previous off defaults, so turn them on once;
   // anything saved from now on carries the version and is respected as the owner's choice.

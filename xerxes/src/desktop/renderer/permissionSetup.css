@@ -1,0 +1,70 @@
+/* The permission setup window: one column, two steps, one action. Colours come from the workspace's look. */
+* { box-sizing: border-box }
+:root { --hover: color-mix(in srgb, var(--x-title) 7%, transparent); --on: var(--x-dot-done, var(--x-done)) }
+body { margin: 0; overflow: hidden; background: var(--x-popover); color: var(--x-title); font: 13px/1.45 -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif; -webkit-font-smoothing: antialiased; user-select: none; cursor: default }
+main { height: 100vh; display: flex; flex-direction: column; padding: 0 24px 20px }
+.content { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow-y: auto; scrollbar-width: thin }
+h1, p, ol { margin: 0; padding: 0 }
+b { font-weight: 500 }
+svg, img { flex: none; display: block }
+
+header { flex: none; height: 48px; margin: 0 -12px 0 0; display: flex; align-items: center; gap: 8px; color: var(--x-secondary); font-size: 12px; -webkit-app-region: drag }
+header img { border-radius: 5px }
+.close { margin-left: auto; width: 28px; padding: 0; justify-content: center }
+
+h1 { margin-top: 8px; font-size: 20px; line-height: 1.3; font-weight: 500; letter-spacing: -.01em }
+.lede { margin-top: 6px; color: var(--x-secondary) }
+
+ol { flex: none; list-style: none; margin-top: 20px; border: 1px solid var(--x-separator); border-radius: 12px }
+li { display: flex; align-items: center; gap: 12px; padding: 12px 14px; transition: opacity .2s }
+li + li { border-top: 1px solid var(--x-divider) }
+.mark { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--hover); color: var(--x-secondary); transition: background-color .25s, color .25s }
+li[data-state=current] .mark { color: var(--x-title); box-shadow: 0 0 0 1px var(--x-separator) }
+li[data-state=on] .mark { background: color-mix(in srgb, var(--on) 18%, transparent); color: var(--x-done) }
+li[data-state=on] .mark svg { animation: tick .32s cubic-bezier(.2, 1.4, .4, 1) }
+.step { flex: 1; min-width: 0; display: grid; gap: 1px }
+.step b { font-weight: 400 }
+small { color: var(--x-secondary); font-size: 12px }
+.state { flex: none; color: var(--x-meta); font-size: 12px }
+li[data-state=on] .state { color: var(--x-done) }
+
+section { flex: 1 0 auto; display: flex; flex-direction: column; justify-content: center; gap: 8px; padding: 12px 0; color: var(--x-secondary) }
+section b { color: var(--x-title) }
+section [role=alert] { color: var(--x-failed-text); user-select: text; overflow-wrap: anywhere }
+.hint { color: var(--x-meta); font-size: 12px }
+/* A picture of the row to look for in System Settings. */
+.sample { display: flex; align-items: center; justify-content: space-between; height: 40px; padding: 0 12px 0 14px; border-radius: 10px; background: var(--hover); color: var(--x-title) }
+.sample i { position: relative; width: 34px; height: 20px; border-radius: 999px; background: var(--x-separator); animation: track 2.8s infinite }
+.sample i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 30%); animation: knob 2.8s infinite }
+
+footer { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 6px }
+button { display: flex; align-items: center; height: 32px; padding: 0 14px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--x-secondary); font: inherit; font-weight: 500; white-space: nowrap; cursor: pointer; -webkit-app-region: no-drag }
+button:hover:enabled { background: var(--hover); color: var(--x-title) }
+button:disabled { opacity: .5; cursor: default }
+button:focus-visible { outline: 2px solid var(--x-focus); outline-offset: 2px }
+.close { height: 28px }
+.outline { border-color: var(--x-separator); color: var(--x-title) }
+.primary, .primary:hover:enabled { background: var(--x-accent); color: var(--x-on-accent) }
+@media (max-width: 375px), (max-height: 450px) {
+  main { padding: 0 16px 12px }
+  header { height: 38px; margin-right: -6px }
+  h1 { margin-top: 0; font-size: 18px }
+  ol { margin-top: 12px }
+  li { gap: 8px; padding: 8px 10px }
+  button { padding: 0 9px }
+  section { gap: 5px }
+  .sample { height: 32px }
+}
+
+@keyframes tick { from { transform: scale(.4); opacity: 0 } }
+@keyframes track { 0%, 35% { background: var(--x-separator) } 50%, 90% { background: var(--on) } 100% { background: var(--x-separator) } }
+@keyframes knob { 0%, 35% { transform: none } 50%, 90% { transform: translateX(14px) } 100% { transform: none } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::after { animation: none !important; transition: none !important }
+  .sample i { background: var(--on) }
+  .sample i::after { transform: translateX(14px) }
+}
+@media (forced-colors: active) {
+  .sample i, .mark { border: 1px solid CanvasText }
+  button { border-color: ButtonText }
+}

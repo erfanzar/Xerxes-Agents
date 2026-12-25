@@ -14,7 +14,7 @@
 
 import { cp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 
 import { machOExecutableProblems } from './machO.js'
 
@@ -164,6 +164,36 @@ export interface PhononBuildOptions {
 
 const optedOut = (env: Env) => env[FALLBACK_VOICE_OPT_OUT] === '1'
 
+/** Scrub absolute source paths that rustc can embed in panic locations. Use
+ * Cargo's encoded form so paths (and existing encoded flags) retain spaces. */
+async function phononCompileEnv(env: Record<string, string>, options: PhononBuildOptions): Promise<Record<string, string>> {
+  const home = options.home ?? env.HOME ?? homedir()
+  const cargoHome = env.CARGO_HOME || join(env.HOME ?? home, '.cargo')
+  const prefixes = new Map<string, string>()
+  for (const [path, replacement] of [
+    [home, '/build/home'], [options.packageDir, '/build/workspace'],
+    [options.targetDir, '/build/target'], [cargoHome, '/build/cargo'],
+  ] as const) {
+    if (!path) continue
+    const absolute = resolve(path)
+    const canonical = await realpath(absolute).catch(() => absolute)
+    for (const prefix of [absolute, canonical]) {
+      if (prefix !== dirname(prefix)) prefixes.set(prefix, replacement)
+    }
+  }
+  // rustc chooses the last matching prefix, so apply more specific paths
+  // after their parents, and leave the caller's own remaps last of all.
+  const flags = [...prefixes].sort(([a], [b]) => a.length - b.length)
+    .map(([from, to]) => `--remap-path-prefix=${from}=${to}`)
+  const separator = '\x1f'
+  // Even an empty encoded value takes precedence; plain RUSTFLAGS are split
+  // on whitespace by Cargo, not interpreted as shell-quoted arguments.
+  const inherited = env.CARGO_ENCODED_RUSTFLAGS ?? (env.RUSTFLAGS ?? env.CARGO_BUILD_RUSTFLAGS ?? '')
+    .split(/\p{White_Space}+/u).filter(Boolean).join(separator)
+  if (inherited) flags.push(inherited)
+  return { ...env, CARGO_ENCODED_RUSTFLAGS: flags.join(separator) }
+}
+
 /** Build stage: compile, validate and copy the helper plus notice, and write
  * the voice-build manifest. Throws with a precise message unless the caller
  * deliberately opted out of Phonon. */
@@ -191,7 +221,8 @@ export async function buildPhononHelper(options: PhononBuildOptions): Promise<Vo
   if (!lookup.ok) return fail(missingCargoMessage(lookup))
   log(`Phonon helper: using ${lookup.version} from ${lookup.cargo} (${lookup.source}).`)
   const manifest = join(options.packageDir, 'native/phonon/Cargo.toml')
-  const compiled = await run([lookup.cargo, 'build', '--locked', '--release', '--manifest-path', manifest, '--target-dir', options.targetDir], lookup.env, true)
+  const compileEnv = await phononCompileEnv(lookup.env, options)
+  const compiled = await run([lookup.cargo, 'build', '--locked', '--release', '--manifest-path', manifest, '--target-dir', options.targetDir], compileEnv, true)
   if (compiled.exitCode !== 0) {
     return fail(`Phonon helper compilation failed (cargo exited ${compiled.exitCode}). See the Cargo output above; a first build needs network access to fetch crates listed in Cargo.lock.`)
   }

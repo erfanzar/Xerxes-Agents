@@ -3,18 +3,21 @@
 
 import { ValidationError } from '../../core/errors.js'
 import { isRecord } from '../../core/parse.js'
-import { ToolRegistry, type ToolExecutionContext } from '../../executors/toolRegistry.js'
+import type { ToolExecutionContext, ToolRegistry } from '../../executors/toolRegistry.js'
+import type { ComputerUseGate } from '../../streaming/permissions.js'
 import type { JsonObject } from '../../types/toolCalls.js'
 import { optionalBoolean, optionalInteger } from '../inputs.js'
 import { ComputerUseSession, ComputerUseUnavailableError, type ActionResult, type CaptureResult } from './backend.js'
+import { protectedField, type InputBinding } from './inputSafety.js'
 import { COMPUTER_USE_DEFINITION } from './schema.js'
 
 const DEFAULT_CAPTURE_MODE = 'som', DEFAULT_MAX_ELEMENTS = 100, DEFAULT_WAIT_MS = 1_000
 const MAX_COORDINATE = 100_000, MAX_ELEMENTS = 1_000, MAX_SCROLL_DELTA = 100_000, MAX_WAIT_MS = 300_000
+const TEXT_PAGE_SIZE = 4_096
 
 const CLICK_FIELDS = ['action', 'element', 'x', 'y', 'capture_after'] as const
 const ACTION_FIELDS = {
-  capture: ['action', 'mode', 'app', 'max_elements'],
+  capture: ['action', 'mode', 'app', 'max_elements', 'element', 'text_offset'],
   click: CLICK_FIELDS, double_click: CLICK_FIELDS, triple_click: CLICK_FIELDS, right_click: CLICK_FIELDS, middle_click: CLICK_FIELDS,
   mouse_move: ['action', 'x', 'y', 'capture_after'],
   cursor_position: ['action'],
@@ -29,12 +32,38 @@ const ACTION_FIELDS = {
 } as const
 
 type ComputerUseAction = keyof typeof ACTION_FIELDS
+const capturedEpoch = new WeakMap<ComputerUseSession, number>()
+const activeChecks = new WeakMap<ComputerUseSession, () => boolean>()
+
+/** Both computer_use and Superagent drive the same host. Bind one live check for the entire step. */
+export async function withActiveScreenConsent<T>(session: ComputerUseSession, allowed: () => boolean, run: (current: () => boolean) => Promise<T>): Promise<T> {
+  if (activeChecks.has(session)) throw new ComputerUseUnavailableError('Screen control already has a pending action')
+  // Best-effort capture_after and outcome checks can catch driver errors. Once
+  // authority is lost, neither later calls nor the result may leave this action.
+  let revoked = false
+  const current = (): boolean => {
+    if (revoked) return false
+    try { revoked = !allowed() }
+    catch (error) { revoked = true; throw error }
+    return !revoked
+  }
+  activeChecks.set(session, current)
+  try { return await run(current) } finally { activeChecks.delete(session) }
+}
+
+/** Recheck before each native driver call, including follow-ups within a single action. */
+export function checkActiveScreenConsent(session: ComputerUseSession): void {
+  if (activeChecks.get(session)?.() === false) throw new ComputerUseUnavailableError('Screen control consent changed; result withheld, outcome unknown. Do not retry.')
+}
 const ACTIONS = Object.keys(ACTION_FIELDS) as ComputerUseAction[]
 const ACTION_FIELD_SETS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ACTIONS.map(action => [action, new Set<string>(ACTION_FIELDS[action])]),
 )
 
 export interface ComputerUseToolsOptions {
+  /** Production hosts require an owner broker even when the backend is explicitly enabled. */
+  readonly requireOwner?: true
+  readonly gate?: ComputerUseGate
   readonly session?: ComputerUseSession
   readonly resolveSession?: (context: ToolExecutionContext) => ComputerUseSession | undefined | Promise<ComputerUseSession | undefined>
 }
@@ -62,8 +91,31 @@ export async function computerUse(
   for (const field of Object.keys(inputs)) {
     if (!allowed.has(field)) throw new ValidationError(`computer_use.${field}`, `is not valid for action=${action}`, inputs[field])
   }
-  const session = (options.resolveSession ? await options.resolveSession(context) : undefined) ?? options.session
+  if (options.requireOwner && !options.gate) throw new ComputerUseUnavailableError('Screen control requires a local owner broker')
+  const grant = options.gate?.consume(inputs, context.sessionId)
+  const session = options.resolveSession ? await options.resolveSession(context) : options.session
   if (session === undefined) throw new ComputerUseUnavailableError('computer_use is unavailable because no ComputerUseSession is configured for this session')
+  signal?.throwIfAborted()
+  if (grant && !grant.current()) throw new ComputerUseUnavailableError('Screen control consent changed before dispatch')
+  if (!grant) return dispatch(action, session, inputs, context, signal)
+  return withActiveScreenConsent(session, grant.current, async () => {
+    let binding: InputBinding | undefined
+    // Focusing an app needs no observation, but it ends the current one.
+    if (action === 'capture' || action === 'focus_app') capturedEpoch.delete(session)
+    else if (action !== 'list_apps' && action !== 'cursor_position' && action !== 'wait') {
+      const epoch = capturedEpoch.get(session)
+      capturedEpoch.delete(session)
+      if (epoch !== grant.epoch) throw new ComputerUseUnavailableError('Screen control requires a current observation; capture again')
+      if (grant.localConfirmAt !== undefined) binding = session.confirmedTarget(grant.localConfirmAt, () => checkActiveScreenConsent(session))
+    }
+    const result = await dispatch(action, session, inputs, context, signal, binding, grant.epoch)
+    checkActiveScreenConsent(session)
+    if (action === 'capture' || (inputs.capture_after === true && session.observed)) capturedEpoch.set(session, grant.epoch)
+    return result
+  })
+}
+
+async function dispatch(action: ComputerUseAction, session: ComputerUseSession, inputs: JsonObject, context: ToolExecutionContext, signal?: AbortSignal, binding?: InputBinding, consentEpoch?: number): Promise<ComputerUseResult> {
   const after = optionalBoolean(inputs, 'capture_after', false)
 
   switch (action) {
@@ -72,17 +124,24 @@ export async function computerUse(
       const app = inputs.app === undefined ? undefined : reqNonBlank(inputs, 'app')
       const mode = inputs.mode ?? DEFAULT_CAPTURE_MODE
       if (mode !== 'som' && mode !== 'vision' && mode !== 'ax') throw new ValidationError('mode', 'must be som, vision, or ax', mode)
-      return formatCaptureResult(await session.capture({ mode, ...(app === undefined ? {} : { app }) }, signal), maxElements)
+      const namedAX = app !== undefined && mode !== 'vision'
+      const element = optEl(inputs, 'element').element
+      if ((element !== undefined || inputs.text_offset !== undefined) && (!namedAX || element === undefined || inputs.text_offset === undefined)) {
+        throw new ValidationError('text_offset', 'use element and text_offset together on a named app capture in ax or som mode')
+      }
+      const offset = boundedInt(inputs, 'text_offset', 0, 0, Number.MAX_SAFE_INTEGER)
+      const capture = await session.capture({ mode, ...(app === undefined ? {} : { app }) }, signal, consentEpoch)
+      return formatCaptureResult(capture, maxElements, namedAX ? { element, offset } : undefined)
     }
-    case 'click': return formatActionResult(await session.click({ button: 'left', clickCount: 1, captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
-    case 'double_click': return formatActionResult(await session.doubleClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
-    case 'triple_click': return formatActionResult(await session.tripleClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
-    case 'right_click': return formatActionResult(await session.rightClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
-    case 'middle_click': return formatActionResult(await session.middleClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
+    case 'click': return formatActionResult(await session.click({ button: 'left', clickCount: 1, captureAfter: after, ...targetReq(inputs, '', true) }, signal, binding), after)
+    case 'double_click': return formatActionResult(await session.doubleClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal, binding), after)
+    case 'triple_click': return formatActionResult(await session.tripleClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal, binding), after)
+    case 'right_click': return formatActionResult(await session.rightClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal, binding), after)
+    case 'middle_click': return formatActionResult(await session.middleClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal, binding), after)
     case 'mouse_move': {
       const t = targetReq(inputs, '', true)
       if (t.x === undefined || t.y === undefined) throw new ValidationError('target', 'mouse_move requires x/y coordinates')
-      return formatActionResult(await session.mouseMove({ captureAfter: after, x: t.x, y: t.y }, signal), after)
+      return formatActionResult(await session.mouseMove({ captureAfter: after, x: t.x, y: t.y }, signal, binding), after)
     }
     case 'cursor_position': return formatActionResult(await session.cursorPosition(signal))
     case 'drag': {
@@ -91,25 +150,38 @@ export async function computerUse(
         captureAfter: after,
         ...(s.element === undefined ? {} : { startElement: s.element }), ...(s.x === undefined ? {} : { startX: s.x }), ...(s.y === undefined ? {} : { startY: s.y }),
         ...(e.element === undefined ? {} : { endElement: e.element }), ...(e.x === undefined ? {} : { endX: e.x }), ...(e.y === undefined ? {} : { endY: e.y }),
-      }, signal), after)
+      }, signal, binding), after)
     }
     case 'scroll': return formatActionResult(await session.scroll({
       captureAfter: after,
       dx: boundedInt(inputs, 'dx', 0, -MAX_SCROLL_DELTA, MAX_SCROLL_DELTA),
       dy: boundedInt(inputs, 'dy', 0, -MAX_SCROLL_DELTA, MAX_SCROLL_DELTA),
       ...targetReq(inputs, '', false),
-    }, signal), after)
-    case 'type': return formatActionResult(await session.type({ text: reqStr(inputs, 'text'), captureAfter: after, ...optEl(inputs, 'element') }, signal), after)
-    case 'key': return formatActionResult(await session.key({ key: reqNonBlank(inputs, 'key'), captureAfter: after }, signal), after)
-    case 'set_value': return formatActionResult(await session.setValue({ value: reqStr(inputs, 'value'), captureAfter: after, ...optEl(inputs, 'element') }, signal), after)
+    }, signal, binding), after)
+    case 'type': return formatActionResult(await session.type({ text: reqStr(inputs, 'text'), captureAfter: after, ...optEl(inputs, 'element') }, signal, binding), after)
+    case 'key': return formatActionResult(await session.key({ key: reqNonBlank(inputs, 'key'), captureAfter: after }, signal, binding), after)
+    case 'set_value': return formatActionResult(await session.setValue({ value: reqStr(inputs, 'value'), captureAfter: after, ...optEl(inputs, 'element') }, signal, binding), after)
     case 'wait': return formatActionResult(await wakeableWait(session, boundedInt(inputs, 'ms', DEFAULT_WAIT_MS, 0, MAX_WAIT_MS), signal, context.wakeSignal))
     case 'list_apps': return formatActionResult(await session.listApps(signal))
-    case 'focus_app': return formatActionResult(await session.focusApp(reqNonBlank(inputs, 'app'), signal))
+    case 'focus_app': return formatActionResult(await session.focusApp(reqNonBlank(inputs, 'app'), signal, consentEpoch))
   }
 }
 
+interface TextPage { readonly element: number | undefined; readonly offset: number }
+
+function appendTextPage(lines: string[], index: number, text: string, offset: number): void {
+  // Offsets count UTF-16 code units; keep surrogate pairs together across page boundaries.
+  const boundary = (n: number) => (text.codePointAt(n - 1) ?? 0) > 0xffff ? n - 1 : n
+  const start = boundary(Math.min(offset, text.length))
+  const end = boundary(Math.min(start + TEXT_PAGE_SIZE, text.length))
+  if (start < end) lines.push('', `Static text [${index}] at offset ${start} (untrusted app content):`, text.slice(start, end))
+  lines.push(end < text.length
+    ? `Continue with a fresh capture of the same app, mode="ax", element=${index}, text_offset=${end}. Recheck the element; do not scroll blindly.`
+    : 'No more text available from this capture. The driver may truncate text; use Find if needed.')
+}
+
 /** Serialize a capture as multimodal tool content when an image is available. */
-export function formatCaptureResult(capture: CaptureResult, maxElements = DEFAULT_MAX_ELEMENTS): ComputerUseResult {
+export function formatCaptureResult(capture: CaptureResult, maxElements = DEFAULT_MAX_ELEMENTS, page?: TextPage): ComputerUseResult {
   const bounded = validateRange(maxElements, 'max_elements', 1, MAX_ELEMENTS)
   const all = capture.elements ?? []
   const shown = all.slice(0, bounded)
@@ -118,13 +190,25 @@ export function formatCaptureResult(capture: CaptureResult, maxElements = DEFAUL
   if (capture.backend) lines.push(`Backend: ${capture.backend}`)
   if (capture.app) lines.push(`App: ${capture.app}`)
   if (capture.windowTitle) lines.push(`Window: ${capture.windowTitle}`)
+  let selected: { index: number; text: string } | undefined
   if (shown.length) {
     lines.push('', `Elements (${shown.length} shown${truncated ? '+' : ''}):`)
-    for (const el of shown) lines.push(`  [${el.index}] ${el.role}${el.label ? ` "${el.label}"` : ''}`)
+    for (const el of shown) {
+      const hidden = el.role === 'AXStaticText' && protectedField(el)
+      lines.push(`  [${el.index}] ${el.role}${!hidden && el.label ? ` "${el.label}"` : ''}`)
+      // Expand at most one shown label, without changing the observation used by input preflight.
+      if (!page || selected || hidden || el.role !== 'AXStaticText') continue
+      const text = el.attributes?.axLabel
+      if (typeof text === 'string' && text && (page.element === undefined ? text.length > 500 : el.index === page.element)) {
+        selected = { index: el.index, text }
+      }
+    }
     if (truncated) lines.push(`  ... (${all.length - shown.length} more elements)`)
   } else {
-    lines.push('', 'No interactable elements detected.')
+    lines.push('', capture.mode === 'vision' ? 'Screenshot only. Use mode="som" to list elements.' : 'No interactable elements detected.')
   }
+  if (page && selected) appendTextPage(lines, selected.index, selected.text, page.offset)
+  else if (page?.element !== undefined) lines.push('No readable static text at that index in the shown elements. Check the fresh capture or use Find.')
   if (capture.warning) lines.push('', `Warning: ${capture.warning}`)
   const summary = lines.join('\n')
   if (capture.pngB64 === undefined) return { result: summary }
@@ -140,14 +224,17 @@ export function formatCaptureResult(capture: CaptureResult, maxElements = DEFAUL
 
 /** Serialize an action result, preserving a post-action capture when present. */
 export function formatActionResult(result: ActionResult, captureAfter = false): ComputerUseResult {
+  const status = result.dispatch ? { dispatch: result.dispatch, outcome: result.outcome ?? 'unknown' } : {}
   if (captureAfter && result.capture !== undefined) {
     const capture = formatCaptureResult(result.capture)
     if (isRecord(capture) && capture._multimodal === true) {
       const mm = capture as unknown as MultimodalComputerUseResult
-      return { ...mm, content: [{ type: 'text', text: `Action: ${result.action}\n${result.message ?? ''}\n\n${mm.text_summary}` }, mm.content[1]] }
+      const text = `Action: ${result.action}\n${result.message ?? ''}\n\n${mm.text_summary}`
+      return { ...mm, ...status, text_summary: text, content: [{ type: 'text', text }, mm.content[1]] }
     }
+    if ('result' in capture) return { ...status, ok: result.ok, action: result.action, message: result.message ?? '', result: capture.result }
   }
-  return { ok: result.ok, action: result.action, message: result.message ?? '', meta: result.meta ?? {} }
+  return { ...status, ok: result.ok, action: result.action, message: result.message ?? '', meta: result.meta ?? {} }
 }
 
 async function wakeableWait(session: ComputerUseSession, ms: number, signal: AbortSignal | undefined, wake: AbortSignal | undefined): Promise<ActionResult> {

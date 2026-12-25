@@ -28,6 +28,46 @@ describe the earlier implementation and are not current setup instructions.
 - **Xerxes asks before escalating to the cloud.** When the cascade or a local model wants a cloud advisor, a card asks first: Send to cloud, Allow for this task, or Keep it local. It is the one question for both paths: the cascade's own consult used to go out unasked, and in `auto` mode AskAdvisor's separate tool approval is gone. Runs that cannot ask keep the work local. `runtime.escalation.ask_before_cloud: false` (or `XERXES_ESCALATION_ASK=0`) turns it off.
 - **Private mode refuses external agents.** Claude Code, Codex, Antigravity and custom `/acp` agents run their own model calls outside Xerxes, so fully local mode refuses them before they start.
 
+## 0.10.8 — 2026-12-24
+
+- **CuaDriver installs automatically.** On macOS, Xerxes now installs CuaDriver when its runtime starts, from the terminal, Desktop or VS Code. It checks the download's checksum and signature, and turns off usage reporting and update checks. Run `xerxes install --cua-driver` to retry, or set `XERXES_AUTO_INSTALL_CUA_DRIVER=0` to stop it.
+- **One way to control the screen.** Agents use only CuaDriver. The built-in screenshot backend and the `computer_use_backend` and `computer_use_jpeg_quality` settings are gone. If CuaDriver is not ready, agents say why.
+- **Permissions belong to CuaDriver.** Turn on Accessibility and Screen Recording for CuaDriver once, and they apply in every Xerxes app. Xerxes checks them every time it starts and opens a guide until both are on. Settings → macOS permissions shows CuaDriver's status.
+- **A clearer permission setup in Desktop.** A small Xerxes window now walks you through the two switches and ticks each one off as you turn it on. It replaces CuaDriver's own window while the app is running. Settings → macOS permissions is regrouped, with one status and one button per row.
+- **Safer screen control.** Setup leaves agent access off by default. The Desktop connection that started a turn can now confirm its actions, and turning off Screen control cancels pending confirmations. Xerxes rechecks consent before each driver call.
+- **More reliable app captures.** Xerxes recovers from an idle driver disconnect and certain unresolved Safari windows. It checks the selected window again before sending input and refuses empty captures.
+- **Background first, foreground when needed.** Xerxes tries to work in the background. If an action needs focus, Xerxes can bring the intended window forward. It checks the target again and never repeats input that might already have landed.
+- **Less repeated scrolling.** Xerxes detects unchanged views and back-and-forth scrolling. Agents can read long accessibility text in pages without moving the document.
+- **Clearer results for clicks and typing.** Input that was sent is no longer reported as a failure when its effect can't be confirmed. The capture returned after an action can be used for the next one.
+- **Text-only model servers.** When an OpenAI-compatible server says its model can't read images, Xerxes sends a note in place of each image on both Chat Completions and Responses requests.
+- **Context limits for pinned models.** The context meter and automatic compaction now use the selected model's own window, even when the provider reports it only after the first reply. This avoids compacting long chats early because the workspace default has a smaller window.
+- **Private routing during compaction.** Mid-turn summaries use the same provider and outbound checks as the active request. A turn routed to a local model no longer falls back to the session's cloud provider for its summary.
+
+## 0.10.7 — 2026-12-22
+
+- **Screen control on macOS.** Fixed screenshots that failed in 0.10.6 with "Cannot establish native window state" when CuaDriver is not installed.
+- **Reading an app's controls.** The built-in macOS backend finds app windows again and names icon buttons by their description. These labels are read-only.
+- **Clearer capture results.** Screenshots from the built-in backend no longer claim that no elements were detected. Accessibility captures without an app now say to pass one instead of returning an empty 0x0 result.
+- **Images with Ollama.** Attached images and screenshots now reach models on the native Ollama API as images instead of text.
+
+## 0.10.6 — 2026-12-22
+
+- **Superagent Home.** Superagent opens on a new Home view that lists what needs you, what is running, what is new and what runs next. The page now says Superagent instead of XERXES.
+- **Satraps, Inbox, Watches and Jobs.** Items are cards grouped side by side, with a short preview. Open one in place for its details and actions. You can retire a Satrap or remove a watch after confirming, and empty pages offer templates to start from.
+- **Quieter Superagent chat.** Steps fold into a plain line. Actions Autopilot runs by itself appear as one line in the thread and no longer count as waiting for you. Model, safety and connection settings share one **Controls** button.
+- **Ask Artemis.** Open a small command bar from **File → Ask Artemis…** or with a shortcut you choose in **Settings → Voice**. Check what is running, waiting or failed, open a task, find a setting or send a request to Superagent.
+- **Screenshots you review first.** When you ask Artemis to look at your screen, choose a window, region or display and review the screenshot before it is shared with the model.
+- **Thread details.** The details card shows pull requests, changes against the base branch, related threads, context use, and CPU, memory and disk use on the machine running the thread. Pull requests need a signed-in GitHub CLI.
+- **Changes view.** Diffs show syntax colors, highlight the words that changed, keep the indent of wrapped lines and replace raw Git headers with a count of unchanged lines. Files take one line each with a status letter, so more fit on screen.
+- **Snapshot and worktree diffs.** Fixed diff previews on Desktop that failed with "Buffer is not defined".
+- **Learn from a task.** On Desktop, turn the last completed task in a private chat into a draft skill. Drafts use placeholders instead of your inputs and results, and nothing becomes active until you approve it. You can also use `/xerxes learn <skill-name>`.
+- **Stricter screen control.** Native screen control follows the same off-by-default switch as Superagent. Each action asks for a fresh approval that shows its exact arguments, unless you turned on autonomous control. Xerxes also checks that it has the right app and window before it acts.
+
+## 0.10.5 — 2026-12-21
+
+- **Desktop provider settings.** Provider cards now fit narrow settings panes. Account badges and SSH actions wrap onto additional lines so you can reach every button without scrolling sideways.
+- **Voice preferences.** Uncustomized word lists follow the app defaults across updates. Your own spellings and intentionally empty lists stay as you saved them.
+
 ## 0.10.4 — 2026-12-18
 
 - **Choose a harness per chat.** In the Desktop model picker, choose Lean or Full for the next turn. Your choice survives model changes and reopening the chat. It does not change permissions or the global default.
@@ -465,7 +505,7 @@ describe the earlier implementation and are not current setup instructions.
 ## 0.8.22 — 2026-11-01
 
 - **Desktop: the Shading style is now Claude Code's layout in black, white and grey.** The sidebar, conversation and inspector sit edge to edge with 1px lines between them, with no floating cards or soft shadows. "New task" is a quiet row, each task is one line, and your own messages sit on the right in a grey bubble. The composer is one bordered box with plain text controls under it. Code blocks no longer show a grey chip behind every line. Choose it under Settings ▸ General ▸ Style ▸ Shading.
-- **Desktop: the sidebar no longer reorders when you click, and no longer lumps tasks under "This Mac".** Every host and folder gets its own section (`This Mac · Xerxes-Agents`, `This Mac · eyvan`, `v5p · prismcore`), in a fixed order: this Mac first, then other hosts, folders by name. The order no longer depends on which view is open. An SSH view labels its own folders with the host's alias.
+- **Desktop: the sidebar no longer reorders when you click, and no longer lumps tasks under "This Mac".** Every host and folder gets its own section (`This Mac · Xerxes-Agents`, `This Mac · eyvan`, `dev · demoapp`), in a fixed order: this Mac first, then other hosts, folders by name. The order no longer depends on which view is open. An SSH view labels its own folders with the host's alias.
 - **Desktop: sidebar sections show the last five tasks and fold.** Each section lists its five most recent tasks plus the open one, then "Show N more". Clicking a section's name folds it to just the name, and folded sections are remembered. The task filter still searches every task.
 - **Desktop: the right panel's tabs are icons.** Files, Git, Terminal, Activity and Usage are a row of icons, like Claude Code's. Hovering shows the name, and screen readers still read it.
 - **Desktop: tool steps read like Claude Code's.** Inside "Ran N commands", each step is one muted line with no icon or "Done" badge. Opened, it shows a `$ command` box and the output as plain monospace text, with copy and full-screen on hover. The command and the error each show once, and finished steps no longer say "Completed".
@@ -475,7 +515,7 @@ describe the earlier implementation and are not current setup instructions.
 
 - **Fix: a remote chat could vanish and show as an empty "New task".** When the Hub read a task, its per-task connection opened the session by key without asking to resume it. For a chat bound under its own id, the runtime then dropped the loaded chat and put an empty session with the same id in its place, so every client showed it blank. The transcript on disk was never touched. The Hub and the desktop app now attach to such a chat by id, and the runtime loads the saved chat instead of replacing it. The runtime part takes effect on a host after its runtime is updated.
 - **Fix: Claude Code turns failed with "a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block".** When Claude Code puts a 5-minute cache marker earlier in the request, Xerxes now retries the step once with a 5-minute mark on its transcript and keeps using it for that chat.
-- **Desktop: two folders on one SSH host are two workspaces.** Each saved folder gets its own sidebar entry labelled with the host and folder (for example `v5p-128-dev · easydel-src` and `v5p-128-prismcore · prismcore`), lists only its own tasks, and stays reachable from the other's view. Opening a folder resumes its newest task instead of a blank chat.
+- **Desktop: two folders on one SSH host are two workspaces.** Each saved folder gets its own sidebar entry labelled with the host and folder (for example `dev · easydel-src` and `dev · demoapp`), lists only its own tasks, and stays reachable from the other's view. Opening a folder resumes its newest task instead of a blank chat.
 - **Phone: tool calls fold into one row.** Two or more tool calls in a row collapse into one group between replies ("Ran 3 commands, 2 command checks, read 1 file"), and each call still expands to its command, diff and output. Polling a background command shows as "Checking a command" with its arguments instead of "Running {".
 
 ## 0.8.20 — 2026-10-30

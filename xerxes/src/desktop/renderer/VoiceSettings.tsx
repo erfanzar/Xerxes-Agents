@@ -3,6 +3,7 @@
 import { useCallback, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { Icon } from './Icon.js'
 import { WakeStatus } from './LiveVoice.js'
+import { SHORTCUTS, type ShortcutState } from '../artemis.js'
 import { defaultNames, dictionaryText, wordLimit, wordRows, type WordRow } from './speechText.js'
 import { PHONON_VOICES, WAKE_REPLY_VOICES } from '../main/phononManifest.js'
 import { chooseSpeaker, selectedSpeaker } from './phononSpeech.js'
@@ -125,6 +126,30 @@ function WordTable({ dictionary, save }: { dictionary: string; save: (text: stri
   </div>
 }
 
+function ArtemisShortcut(): ReactElement | null {
+  const [binding, setBinding] = useState<ShortcutState>(), [saving, setSaving] = useState(false)
+  const read = useCallback(async (key?: string) => {
+    const { voice, onArtemis } = window.xerxes
+    if (!voice || !onArtemis) return
+    setSaving(true)
+    try {
+      const result = await voice('artemis-shortcut', key === undefined ? {} : { key })
+      if (!result || typeof result !== 'object' || !('active' in result) || typeof result.active !== 'string') throw new Error('Shortcut unavailable')
+      setBinding({ active: result.active, ...('error' in result && typeof result.error === 'string' ? { error: result.error } : {}) })
+    } catch (error) { setBinding(old => ({ active: old?.active ?? 'off', error: desktopError(error) })) }
+    finally { setSaving(false) }
+  }, [])
+  useEffect(() => { void read() }, [read])
+  if (!binding) return null
+  return <div className="rowlist settings-group">
+    <FieldRow id="artemis-shortcut" title="Ask Artemis from any app" hint={binding.error ?? 'Or use File → Ask Artemis. The shortcut opens a text box, not the microphone.'}>
+      <select id="artemis-shortcut" value={binding.active} disabled={saving} onChange={event => void read(event.target.value)}>
+        {SHORTCUTS.map(key => <option value={key} key={key}>{key === 'off' ? 'Off' : key.replace('CmdOrCtrl', isMacPlatform() ? '⌘' : 'Ctrl').replace('Alt', isMacPlatform() ? 'Option' : 'Alt').replaceAll('+', ' + ')}</option>)}
+      </select>
+    </FieldRow>
+  </div>
+}
+
 export function VoiceSettings(): ReactElement {
   const wakeStatus = useContext(WakeStatus)
   const lastEngine = useRef<VoicePreferences['engine']>(isMacPlatform() ? 'apple' : 'provider')
@@ -176,6 +201,7 @@ export function VoiceSettings(): ReactElement {
       }}>{title}</button>)}
     </nav>
     <Section name="live" hint="Choose Live voice in Superagent to start a call.">
+      <ArtemisShortcut />
       <SpeakerPicker />
     </Section>
     <Section name="wake" hint="Say the name on its own, with or without “Hey”. Wake detection stays on this Mac.">
@@ -193,7 +219,7 @@ export function VoiceSettings(): ReactElement {
       <FieldRow id="voice-background" title="Background wake" hint="Keep the mic listening while Xerxes is hidden or you use other apps. After wake, speech is transcribed locally and sent as text to your configured Superagent. Replies play aloud.">
         <Toggle id="voice-background" on={!!prefs.backgroundWake} disabled={!prefs.backgroundWake && (!prefs.wake || options?.apple !== true)} change={backgroundWake => update({ backgroundWake })} />
       </FieldRow>
-      <FieldRow id="voice-screen" title="Let Artemis look at the screen when asked" hint="Only when you ask, for example “Artemis, what is this?”. One screenshot of the display under the pointer is sent with that request. Needs Screen Recording permission.">
+      <FieldRow id="voice-screen" title="Let Artemis look at the screen when asked" hint="Ask to describe a window, region or display. Choose and review one screenshot before sharing it with the selected Superagent model. Requires Screen Recording permission.">
         <Toggle id="voice-screen" on={!!prefs.screenLook} change={screenLook => update({ screenLook })} />
       </FieldRow>
       <FieldRow id="voice-captions" title="Show captions in the floating panel" hint="During background wake, show what you said, the reply and what Artemis is doing next to the orb.">

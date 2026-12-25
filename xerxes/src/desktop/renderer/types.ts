@@ -4,6 +4,7 @@
 /** Shared desktop renderer types: wire events, transcript blocks, workspace surfaces, and `window.xerxes` bridge. */
 
 import type { WorkspaceContext } from '../main/contextNavigation.js'
+import type { WorkspaceAction } from '../artemis.js'
 import type { VoiceView } from '../voiceView.js'
 import type { FreshDraft, WorkspaceWindowOptions } from '../freshTask.js'
 import type { AttachmentListener } from '../superagentDrop.js'
@@ -32,6 +33,7 @@ export interface XerxesBridge {
   getWindowChrome?(): Promise<{ trafficLights: boolean }>
   onWindowChrome?(handler: (state: { trafficLights: boolean }) => void): () => void
   onMenuCommand?(handler: (command: string) => void): () => void
+  onArtemis?(handler: (command: WorkspaceAction) => void): () => void
   onNavigate?(handler: (target: { sessionId?: string; panel?: 'docs' | 'xerxes'; artifactId?: string }) => void): () => void
   onToast?(handler: (toast: {
     readonly id: string; readonly title: string; readonly body: string
@@ -179,6 +181,7 @@ export interface SessionRow {
   readonly activeAt?: number; readonly turnStartedAt?: number; readonly provider?: string; readonly branch?: string
   readonly current: boolean; readonly kind: 'main' | 'subagent'
   readonly turns: number; readonly messages: number; readonly cwd: string; readonly untitled: boolean
+  readonly parentId?: string
   readonly agentDetails?: {
     readonly group?: AgentGroupInfo; readonly provisional?: boolean; readonly requestKey?: string
     readonly baseAgent?: string; readonly providerProfile?: string; readonly reasoningEffort?: string

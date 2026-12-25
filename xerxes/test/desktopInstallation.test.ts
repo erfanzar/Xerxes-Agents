@@ -61,7 +61,7 @@ test('an unreadable workspace list degrades to empty instead of throwing', () =>
 }, 'xerxes-workspaces-corrupt-'))
 
 test('the sidebar lists only saved folders that exist on this computer', () => withTempDir(async root => {
-  const file = join(root, 'desktop.json'), server = '/srv/xerxes-test-absent/prismcore'
+  const file = join(root, 'desktop.json'), server = '/srv/xerxes-test-absent/demoapp'
   await writeFile(file, JSON.stringify({ workspace: root, directories: [server, root] }))
   expect(localDesktopWorkspaces(file)).toEqual([root])
   expect(localDesktopWorkspaces(file, p => p === server)).toEqual([server])

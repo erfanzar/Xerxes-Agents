@@ -17,11 +17,12 @@ import { defaultMaxNetworkRetries } from '../llms/providerRegistry.js'
 import { isEngineFailure, type RecoverEngine } from '../local/engineRecovery.js'
 import { localOnlyActive } from '../runtime/localOnly.js'
 import { existsSync } from 'node:fs'
-import { inspectObjectiveResponse, isShellExecutorTool, normalizeInteractionMode, objectiveGuardRetryLimit, unverifiedCodeEdits, type UnverifiedEditOptions, type ObjectiveToolExecutionEvidence } from '../runtime/objectiveGuard.js'
+import { inspectObjectiveResponse, isShellExecutorTool, normalizeInteractionMode, objectiveGuardRetryLimit, toolExecutionOutcome, unverifiedCodeEdits, type UnverifiedEditOptions, type ObjectiveToolExecutionEvidence } from '../runtime/objectiveGuard.js'
 import { inspectStop } from '../runtime/stopRecovery.js'
 import { getGoal } from '../runtime/goalDomain.js'
 import { parseTodoList } from '../runtime/todoSnapshot.js'
 import type { RunSafetyPort } from '../runtime/runSafety.js'
+import type { WorkflowEvidence } from '../runtime/workflowLearning.js'
 import type { AutoReviewer } from '../security/autoReview.js'
 import { withoutXerxesAnnotations, type ThinkingBlock, type ChatMessage, type MessageContent, type HarnessOrigin, type UserMessage, type XerxesActor } from '../types/messages.js'
 import { setTurnOutcome } from '../types/turnOutcome.js'
@@ -316,7 +317,9 @@ export interface ContextReduction {
 
 export type ContextReducer = (
   messages: readonly ChatMessage[],
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  // Use the actual client, including any accepted credential switch, not a new session lookup.
+  llm: LlmClient,
 ) => Promise<ContextReduction>
 
 /** Rough size of a request in tokens (chars / 4) with WeakMap caching over messages and tools. */
@@ -425,6 +428,7 @@ export interface PrivateTurnContext {
 }
 
 export interface TurnDependencies {
+  readonly workflowEvidence?: WorkflowEvidence
   readonly privateContext?: PrivateTurnContext
   readonly auditToolLoopBlock?: (input: ToolLoopBlockAuditInput) => void
   readonly awaitAgentEvents?: (signal?: AbortSignal) => Promise<readonly string[]>
@@ -575,6 +579,7 @@ export async function* runTurn(
           toolCallId: result.toolCallId,
         }), result.result)
     const hooked = typeof mutated === 'string' && mutated !== result.result ? { ...result, result: mutated } : result
+    if (hooked !== result) dependencies.workflowEvidence?.invalidate()
     // Single normalization point AFTER tool_result_persist hooks.
     const normalized = normalizeToolOutput(hooked.name, hooked.result)
     const recorded = normalized === hooked.result ? hooked : { ...hooked, result: normalized }
@@ -687,7 +692,7 @@ export async function* runTurn(
       if (reduce && project && due) {
         yield { type: 'compaction', active: true }
         let reduced: Awaited<ReturnType<ContextReducer>> | undefined
-        try { reduced = await reduce(state.messages, signal) }
+        try { reduced = await reduce(state.messages, signal, llm) }
         finally {
           const didCompact = Boolean(reduced && reduced.tokensFreed > 0)
           yield {
@@ -982,7 +987,7 @@ export async function* runTurn(
             contextReductionAttempted = true
             yield { type: 'compaction', active: true }
             let reduction: Awaited<ReturnType<typeof reduceContextSafely>>
-            try { reduction = await reduceContextSafely(dependencies.reduceContext, state.messages, signal) }
+            try { reduction = await reduceContextSafely(dependencies.reduceContext, state.messages, signal, llm) }
             finally { yield { type: 'compaction', active: false } }
             contextReductionFailure = reduction.failure
             if (reduction.failure === undefined) {
@@ -1148,7 +1153,7 @@ export async function* runTurn(
         persistUnfinishedRound = undefined
         yield { type: 'compaction', active: true }
         let reduction: Awaited<ReturnType<typeof reduceContextSafely>>
-        try { reduction = await reduceContextSafely(dependencies.reduceContext, state.messages, signal) }
+        try { reduction = await reduceContextSafely(dependencies.reduceContext, state.messages, signal, llm) }
         finally { yield { type: 'compaction', active: false } }
         signal?.throwIfAborted()
         if (reduction.failure === undefined) {
@@ -1530,6 +1535,14 @@ export async function* runTurn(
             continue
           }
           if (dependencies.toolExecutor) denialBudget.reset()
+          // A permitted tool_end can also describe a failed or synthetic call.
+          // Only actual successful executor returns can provide host evidence.
+          if (dependencies.workflowEvidence && dependencies.toolExecutor && typeof outcome.output === 'string' && !signal?.aborted) {
+            const { name, arguments: inputs } = effectiveCall.function
+            if (toolExecutionOutcome({ name, inputs, result: outcome.output, permitted: true }) === 'success') {
+              dependencies.workflowEvidence.executed(effectiveCall.id, name, outcome.output)
+            } else dependencies.workflowEvidence.invalidate()
+          }
           let result: ToolResult = {
             name: effectiveCall.function.name,
             result: isEffectivelyEmpty(outcome.output ?? '') ? emptyToolResult(effectiveCall.function.name) : outcome.output ?? '',
@@ -1546,7 +1559,10 @@ export async function* runTurn(
               toolCallId: effectiveCall.id,
             })
             const mutatedOutput = hookMutation(afterResult, result.result)
-            if (typeof mutatedOutput === 'string' && mutatedOutput !== result.result) result = { ...result, result: mutatedOutput }
+            if (typeof mutatedOutput === 'string' && mutatedOutput !== result.result) {
+              dependencies.workflowEvidence?.invalidate()
+              result = { ...result, result: mutatedOutput }
+            }
           }
           if (effectiveCall.function.name === 'ToolSearchTool') {
             const settled = settleToolSearch(result.result, {
@@ -1983,9 +1999,10 @@ async function reduceContextSafely(
   reduce: ContextReducer,
   messages: readonly ChatMessage[],
   signal: AbortSignal | undefined,
+  llm: LlmClient,
 ): Promise<{ readonly messages: ChatMessage[]; readonly failure?: undefined } | { readonly failure: string }> {
   let reduction: ContextReduction
-  try { reduction = await reduce(messages, signal) } catch (error) { return { failure: errorMessage(error) } }
+  try { reduction = await reduce(messages, signal, llm) } catch (error) { return { failure: errorMessage(error) } }
   if (reduction.tokensFreed <= 0) return { failure: 'it freed no space' }
   return { messages: [...reduction.messages] }
 }

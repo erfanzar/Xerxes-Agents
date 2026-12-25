@@ -19,7 +19,7 @@ import { screenshotImageParts, splitScreenshotToolMessages } from '../streaming/
 import type { SystemPromptSegment } from '../streaming/promptCaching.js'
 import { SSEParser } from '../streaming/sse.js'
 import { deterministicToolCallId } from '../streaming/toolCallIds.js'
-import type { ChatMessage, MessageContent, OpenAiChatMessage } from '../types/messages.js'
+import type { ChatMessage, ContentPart, OpenAiChatMessage } from '../types/messages.js'
 import { messageText, messagesToOpenAi } from '../types/messages.js'
 import type { JsonObject, ToolCall, ToolChoice, ToolDefinition } from '../types/toolCalls.js'
 import { AnthropicMessagesClient } from './anthropic.js'
@@ -35,7 +35,7 @@ import { createGrammarToolInputProperties, grammarToolInput, resolveGrammar } fr
 import { httpErrorBody } from './httpErrorBody.js'
 import { MistralClient } from './mistral.js'
 import type { PublishedSampling } from './modelCards.js'
-import { reportModelCapability, wireCapability, type WireApi } from './modelsDev.js'
+import { reportedImageInput, reportModelCapability, wireCapability, type WireApi } from './modelsDev.js'
 import { OllamaClient } from './ollama.js'
 import { assertOutputTokenLimit, type OutputTokenBound } from './outputTokenLimit.js'
 import { DEFAULT_MAX_OUTPUT_TOKENS, isOpenAiOutputTokenProvider, resolveMaxOutputTokens } from './outputTokens.js'
@@ -322,7 +322,7 @@ export class OpenAiCompatibleClient implements LlmClient {
     const response = await this.fetchImplementation(resolveEndpoint(this.baseUrl, /\/chat\/completions\/?$/i, 'chat/completions'), {
       method: 'POST',
       headers: await resolveHeaders(this.providerName, this.apiKey, 'application/json', this.resolveAuthHeaders, signal, request),
-      body: JSON.stringify(openAiCompatiblePayload(request, this.providerName, false)),
+      body: JSON.stringify(openAiCompatiblePayload(request, this.providerName, false, this.baseUrl)),
       ...(signal ? { signal } : {}),
     })
     if (!response.ok) {
@@ -353,7 +353,7 @@ export class OpenAiCompatibleClient implements LlmClient {
     const response = await this.fetchImplementation(resolveEndpoint(this.baseUrl, /\/chat\/completions\/?$/i, 'chat/completions'), {
       method: 'POST',
       headers: await resolveHeaders(this.providerName, this.apiKey, 'text/event-stream', this.resolveAuthHeaders, signal, request),
-      body: JSON.stringify(openAiCompatiblePayload(request, this.providerName, true)),
+      body: JSON.stringify(openAiCompatiblePayload(request, this.providerName, true, this.baseUrl)),
       ...(signal ? { signal } : {}),
     })
     if (!response.ok) {
@@ -454,7 +454,7 @@ export class ResponsesApiClient implements LlmClient {
     const response = await this.fetchImplementation(resolveEndpoint(this.baseUrl, /\/responses\/?$/i, 'responses'), {
       method: 'POST',
       headers: await resolveHeaders(this.providerName, this.apiKey, 'application/json', this.resolveAuthHeaders, signal, wireRequest),
-      body: JSON.stringify(responsesPayload(wireRequest, this.providerName, false)),
+      body: JSON.stringify(responsesPayload(wireRequest, this.providerName, false, this.baseUrl)),
       ...(signal ? { signal } : {}),
     })
     if (!response.ok) {
@@ -486,7 +486,7 @@ export class ResponsesApiClient implements LlmClient {
     const response = await this.fetchImplementation(resolveEndpoint(this.baseUrl, /\/responses\/?$/i, 'responses'), {
       method: 'POST',
       headers: await resolveHeaders(this.providerName, this.apiKey, 'text/event-stream', this.resolveAuthHeaders, signal, request),
-      body: JSON.stringify(responsesPayload(request, this.providerName, true)),
+      body: JSON.stringify(responsesPayload(request, this.providerName, true, this.baseUrl)),
       ...(signal ? { signal } : {}),
     })
     if (!response.ok) {
@@ -558,7 +558,7 @@ export class ResponsesApiClient implements LlmClient {
       wsHeaders['x-client-request-id'] = sessionId.slice(0, 64)
       wsHeaders['session-id'] = sessionId.slice(0, 64)
     }
-    const body = responsesPayload(request, this.providerName, true)
+    const body = responsesPayload(request, this.providerName, true, this.baseUrl)
     const useCached = transport === 'auto' || transport === 'websocket-cached'
     const continuation = sessionId && useCached ? ws.codexContinuationFor(sessionId) : undefined
     const prepared = continuation ? ws.buildCachedWebSocketRequestBody(body, continuation) : { body, usedDelta: false }
@@ -594,7 +594,7 @@ export class ResponsesApiClient implements LlmClient {
   private async *streamCodexSse(request: CompletionRequest, signal?: AbortSignal, wsFallbackNote?: string): AsyncGenerator<LlmDelta> {
     const ws = await loadCodexWs()
     const endpoint = resolveEndpoint(this.baseUrl, /\/responses\/?$/i, 'responses')
-    const rawBody = JSON.stringify(responsesPayload(request, this.providerName, true))
+    const rawBody = JSON.stringify(responsesPayload(request, this.providerName, true, this.baseUrl))
     const origin = originOfUrl(endpoint)
     const compressed = isCodexSubscriptionBaseUrl(this.baseUrl) && !(origin !== undefined && zstdRejectedOrigins.has(origin))
       ? ws.compressRequestBodyZstd(rawBody)
@@ -1139,6 +1139,7 @@ function responsesReasoningItem(signature: string | undefined): Record<string, u
 
 function messagesToResponsesInput(
   messages: readonly ChatMessage[],
+  textOnly: boolean,
   grammarProperties: ReadonlyMap<string, string> = new Map(),
   deferredTools: ReadonlyMap<string, ToolDefinition> = new Map(),
   deferredMode?: 'additional-tools',
@@ -1171,7 +1172,7 @@ function messagesToResponsesInput(
     if (m.role === 'tool') {
       const shot = screenshotParts(m.content)
       input.push({ type: customCallIds.has(m.tool_call_id) ? 'custom_tool_call_output' : 'function_call_output', call_id: m.tool_call_id, output: shot ? shot.text : m.content })
-      if (shot) pendingImages.push(...responsesMessageContent(screenshotImageParts(m.tool_call_id, shot)) as Record<string, unknown>[])
+      if (shot) pendingImages.push(...responsesContentParts(screenshotImageParts(m.tool_call_id, shot), textOnly))
       if (deferredMode !== undefined) {
         const names = (m.added_tool_names ?? []).filter(n => deferredTools.has(n) && !loadedToolNames.has(n))
         if (names.length) {
@@ -1183,17 +1184,18 @@ function messagesToResponsesInput(
       }
       continue
     }
-    input.push({ role: m.role, content: responsesMessageContent(m.content) })
+    input.push({ role: m.role, content: typeof m.content === 'string' ? m.content : responsesContentParts(m.content, textOnly) })
   }
   flushImages()
   return input
 }
 
-function responsesMessageContent(content: MessageContent): unknown {
-  if (typeof content === 'string') return content
-  return content.map(p => p.type === 'text'
-    ? { type: 'input_text', text: p.text }
-    : { type: 'input_image', image_url: p.image_url.url, ...(p.image_url.detail ? { detail: p.image_url.detail } : {}) })
+function responsesContentParts(content: readonly ContentPart[], textOnly: boolean): Record<string, unknown>[] {
+  return content.map(p => {
+    if (p.type === 'text') return { type: 'input_text', text: p.text }
+    if (textOnly) return { type: 'input_text', text: TEXT_ONLY_IMAGE_NOTE }
+    return { type: 'input_image', image_url: p.image_url.url, ...(p.image_url.detail ? { detail: p.image_url.detail } : {}) }
+  })
 }
 
 function wireToolNames(
@@ -1237,15 +1239,17 @@ function wireToolNames(
 
 export const CODEX_INSTRUCTIONS = 'You are a helpful assistant.'
 
-function responsesPayload(request: CompletionRequest, providerName: ProviderName, stream: boolean): Record<string, unknown> {
+function responsesPayload(request: CompletionRequest, providerName: ProviderName, stream: boolean, baseUrl: string): Record<string, unknown> {
   const systemPrompt = request.messages.filter(m => m.role === 'system').map(messageText).filter(Boolean).join('\n\n')
   const grammarSupport = supportsOpenAiGrammarTools(providerName, request.model)
   const grammarProperties = createGrammarToolInputProperties(request.tools, grammarSupport)
   const deferredMode = responsesDeferredToolsMode(providerName, request.model)
   const deferredSplit = splitDeferredTools(request.tools, request.messages, deferredMode !== undefined)
+  const model = providerModel(request.model, providerName)
+  const textOnly = reportedImageInput(baseUrl, model) === false
   const payload: Record<string, unknown> = {
-    model: providerModel(request.model, providerName),
-    input: messagesToResponsesInput(request.messages.filter(m => m.role !== 'system'), grammarProperties, deferredSplit.deferred, deferredMode),
+    model,
+    input: messagesToResponsesInput(request.messages.filter(m => m.role !== 'system'), textOnly, grammarProperties, deferredSplit.deferred, deferredMode),
     stream,
     store: providerName !== 'openai-codex',
     ...(systemPrompt ? { instructions: systemPrompt } : {}),
@@ -1352,15 +1356,28 @@ function completionsToolDefinition(tool: ToolDefinition, supportsGrammar: boolea
     : { type: 'function', function: { name: tool.function.name, description: tool.function.description, parameters: tool.function.parameters } }
 }
 
-function openAiCompatiblePayload(request: CompletionRequest, providerName: ProviderName, stream: boolean): Record<string, unknown> {
+export const TEXT_ONLY_IMAGE_NOTE = '[Image not sent: this model\'s server reports text-only input, so you cannot see it. Tell the user that, and suggest an image-capable model. For screen control, computer_use mode="ax" with app returns control labels as text.]'
+
+/** A text-only server would drop or reject pixels, so say plainly that they were not sent. */
+function withoutImages(messages: readonly object[]): object[] {
+  return messages.map(m => {
+    const content = (m as { readonly content?: unknown }).content
+    if (!Array.isArray(content) || !content.some(p => asRecord(p).type === 'image_url')) return m
+    return { ...m, content: content.map((p: unknown) => asRecord(p).type === 'image_url' ? { type: 'text', text: TEXT_ONLY_IMAGE_NOTE } : p) }
+  })
+}
+
+function openAiCompatiblePayload(request: CompletionRequest, providerName: ProviderName, stream: boolean, baseUrl: string): Record<string, unknown> {
   const grammarSupport = supportsOpenAiGrammarTools(providerName, request.model)
   const grammarProperties = createGrammarToolInputProperties(request.tools, grammarSupport)
   const kimiDeferred = completionsDeferredToolsMode(providerName, request.model) === 'kimi'
   const deferredSplit = splitDeferredTools(request.tools, request.messages, kimiDeferred)
   const baseMessages = openAiMessagesForProvider(request.messages, providerName, grammarProperties)
+  const model = providerModel(request.model, providerName)
+  const wireMessages = splitScreenshotToolMessages<object>(kimiDeferred ? withKimiDeferredToolMessages(baseMessages, request.messages, deferredSplit.deferred, grammarSupport) : baseMessages)
   const payload: Record<string, unknown> = {
-    model: providerModel(request.model, providerName),
-    messages: splitScreenshotToolMessages<object>(kimiDeferred ? withKimiDeferredToolMessages(baseMessages, request.messages, deferredSplit.deferred, grammarSupport) : baseMessages),
+    model,
+    messages: reportedImageInput(baseUrl, model) === false ? withoutImages(wireMessages) : wireMessages,
     stream,
   }
   if (providerName === 'openrouter' && wireCapability({ provider: providerName, model: request.model }).cost?.cacheWrite !== undefined) {

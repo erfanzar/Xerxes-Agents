@@ -34,9 +34,19 @@ test('OAuth usage is normalized and malformed percentages never render NaN', () 
   expect(() => providerAccountUsageWire({ windows: [{ label: 'weekly', usedPercent: Number.NaN }] })).toThrow('Invalid provider usage window')
 })
 
-test('account actions and usage cannot overlap', async () => {
+test('account cards fit narrow grids and wrap their content without hiding actions', async () => {
   const css = await Bun.file(new URL('../src/desktop/renderer/atelier.css', import.meta.url)).text()
-  for (const s of ['.provider-account .provcard__tools{position:static', '.provider-account__usage{display:flex;flex-direction:column', 'overflow-wrap:anywhere']) expect(css).toContain(s)
+  const grid = css.match(/& \.provgrid\{([^}]*)\}/)?.[1] ?? ''
+  const title = css.match(/& \.provcard__title\{([^}]*)\}/)?.[1] ?? ''
+  const row = css.match(/^\.atelier \.provider-account \.provcard__main\{([^}]*)\}/m)?.[1] ?? ''
+  const actions = css.match(/^\.atelier \.provider-account \.provcard__tools\{([^}]*)\}/m)?.[1] ?? ''
+  const usage = css.match(/^\.atelier \.provider-account__usage\{([^}]*)\}/m)?.[1] ?? ''
+
+  expect(grid).toContain('grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr))')
+  for (const rule of [title, row, actions]) expect(rule).toContain('flex-wrap:wrap')
+  expect(actions).toContain('position:static')
+  for (const rule of [grid, title, row, actions]) expect(rule).not.toMatch(/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|overflow(?:-[xy])?\s*:\s*(?:hidden|clip))\b/)
+  for (const s of ['display:flex', 'flex-direction:column', 'overflow-wrap:anywhere']) expect(usage).toContain(s)
 })
 
 test('credential-transfer confirmation is a named modal with visible progress and errors', () => {

@@ -2,6 +2,10 @@
 // Licensed under the Apache License, Version 2.0.
 
 import type { SupervisorConfirmation } from '../../client/hubParsers.js'
+import { isOpenCard } from '../../client/supervisorRecords.js'
+
+/** Autopilot's own actions never wait for the owner, so even a running one is a line in the thread, not a card. */
+export const needsDecision = (item: SupervisorConfirmation): boolean => isOpenCard(item) && item.auto !== true
 
 const LABELS = new Map<string, readonly [string, string]>([
   ['task.start', ['Start a task', 'Task start']], ['task.steer', ['Steer this task', 'Task update']],
@@ -20,6 +24,6 @@ export function supervisorAction(item: SupervisorConfirmation) {
     : LABELS.get(item.tool) ?? ['Allow this action', item.tool]
   const detail = preview?.text ?? (run ? item.summary.replace(/^Run workspace (script|command): /, '')
     : item.tool === 'task.start' ? item.summary.replace(/^Start a new task: /, '') : item.summary)
-  const status = item.state === 'confirmed' ? item.auto ? 'sent automatically' : 'approved' : item.state
+  const status = item.state === 'confirmed' ? item.auto ? 'sent automatically' : 'approved' : isOpenCard(item) ? 'in progress' : item.state
   return { title, label, status, detail, run, script, shortened: !preview && /…$/.test(item.summary) }
 }

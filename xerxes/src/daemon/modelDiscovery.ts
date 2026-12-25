@@ -23,6 +23,8 @@ export interface ModelDiscoveryOptions {
 export interface DiscoveredModel {
   readonly contextLimit?: number; readonly id: string; readonly maxOutputTokens?: number
   readonly displayName?: string; readonly reasoning?: LiveReasoning; readonly cost?: LiveCost; readonly dynamicTools?: boolean
+  /** Set only when the server states it; undefined means unknown, not text-only. */
+  readonly imageInput?: boolean
 }
 
 const platformFetch = globalThis.fetch
@@ -138,10 +140,12 @@ export function modelCatalogFromResponse(value: unknown, provider = ''): Discove
     const displayName = rawName && rawName !== id ? rawName : prev?.displayName
     const reasoning = (r ? reportedReasoning(r) : undefined) ?? prev?.reasoning
     const cost = (r ? reportedCost(r) : undefined) ?? prev?.cost
+    const imageInput = (r ? reportedImageInput(r) : undefined) ?? prev?.imageInput
     models.set(id, {
       id, ...(contextLimit === undefined ? {} : { contextLimit }), ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
       ...(displayName ? { displayName } : {}), ...(reasoning ? { reasoning } : {}), ...(cost ? { cost } : {}),
       ...(r && typeof r.supports_dynamic_tools === 'boolean' ? { dynamicTools: r.supports_dynamic_tools } : {}),
+      ...(imageInput === undefined ? {} : { imageInput }),
     })
   }
   return [...models.values()]
@@ -159,6 +163,13 @@ export function reportedReasoning(model: Record<string, unknown>): LiveReasoning
   if (supported === undefined) return undefined
   if (!supported) return { supported: false, canDisable: false, efforts: [] }
   return { supported: true, canDisable: t !== 'only', efforts: [...new Set(efforts)], ...(defaultEffort && efforts.includes(defaultEffort) ? { defaultEffort } : {}) }
+}
+
+/** Explicit modality lists win over a bare vision flag. */
+export function reportedImageInput(model: Record<string, unknown>): boolean | undefined {
+  const architecture = isRec(model.architecture) ? model.architecture : undefined, capabilities = isRec(model.capabilities) ? model.capabilities : undefined
+  for (const list of [model.input_modalities, architecture?.input_modalities]) if (Array.isArray(list) && list.length) return list.includes('image')
+  return [model.vision, capabilities?.vision].find((v): v is boolean => typeof v === 'boolean')
 }
 
 export function reportedCost(model: Record<string, unknown>): LiveCost | undefined {

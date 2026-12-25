@@ -21,7 +21,7 @@ await writeFile(join(home,'desktop.json'),JSON.stringify({workspace}))
 console.log(out)
 
 const repo=new URL('../../', import.meta.url).pathname
-const child=Bun.spawn([repo+'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron',repo+'xerxes/test/fixtures/desktop/workspaceVerification.cjs'],{env:{...process.env,XERXES_HOME:home,XERXES_BUN:process.execPath,XERXES_BUN_DAEMON:repo+'xerxes/dist/cli.js',XERXES_QA_ROOT:out,XERXES_QA_ENTRY:repo+'xerxes/dist/desktop/main.js'},stdout:'inherit',stderr:'inherit'})
+const child=Bun.spawn([repo+'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron',repo+'xerxes/test/fixtures/desktop/workspaceVerification.cjs'],{env:{...process.env,XERXES_HOME:home,XERXES_AUTO_INSTALL_COMPANIONS:'0',XERXES_BUN:process.execPath,XERXES_BUN_DAEMON:repo+'xerxes/dist/cli.js',XERXES_QA_ROOT:out,XERXES_QA_ENTRY:repo+'xerxes/dist/desktop/main.js'},stdout:'inherit',stderr:'inherit'})
 try { process.exitCode=await child.exited } finally {
   // Only this verification's daemon; user daemons and workspaces are untouched.
   for(const name of await readdir(join(home,'daemon')).catch(()=>[])) if(name.endsWith('.pid')) {

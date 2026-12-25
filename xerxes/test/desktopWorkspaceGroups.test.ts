@@ -56,7 +56,7 @@ describe('sidebar order', () => {
 
 describe('sidebar sections', () => {
   const local: WorkspaceContext = { id: 1, label: 'This Mac', workspace: '/p/Xerxes-Agents', remote: false, sessions: [{ id: 'x1', cwd: '/p/Xerxes-Agents', title: 'X one', status: 'idle' }, { id: 'y1', cwd: '/p/eyvan', title: 'Y one', status: 'working' }, { id: 'x2', cwd: '/p/Xerxes-Agents', title: 'X two', status: 'idle' }] }
-  const tpu: WorkspaceContext = { id: -1, label: 'v5p · prismcore', alias: 'v5p', workspace: '/srv/e/prismcore', workspacePath: '/srv/e/prismcore', remote: true, saved: true, sessions: [{ id: 'r1', cwd: '/srv/e/prismcore', title: 'Remote', status: 'idle' }] }
+  const tpu: WorkspaceContext = { id: -1, label: 'v5p · demoapp', alias: 'v5p', workspace: '/srv/e/demoapp', workspacePath: '/srv/e/demoapp', remote: true, saved: true, sessions: [{ id: 'r1', cwd: '/srv/e/demoapp', title: 'Remote', status: 'idle' }] }
 
   test('the host of a view comes from its storage scope', () => {
     expect(hostOfScope('')).toBe('This Mac')
@@ -65,14 +65,14 @@ describe('sidebar sections', () => {
   })
 
   test('a local context seen from an SSH view is split per folder, never one "This Mac" heap', () => {
-    const sections = sidebarSections(groupByWorkspace([{ id: 'r1', cwd: '/srv/e/prismcore' }], ''), [local], 'v5p')
-    expect(sections.map(s => s.label)).toEqual(['This Mac · eyvan', 'This Mac · Xerxes-Agents', 'v5p · prismcore'])
+    const sections = sidebarSections(groupByWorkspace([{ id: 'r1', cwd: '/srv/e/demoapp' }], ''), [local], 'v5p')
+    expect(sections.map(s => s.label)).toEqual(['This Mac · eyvan', 'This Mac · Xerxes-Agents', 'v5p · demoapp'])
     expect(sections.map(s => s.rows.map(r => r.id).join(','))).toEqual(['y1', 'x1,x2', 'r1'])
   })
 
   test('the order is the same whichever view is open', () => {
     const fromLocal = sidebarSections(groupByWorkspace([{ id: 'x1', cwd: '/p/Xerxes-Agents' }, { id: 'y1', cwd: '/p/eyvan' }, { id: 'x2', cwd: '/p/Xerxes-Agents' }], ''), [tpu], 'This Mac')
-    const fromRemote = sidebarSections(groupByWorkspace([{ id: 'r1', cwd: '/srv/e/prismcore' }], ''), [local], 'v5p')
+    const fromRemote = sidebarSections(groupByWorkspace([{ id: 'r1', cwd: '/srv/e/demoapp' }], ''), [local], 'v5p')
     expect(fromLocal.map(s => s.label)).toEqual(fromRemote.map(s => s.label))
     expect(fromLocal.map(s => s.kind)).toEqual(['here', 'here', 'context'])
   })
@@ -99,12 +99,12 @@ describe('sidebar sections', () => {
   })
 
   test('saved local folders keep This Mac visible on an SSH view even with no open local view', () => {
-    const here = groupByWorkspace([{ id: 'r1', cwd: '/srv/e/prismcore' }], '')
+    const here = groupByWorkspace([{ id: 'r1', cwd: '/srv/e/demoapp' }], '')
     const savedLocal: WorkspaceContext[] = [
       { id: -1_000_000, label: 'This Mac · EasyDeL', workspace: '/p/EasyDeL', remote: false, saved: true, sessions: [] },
       { id: -1_000_001, label: 'This Mac · Xerxes-Agents', workspace: '/p/Xerxes-Agents', remote: false, saved: true, sessions: [] },
     ]
-    expect(sidebarSections(here, [...savedLocal, tpu], 'v5p').map(s => s.label)).toEqual(['This Mac · EasyDeL', 'This Mac · Xerxes-Agents', 'v5p · prismcore'])
-    expect(sidebarSections(here, [local, ...savedLocal], 'v5p').map(s => s.label)).toEqual(['This Mac · EasyDeL', 'This Mac · eyvan', 'This Mac · Xerxes-Agents', 'v5p · prismcore'])
+    expect(sidebarSections(here, [...savedLocal, tpu], 'v5p').map(s => s.label)).toEqual(['This Mac · EasyDeL', 'This Mac · Xerxes-Agents', 'v5p · demoapp'])
+    expect(sidebarSections(here, [local, ...savedLocal], 'v5p').map(s => s.label)).toEqual(['This Mac · EasyDeL', 'This Mac · eyvan', 'This Mac · Xerxes-Agents', 'v5p · demoapp'])
   })
 })

@@ -1208,7 +1208,7 @@ made during that final gate. The broader audit remains in progress.
 
 ### 2026-09-20 — Automatic SSH setup recovery
 
-The designated `n_server_spot_m` host exposed a stale directory lock blocking
+The designated SSH test host exposed a stale directory lock blocking
 managed remote updates. The shared TUI/desktop bootstrap now uses kernel-owned
 locks, waits for concurrent setup, rechecks completed builds, and handles legacy
 publication races without deleting unknown staging directories. The reported
@@ -1217,7 +1217,7 @@ desktop retry successfully loaded remote session discovery after repair.
 The [SSH recovery matrix and terminal evidence](ssh-setup-recovery-2026-09-20.md)
 records eight shell regressions on macOS and Linux, real isolated daemon update
 and saved-history acceptance on both machines, the full Bun gate, installation,
-and exact remaining limits. This is live SSH setup acceptance for that named
+and exact remaining limits. This is live SSH setup acceptance for that test
 host; it does not establish live provider or integration acceptance. The broader
 audit remains in progress.
 

@@ -59,7 +59,7 @@ off screenshots and are approximate (±#050505).
 - Row 1: "+" at left, placeholder "Message"; right: model name 11 pt light
   grey ("Claude Opus 5.5"), effort fainter ("High ⌄"), mic icon, round send
   button (≈ 20 pt, grey fill ≈ #6b6b6b, dark ↑).
-- Row 2, 11 pt muted, icon + text: laptop "Erfan's MacBook Pro", folder with
+- Row 2, 11 pt muted, icon + text: laptop "Developer's MacBook Pro", folder with
   full path, branch "main"; a busy spinner at the far right while working.
 
 ## Popovers and menus (shared style)
@@ -194,7 +194,7 @@ or soft shadow instead of a lighter fill. Update row tint ≈ #e6eef2.
   top right, and the scroll ticks sit just left of it.
 - The sticky user bubble, Files changed card and composer shrink to the column.
 - Composer row 1 is unchanged. Row 2 chips truncate in the middle
-  ("Erfan's …Book Pro", "/Users/erfan/Documen…jects/Xerxes-Agents", "m…").
+  ("Developer's …Book Pro", "/Users/developer/Documen…jects/Xerxes-Agents", "m…").
 - Sidebar titles truncate at the end with a fade before the age.
 - The header title chip and ⋯ stay on one row.
 

@@ -1,14 +1,16 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { existsSync } from 'node:fs'
+import { accessSync, constants, existsSync, statSync } from 'node:fs'
 
 import { formatAgentDefinitionLoadErrors, loadAgentDefinitions } from '../agents/definitions.js'
 import { formatConfigProvenance, getConfigProvenance } from '../core/config.js'
 import { errorMessage } from '../core/parse.js'
 import { xerxesHome } from '../core/paths.js'
+import { loadSystemDaemonConfig } from '../daemon/config.js'
 import { PROVIDERS } from '../llms/providerRegistry.js'
 import { CliWriter, createCliStyle, type CliWriterOptions } from './cliStyle.js'
+import { computerUseDisabled, DEFAULT_CUA_DRIVER, resolveCuaDriverPath } from './cuaDriverConfig.js'
 
 export type DiagnosisSeverity = 'fail' | 'ok' | 'warn'
 export interface Diagnosis { readonly fixHint: string; readonly message: string; readonly name: string; readonly severity: DiagnosisSeverity }
@@ -16,11 +18,11 @@ export interface DoctorOptions {
   readonly bunVersion?: string; readonly environment?: Readonly<Record<string, string | undefined>>
   readonly fileExists?: (path: string) => boolean; readonly findExecutable?: (name: string) => string | null
   readonly home?: string; readonly platform?: NodeJS.Platform
+  readonly runtime?: Readonly<Record<string, unknown>>
 }
 export type DoctorCheck = (options?: DoctorOptions) => Diagnosis
 
 const WINDOWS_REQUIRED_BINARIES = ['powershell.exe', 'cmd.exe'] as const
-const MACOS_COMPUTER_USE_BINARIES = ['/usr/sbin/screencapture', '/usr/bin/sips', '/usr/bin/osascript'] as const
 const diagnosis = (name: string, severity: DiagnosisSeverity, message: string, fixHint = ''): Diagnosis => Object.freeze({ name, severity, message, fixHint })
 
 export function checkBunRuntime(options: DoctorOptions = {}): Diagnosis {
@@ -68,22 +70,28 @@ export function checkWindowsTooling(options: DoctorOptions = {}): Diagnosis {
     : diagnosis('windows-tooling', 'ok', 'Windows console tooling available')
 }
 
+function executableFile(path: string): boolean {
+  try { accessSync(path, constants.X_OK); return statSync(path).isFile() }
+  catch { return false }
+}
+
 export function checkComputerUse(options: DoctorOptions = {}): Diagnosis {
   const platform = options.platform ?? process.platform
-  if (platform !== 'darwin') return diagnosis('computer-use', 'ok', `computer_use macOS backend is not applicable on ${platform}`)
-  const exists = options.fileExists ?? existsSync
-  const driver = (options.environment ?? process.env).XERXES_CUA_DRIVER ?? '/Applications/CuaDriver.app/Contents/MacOS/cua-driver'
-  if (exists(driver)) {
-    return diagnosis(
-      'computer-use', 'ok',
-      `computer_use: CuaDriver executable detected at ${driver}; auto prefers its accessibility-tree backend. Accessibility and Screen Recording are checked lazily, not verified by doctor. The legacy macos backend instead needs grants for Xerxes Agents, VS Code, or your terminal app in Privacy & Security.`,
-      'For CuaDriver Accessibility or Screen Recording errors run `cua-driver permissions grant`; Xerxes never changes its grants or configuration.',
-    )
+  if (platform !== 'darwin') return diagnosis('computer-use', 'ok', `Screen control through CuaDriver is not applicable on ${platform}`)
+  const environment = options.environment ?? process.env
+  const pathHint = 'Check XERXES_CUA_DRIVER or runtime.computer_use_cua_driver. Set an absolute path to the executable or remove the override to use the default.'
+  let driver: string
+  try {
+    const runtime = options.runtime ?? loadSystemDaemonConfig(options).runtime
+    if (computerUseDisabled(runtime, environment)) return diagnosis('computer-use', 'ok', 'Screen control is disabled by configuration')
+    driver = resolveCuaDriverPath(runtime, environment)
+  } catch (error) {
+    return diagnosis('computer-use', 'warn', `Cannot resolve CuaDriver configuration: ${errorMessage(error)}`, pathHint)
   }
-  const missing = MACOS_COMPUTER_USE_BINARIES.filter(p => !exists(p))
-  return missing.length
-    ? diagnosis('computer-use', 'warn', `computer_use macOS backend is missing system tools: ${missing.join(', ')}`, 'screencapture, sips, and osascript ship with macOS; reinstall the OS command line tools if they are absent.')
-    : diagnosis('computer-use', 'ok', 'computer_use macOS backend available by default; grant Screen Recording and Accessibility to the app that runs Xerxes (Xerxes Agents, VS Code, or your terminal app) in System Settings > Privacy & Security')
+  return (options.fileExists ?? executableFile)(driver)
+    ? diagnosis('computer-use', 'ok', `CuaDriver found at ${driver}. Doctor does not check its Accessibility and Screen Recording permissions; a guide opens on first use if one is missing.`)
+    : diagnosis('computer-use', 'warn', `CuaDriver is not installed or not executable at ${driver}, so agents cannot control the screen`,
+      driver === DEFAULT_CUA_DRIVER ? 'To install it, run `xerxes install --cua-driver`.' : pathHint)
 }
 
 export function checkConfigProvenance(_options: DoctorOptions = {}): Diagnosis {

@@ -64,18 +64,18 @@ test('saved host contexts dedupe the same folder under another alias and hide on
 
 test('two saved folders on one host are two named contexts, each listing only its own tasks and opening its newest one', async () => {
   const easydel = { alias: 'v5p-128-dev', target: 'v5p-128-dev', workspacePath: '/srv/projects/easydel-src' }
-  const prismcore = { alias: 'v5p-128-prismcore', target: 'v5p-128-dev', workspacePath: '/srv/projects/prismcore' }
-  const both = 'XERXES_REMOTE_ATTACH ' + JSON.stringify({ socketPath: '/remote/global.sock', projectDir: easydel.workspacePath, version: '0.8.52', buildId: 'a'.repeat(16) }) + '\nXERXES_REMOTE_SESSIONS ' + JSON.stringify({ saved: [{ id: 'prism-new', cwd: '/srv/projects/prismcore', title: 'Prism newest' }, { id: 'easy-new', cwd: '/srv/projects/easydel-src/tests', title: 'EasyDeL newest' }, { id: 'prism-old', cwd: '/srv/projects/prismcore', title: 'Prism older' }, { id: 'stray', cwd: '/tmp/scratch', title: 'Elsewhere' }], live: [] })
-  const hosts = new SavedHostContexts({ list: async () => ({ ok: true, machines: [easydel, prismcore] }), run: async () => both })
+  const demoapp = { alias: 'v5p-128-demoapp', target: 'v5p-128-dev', workspacePath: '/srv/projects/demoapp' }
+  const both = 'XERXES_REMOTE_ATTACH ' + JSON.stringify({ socketPath: '/remote/global.sock', projectDir: easydel.workspacePath, version: '0.8.52', buildId: 'a'.repeat(16) }) + '\nXERXES_REMOTE_SESSIONS ' + JSON.stringify({ saved: [{ id: 'demo-new', cwd: '/srv/projects/demoapp', title: 'Demo newest' }, { id: 'easy-new', cwd: '/srv/projects/easydel-src/tests', title: 'EasyDeL newest' }, { id: 'demo-old', cwd: '/srv/projects/demoapp', title: 'Demo older' }, { id: 'stray', cwd: '/tmp/scratch', title: 'Elsewhere' }], live: [] })
+  const hosts = new SavedHostContexts({ list: async () => ({ ok: true, machines: [easydel, demoapp] }), run: async () => both })
   try {
     await hosts.refresh(); await flush()
     const rows = hosts.contexts()
-    expect(rows.map(r => r.label)).toEqual(['v5p-128-dev · easydel-src', 'v5p-128-prismcore · prismcore'])
+    expect(rows.map(r => r.label)).toEqual(['v5p-128-dev · easydel-src', 'v5p-128-demoapp · demoapp'])
     expect(rows[0]!.sessions.map(r => r.id)).toEqual(['easy-new', 'stray'])
-    expect(rows[1]!.sessions.map(r => r.id)).toEqual(['prism-new', 'prism-old'])
-    expect(hosts.selection(rows[1]!.id)).toEqual({ machine: prismcore, sessionId: 'prism-new' })
+    expect(rows[1]!.sessions.map(r => r.id)).toEqual(['demo-new', 'demo-old'])
+    expect(hosts.selection(rows[1]!.id)).toEqual({ machine: demoapp, sessionId: 'demo-new' })
     expect(hosts.selection(rows[0]!.id)).toEqual({ machine: easydel, sessionId: 'easy-new' })
-    const open = hosts.contexts([prismcore])
+    const open = hosts.contexts([demoapp])
     expect(open.map(r => r.label)).toEqual(['v5p-128-dev · easydel-src'])
     expect(open[0]!.sessions.map(r => r.id)).toEqual(['easy-new', 'stray'])
   } finally { hosts.dispose() }

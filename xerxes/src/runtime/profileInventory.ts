@@ -10,7 +10,7 @@ import { reportedModelReasoning, type ProfileStore, type ProviderProfile } from 
 import { discoverModelCatalog, profileDiscoveryApiKey, sanitizeModelDiscoveryError } from '../daemon/modelDiscovery.js'
 import type { RuntimeConnection } from '../daemon/runtimeConnection.js'
 import { claudeCodeCatalog, claudeCodeReasoningLevels } from '../llms/claudeCodeCatalog.js'
-import { modelsDev, reportModelCapability, type LiveReasoning } from '../llms/modelsDev.js'
+import { modelsDev, reportImageInput, reportModelCapability, type LiveReasoning } from '../llms/modelsDev.js'
 import { getApiKey, getProviderConfig, isProviderName, resolveProvider } from '../llms/providerRegistry.js'
 import { DEFAULT_RADIUS_GATEWAY, loadRadiusGatewayConfig, normalizeRadiusGatewayUrl } from '../llms/radiusGateway.js'
 import { cardReasoningLevels, catalogReasoningLevels, fallbackReasoningLevels, liveReasoningLevels, providerReasoningLevels, selectableEfforts } from '../llms/reasoningLevels.js'
@@ -123,6 +123,7 @@ async function withProfileInventory<T>(
           for (const m of items) {
             if (m.reasoning) reportedReasoning.set(JSON.stringify([profile.name, m.id]), m.reasoning)
             reportModelCapability(profile.provider, m.id, { ...(m.reasoning ? { reasoning: m.reasoning } : {}), ...(m.dynamicTools === undefined ? {} : { dynamicTools: m.dynamicTools }) })
+            reportImageInput(profile.base_url, m.id, m.imageInput)
           }
           catalog = {
             source: 'provider',

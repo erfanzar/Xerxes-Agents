@@ -1,6 +1,6 @@
 # Feature roadmap implementation evidence
 
-Scope: all 16 areas in [the roadmap](/Users/erfan/Documents/Projects/Xerxes-Agents/docs/feature-gap-roadmap.md). This tracker is not a completion declaration.
+Scope: all 16 areas in [the roadmap](feature-gap-roadmap.md). This tracker is not a completion declaration.
 
 ## In progress: scheduling reliability foundation
 
