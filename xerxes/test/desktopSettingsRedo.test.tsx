@@ -51,7 +51,7 @@ test('MCP and both Google services use the same source, status and trailing acti
     expect(main).not.toContain('<button')
     expect(actions?.startsWith('<button')).toBe(index !== 1 && index !== 2)
   }
-  expect(html.match(/>Google catalog</g)).toHaveLength(2)
+  expect(html.match(/class="settings-source">Google</g)).toHaveLength(2)
 })
 
 test('Settings search finds live conversation and dictation alongside other controls', () => {

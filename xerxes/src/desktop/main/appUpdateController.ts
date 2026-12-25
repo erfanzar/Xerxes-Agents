@@ -8,7 +8,7 @@ import { join } from 'node:path'
 
 import { app, ipcMain, shell, webContents } from 'electron'
 
-import { appBundleOf, checkForAppUpdate, installAppUpdate, type AvailableRelease } from './appUpdate.js'
+import { appBundleOf, checkForAppUpdate, installAppUpdate, NO_UPDATES_MESSAGE, UPDATE_REPOSITORY, type AvailableRelease } from './appUpdate.js'
 import { readCached, writeAtomic } from './jsonStore.js'
 
 export type AppUpdateState =
@@ -54,9 +54,10 @@ export function startAppUpdates(options: AppUpdatesOptions): { readonly check: (
   }
   const check = async (manual: boolean): Promise<AppUpdateState> => {
     if (installing) return state
+    if (UPDATE_REPOSITORY === null) { if (manual) set({ phase: 'error', message: NO_UPDATES_MESSAGE }); return state }
     if (manual) set({ phase: 'checking' })
     try {
-      const result = await checkForAppUpdate({ currentVersion: options.version, platform: process.platform, arch: process.arch, fetch: (u, i) => fetch(u, i) })
+      const result = await checkForAppUpdate({ currentVersion: options.version, platform: process.platform, arch: process.arch, repository: UPDATE_REPOSITORY, fetch: (u, i) => fetch(u, i) })
       if (result.kind === 'current') { set(manual ? { phase: 'current', version: result.version } : { phase: 'idle' }); return state }
       if (!manual && dismissed === result.release.version) return state
       if (!manual && (await skipped()) === result.release.version) { set({ phase: 'idle' }); return state }

@@ -17,8 +17,8 @@ export const preferencesKey = 'xerxes.voice.v1'
 export const voiceChange = 'xerxes:voice-settings'
 export const recordingLimitMs = 300_000
 export const holdThresholdMs = 350
-/** Settings saved before this version stored the old "off" hands-free defaults rather than a choice. */
-const VOICE_DEFAULTS_VERSION = 2
+/** Settings saved before this version may hold the earlier "on" of listening and screen looks, a default nobody chose: those start off once more. */
+const VOICE_DEFAULTS_VERSION = 3
 
 // Previous versions saved the full factory dictionary even on unrelated settings changes.
 // Match that snapshot as a whole so custom dictionaries (including empty ones) stay intact.
@@ -35,10 +35,9 @@ export function readVoicePreferences(): VoicePreferences {
   const saved = typeof prefs.dictionary === 'string' && (prefs.rules !== undefined || prefs.dictionary.trim()) && !isFactorySnapshot(prefs.dictionary)
     ? prefs.dictionary : defaultNames
   const legacy = typeof prefs.rules === 'string' ? prefs.rules : ''
-  // Hands-free switches default on. Older saves recorded the previous off defaults, so turn them on once;
-  // anything saved from now on carries the version and is respected as the owner's choice.
-  const current = prefs.defaultsVersion === VOICE_DEFAULTS_VERSION
-  const enabled = (value: unknown): boolean => !current || value !== false
+  // Listening without being asked, and looking at the screen, start only once someone turns them on.
+  const chosen = typeof prefs.defaultsVersion === 'number' && prefs.defaultsVersion >= VOICE_DEFAULTS_VERSION
+  const enabled = (value: unknown): boolean => chosen && value === true
   const wake = enabled(prefs.wake)
   return {
     engine: prefs.engine === 'off' || prefs.engine === 'provider' || prefs.engine === 'apple' || prefs.engine === 'parakeet' ? prefs.engine : isMacPlatform() ? 'apple' : 'provider',
@@ -49,7 +48,7 @@ export function readVoicePreferences(): VoicePreferences {
     backgroundWake: wake && enabled(prefs.backgroundWake),
     wakeName: prefs.wakeName === 'Xerxes' || prefs.wakeName === 'both' ? prefs.wakeName : 'Artemis',
     screenLook: enabled(prefs.screenLook),
-    overlayCaptions: enabled(prefs.overlayCaptions),
+    overlayCaptions: prefs.overlayCaptions !== false,
     microphone: typeof prefs.microphone === 'string' ? prefs.microphone : '',
     removeFillers: prefs.removeFillers === true,
     shortcut: prefs.shortcut === 'hold' || prefs.shortcut === 'toggle' ? prefs.shortcut : 'auto',

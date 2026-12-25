@@ -4,7 +4,9 @@
 import { ProfileStore } from '../bridge/profiles.js'
 import { loadSystemDaemonConfig } from '../daemon/config.js'
 import { parseLocalConfig } from './catalog.js'
+import { installLlamaCpp, canInstallLlamaCpp } from './engineInstall.js'
 import { runLocalCommand, type LocalCommandPorts, type SaveLocalProfileInput } from './command.js'
+import { freeDiskBytes, unpackTarGz } from './disk.js'
 import { ggufAttention, readGgufMetadata } from './ggufMetadata.js'
 import { probeHardware, systemHardwarePorts } from './hardware.js'
 import { createLmStudioEngine, systemLmStudioPorts } from './lmstudio.js'
@@ -31,6 +33,13 @@ export function systemLocalCommandPorts(io: LocalCommandIo): LocalCommandPorts {
       mlxAttention: readMlxAttention,
       runningServers: () => runningModelServers(systemHardwarePorts().run),
     },
+    engineInstaller: {
+      available: canInstallLlamaCpp,
+      install: (machine, onProgress, signal) => installLlamaCpp({
+        machine, onProgress, fetch: (url, init) => fetch(url, init), unpack: unpackTarGz, ...(signal === undefined ? {} : { signal }),
+      }),
+    },
+    diskFreeBytes: freeDiskBytes,
     saveProfile: async input => saveLocalProfile(new ProfileStore(), input),
     stdout: io.stdout, stderr: io.stderr, config: runtime, env: process.env,
     ...(io.signal === undefined ? {} : { signal: io.signal }),

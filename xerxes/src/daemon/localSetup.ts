@@ -59,9 +59,11 @@ export function localStatusFromDoctor(payload: Readonly<Record<string, unknown>>
   const model = rec(payload.model), server = rec(payload.server), selection = rec(payload.selection), label = ENGINE_LABELS[name]
   const downloaded = name === 'mlx' ? count(model.files_total) !== null && model.files_total !== 0 && model.files_verified === model.files_total
     : name === 'lmstudio' ? model.present === true : model.verified === true || (model.verified === null && model.present === true)
-  const blocker = !found ? NO_ENGINE_HELP
+  // Setup installs llama.cpp itself where it can, so a missing or old one is only a blocker elsewhere.
+  const installable = binary.installable === true
+  const blocker = text(payload.unavailable) ?? (!downloaded ? text(rec(payload.disk).reason) : null) ?? (installable ? null : !found ? NO_ENGINE_HELP
     : newEnough === false ? `${label} ${version ?? ''} is older than this model needs. Update it (\`brew upgrade llama.cpp\` or \`uv tool upgrade mlx-lm\`), then check again.`.replace('  ', ' ')
-      : selection.ok === false ? text(selection.reason) ?? 'No model fits this machine.' : null
+      : null) ?? (selection.ok === false ? text(selection.reason) ?? 'No model fits this machine.' : null)
   return {
     ready: payload.ready === true, engine: { name, label, found, version, newEnough },
     model: { id: text(model.id), label: text(model.label), bytes: count(model.bytes), downloaded },
@@ -99,7 +101,7 @@ export function createLocalSetupJobs(options: LocalSetupJobsOptions): LocalSetup
     const p = parseCommandJson(stdout)
     if (!p.ok || exit !== 0) { fail(p.ok ? 'FAILED' : p.code, p.ok ? `Setup exited with status ${exit}.` : p.message); return }
     try { await options.onSucceeded?.(p.payload) }
-    catch (e) { fail('MODE_NOT_APPLIED', `local-model is set up, but the mode was not applied: ${errMsg(e)}`); return }
+    catch (e) { fail('MODE_NOT_APPLIED', `The local model is ready, but Xerxes could not switch to the mode you chose: ${errMsg(e)}`); return }
     set({ id, startedAt, state: 'done', step, finishedAt: now(), result: p.payload })
   }
 

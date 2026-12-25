@@ -1635,7 +1635,7 @@ test("daemon /local-model and legacy /bonsai show the active model's card, the v
       client.send({ jsonrpc: "2.0", id, method: "slash", params: { command } });
       expect((await client.next((frame) => frame.id === id)).result).toMatchObject({ ok: true, card: "ternary-bonsai-2-27b" });
       const body = String((await client.next(eventFrame("notification"))).params?.payload?.body);
-      expect(body).toContain("Model card for `ternary-bonsai-2-27b-mlx`: Ternary local-model 2 27B (`ternary-bonsai-2-27b`)");
+      expect(body).toContain("Model card for `ternary-bonsai-2-27b-mlx`: Ternary Bonsai 2 27B (`ternary-bonsai-2-27b`)");
       expect(body).toContain("| temperature 0.3; the rest from the card | settings |");
       expect(body).toContain("| Output limit | 32,768 tokens | 32,768 tokens | card |");
       expect(body).toContain("| Prompt and tools | lean | full | runtime.prompt_profile |");
@@ -5157,6 +5157,55 @@ test("a leased client's turn keeps running in the background after its lease exp
     expect(runtime.sessionStatus("background-turn")?.cancelRequested).toBe(false);
   } finally {
     owner.close(); await server.stop(); await rm(directory, { recursive: true, force: true })
+  }
+});
+
+test("provider_save with activate: false checks the key, keeps the model in use, and never leaves a broken source behind", async () => {
+  const provider = Bun.serve({
+    port: 0,
+    fetch: (request) => request.headers.get("authorization") !== "Bearer good" ? new Response("no", { status: 401 })
+      : new URL(request.url).pathname.endsWith("/models") ? Response.json({ data: [{ id: "first-model" }, { id: "second-model" }] }) : new Response("not found", { status: 404 }),
+  });
+  const silent = Bun.serve({ port: 0, fetch: () => new Response("not found", { status: 404 }) });
+  const versioned = Bun.serve({ port: 0, fetch: request => new URL(request.url).pathname === "/v1/models" ? Response.json({ data: [{ id: "qwen3" }] }) : new Response("not found", { status: 404 }) });
+  const directory = await mkdtemp(join(tmpdir(), "xerxes-bun-provider-connect-")); const socketPath = join(directory, "daemon.sock")
+  const profileStore = new ProfileStore(join(directory, "profiles.json"));
+  profileStore.save({ name: "in-use", baseUrl: "https://provider.example/v1", apiKey: "k", model: "current", provider: "openai" });
+  const server = new DaemonServer({ skillDirectories: [],
+    socketPath,
+    runtime: new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: directory, model: "test-model", sessionDirectory: join(directory, "sessions") }),
+    profileStore,
+  });
+  const client = SocketTestClient.inMemory(server);
+  const save = async (params: Record<string, unknown>) => (await client.rpc("provider_save", { activate: false, provider: "openai", ...params })).result as Record<string, unknown>;
+  const url = `http://127.0.0.1:${provider.port}/v1`;
+  try {
+    expect(await save({ name: "work", base_url: url, api_key: "wrong" })).toMatchObject({ ok: false, code: "source_not_ready", problem: "bad_key" });
+    // Naming a model does not excuse a refused key, or a service that is not there.
+    expect(await save({ name: "work", base_url: url, api_key: "wrong", model: "first-model" })).toMatchObject({ ok: false, problem: "bad_key" });
+    expect(await save({ name: "work", base_url: "http://127.0.0.1:1/v1", api_key: "good", model: "first-model" })).toMatchObject({ ok: false, problem: "unreachable" });
+    expect(profileStore.get("work")).toBeUndefined();
+
+    expect(await save({ name: "work", base_url: url, api_key: "good" })).toMatchObject({ ok: true, profile: { name: "work", model: "first-model", active: false }, models: ["first-model", "second-model"] });
+    expect(profileStore.chosenActive()).toBe("in-use");
+
+    // A bad new key leaves the working one in place.
+    expect(await save({ name: "work", base_url: url, api_key: "wrong" })).toMatchObject({ ok: false });
+    expect(profileStore.get("work")).toMatchObject({ api_key: "good", model: "first-model" });
+
+    // An endpoint without a model list needs a model name, and is kept with one.
+    const quiet = `http://127.0.0.1:${silent.port}/v1`;
+    expect(await save({ name: "own", provider: "custom", base_url: quiet })).toMatchObject({ ok: false, code: "source_not_ready", problem: "no_list" });
+    expect(await save({ name: "own", provider: "custom", base_url: quiet, model: "my-model" })).toMatchObject({ ok: true, profile: { model: "my-model" } });
+    expect(await save({ name: "own", activate: "no", base_url: quiet })).toMatchObject({ ok: false });
+
+    // An address copied without /v1 is completed, and one that has no list either way is kept as typed.
+    expect(await save({ name: "ollama", provider: "custom", base_url: `http://127.0.0.1:${versioned.port}` })).toMatchObject({ ok: true, models: ["qwen3"] });
+    expect(profileStore.get("ollama")).toMatchObject({ base_url: `http://127.0.0.1:${versioned.port}/v1`, model: "qwen3" });
+    expect(await save({ name: "typed", provider: "custom", base_url: `http://127.0.0.1:${silent.port}`, model: "my-model" })).toMatchObject({ ok: true });
+    expect(profileStore.get("typed")?.base_url).toBe(`http://127.0.0.1:${silent.port}`);
+  } finally {
+    client.close(); await server.stop(); await provider.stop(true); await silent.stop(true); await versioned.stop(true); await rm(directory, { recursive: true, force: true })
   }
 });
 

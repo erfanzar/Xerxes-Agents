@@ -186,6 +186,11 @@ export function ambientApiKeyWithheldHint(providerName: ProviderName, requestBas
 }
 
 export const DEFAULT_PROVIDER_CONNECT_TIMEOUT_MS = 15_000
+/**
+ * A model server on this machine, such as Ollama, may answer nothing until it has loaded the model and read the
+ * whole prompt, which takes minutes on a laptop. One that is not running refuses the connection at once.
+ */
+export const LOCAL_PROVIDER_CONNECT_TIMEOUT_MS = 300_000
 
 export function isLoopbackBaseUrl(baseUrl: string | undefined): boolean {
   if (!baseUrl) return false
@@ -196,6 +201,13 @@ export function isLoopbackBaseUrl(baseUrl: string | undefined): boolean {
     return h === 'localhost' || h === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)
   } catch { return false }
 }
+
+/** The time a server gets to start its answer: longer on this machine, unless the settings name one. */
+export const connectTimeoutFor = (configuredMs: number, baseUrl: string | undefined): number =>
+  configuredMs === DEFAULT_PROVIDER_CONNECT_TIMEOUT_MS && isLoopbackBaseUrl(baseUrl) ? LOCAL_PROVIDER_CONNECT_TIMEOUT_MS : configuredMs
+
+export const localServerGaveNoAnswer = (error: unknown): boolean =>
+  error instanceof Error && error.name === 'ProviderConnectTimeoutError' && 'timeoutMs' in error && Number(error.timeoutMs) >= LOCAL_PROVIDER_CONNECT_TIMEOUT_MS
 
 export const defaultMaxNetworkRetries = (baseUrl?: string): number => (isLoopbackBaseUrl(baseUrl) ? 3 : 6)
 

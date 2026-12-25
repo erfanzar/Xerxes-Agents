@@ -27,7 +27,7 @@ test('Vibes and Neo share the T3 Code Sidebar V2; only an unstyled page (VS Code
     stamp(style)
     const t3 = renderToStaticMarkup(createElement(Sidebar, { snap, page: null }))
     for (const s of ['data-app-sidebar="true"', 't3-side__toolbar', 'vibes-foot__settings', 't3-wordmark']) expect(t3).toContain(s)
-    expect(t3).toContain('<span class="t3-side__new-label">New thread</span>')
+    expect(t3).toContain('<span class="t3-side__new-label">New chat</span>')
     expect(t3).not.toContain('sidebar-wordmark')
   }
   stamp(null)

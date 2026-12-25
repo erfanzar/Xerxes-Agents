@@ -179,6 +179,13 @@ export class ProfileStore {
     return updated
   }
 
+  /** Put a profile back exactly as it was read, for a change that turned out not to work. Built-in ones return by deletion. */
+  restore(profile: ProviderProfile): void {
+    const doc = this.load(), { active: _active, ...rest } = profile as ProviderProfile & { active?: boolean }
+    doc.profiles[canonicalProfileName(profile.name)] = rest
+    this.write(doc)
+  }
+
   delete(name: string): boolean {
     const canonical = canonicalProfileName(name)
     const doc = this.load()
@@ -295,6 +302,12 @@ function storedCost(v: unknown): ProviderModelCapabilities['cost'] {
     const x = v[f]; if (typeof x === 'number' && Number.isFinite(x) && x >= 0) cost[f] = x
   }
   return Object.keys(cost).length ? cost : undefined
+}
+
+/** Whether anything set up in Xerxes runs on a Claude account: the main profile, or an account signed in to here. */
+export function claudeAccountInUse(store: Pick<ProfileStore, 'chosenActive' | 'list'>): boolean {
+  const chosen = store.chosenActive()
+  return store.list().some(p => p.provider === 'claude-code' && (p.name === chosen || Boolean(p.oauth_account_id)))
 }
 
 export function reportedModelCost(profile: ProviderProfile | undefined, model: string): LiveCost | undefined {

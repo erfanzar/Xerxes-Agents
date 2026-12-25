@@ -91,6 +91,8 @@ export interface NativeSubagentHostOptions {
   readonly dataBoundaryFor?: (root: string) => DataBoundary | undefined
   readonly trustOfProfile?: (profile: string | undefined, model: string) => DataTrust
   readonly sourceTrust?: (sourceId: string) => DataTrust
+  /** Whether a chat was promised to stay on this computer: its own model runs here while the main one is in the cloud. */
+  readonly staysLocal?: (sourceId: string) => boolean
   readonly runSafetyFor?: (sourceId: string, outputFolder: string) => Promise<RunSafety | undefined>
   readonly inheritedProviderRoute?: string
   readonly resolveProviderRoute?: (profile: string, model: string) => string
@@ -351,6 +353,7 @@ class RichSubagentManagerPort implements SpawnedAgentManagerPort {
     const workspace = this.resolveWorkspace(options.sourceAgentId)
     const sourceClient = options.sourceAgentId ? this.opts.resolveSourceClient?.(options.sourceAgentId, model, options.agent?.providerProfile) : undefined
     const providerProfile = sourceClient ? sourceClient.profile : options.agent?.providerProfile ?? (options.sourceAgentId ? this.opts.resolveSourceProvider?.(options.sourceAgentId, model) : undefined)
+    if (!sourceClient) assertStaysLocal(this.opts, options.sourceAgentId, providerProfile, model)
     const providerRoute = this.captureProviderRoute(providerProfile, model, options.sourceAgentId)
     const reasoningEffort = options.agent?.reasoningEffort ?? definition.effort ?? (sourceClient ? undefined : this.opts.reasoningEffort)
     const group = subagentGroupOf(options.group)
@@ -562,6 +565,7 @@ class RichSubagentManagerPort implements SpawnedAgentManagerPort {
     const sourceClient = sourceAgentId ? this.opts.resolveSourceClient?.(sourceAgentId, model, requestedProfile) : undefined
     const providerProfile = sourceClient ? sourceClient.profile : requestedProfile
     const reasoningEffort = selection.reasoningEffort?.trim() ?? previous.reasoningEffort
+    if (!sourceClient) assertStaysLocal(this.opts, sourceAgentId, providerProfile, model)
     const providerRoute = this.captureProviderRoute(providerProfile, model, sourceAgentId)
     const hostGeneration = this.generation
     if (!sourceClient) {
@@ -1000,6 +1004,12 @@ function applyProviderOverlay(
   return { ...shared, ...overlay }
 }
 
+/** A helper on a cloud model would take what the chat hands it off this computer. */
+function assertStaysLocal(options: Pick<NativeSubagentHostOptions, 'staysLocal' | 'trustOfProfile'>, sourceId: string | undefined, profile: string | undefined, model: string): void {
+  if (!sourceId || !options.staysLocal?.(sourceId) || options.trustOfProfile?.(profile, model) === 'local') return
+  throw new ValidationError('model', 'runs in the cloud, and this chat stays on this computer. Leave out model, provider_profile and intelligence to use the chat\'s own model, or ask the person to send the chat to the cloud model first', model)
+}
+
 async function runNativeSubagent(
   request: SubagentTaskRunRequest,
   options: NativeSubagentHostOptions,
@@ -1013,6 +1023,8 @@ async function runNativeSubagent(
   const sourceClient = request.task.sourceId ? options.resolveSourceClient?.(request.task.sourceId, model, providerProfile || undefined) : undefined
   assertExpectedRoute(expectedRoute, sourceClient?.route ?? (providerProfile ? options.resolveProviderRoute?.(providerProfile, model) : options.inheritedProviderRoute))
   request.cancelSignal.throwIfAborted()
+  // Every run passes here, also one that a message, a retry or a restart starts again.
+  if (!sourceClient) assertStaysLocal(options, request.task.sourceId, providerProfile || undefined, model)
   if (sourceClient) {
     options = applyProviderOverlay(options, sourceClient)
   } else {

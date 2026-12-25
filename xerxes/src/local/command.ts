@@ -7,10 +7,10 @@ import { ValidationError } from '../core/errors.js'
 import { errorMessage } from '../core/parse.js'
 import { huggingFaceUrl } from '../llms/modelCards.js'
 import {
-  catalogWithConfig, formatGiB, launchCtxSize, memoryBudget, parseCtxSize, parseEngine, parseLocalConfig, selectModel,
+  catalogWithConfig, formatGiB, launchCtxSize, memoryBudget, OS_RESERVE_BYTES, parseCtxSize, parseEngine, parseLocalConfig, selectModel,
   type Catalog, type CatalogEntry, type LocalConfig, type LocalEngineName, type ModelSource,
 } from './catalog.js'
-import { DownloadError, ensureModelFile, useExistingModelFile, verifyModelFile, type FetchPort } from './download.js'
+import { DownloadError, ensureModelFile, useExistingModelFile, verifyModelFile, type DownloadProgress, type FetchPort } from './download.js'
 import { checkLlamaCpp, checkMlxLm, parseLlamaCppVersion, parseMlxLmVersion, type VersionCheck } from './engineVersion.js'
 import type { GgufAttention } from './ggufMetadata.js'
 import type { HardwareProfile } from './hardware.js'
@@ -63,6 +63,13 @@ export interface LocalCommandPorts {
   saveProfile(input: SaveLocalProfileInput): Promise<void>; stdout(text: string): void; stderr(text: string): void
   readonly config: Record<string, unknown>; readonly env?: Record<string, string | undefined>
   readonly confirm?: (message: string) => Promise<boolean>; readonly signal?: AbortSignal
+  /** Xerxes's own llama.cpp, for a machine without one or with one too old for the model. */
+  readonly engineInstaller?: {
+    available(hw: HardwareProfile): boolean
+    install(hw: HardwareProfile, onProgress: (progress: DownloadProgress) => void, signal?: AbortSignal): Promise<string>
+  }
+  /** Free bytes on the volume that holds a folder; undefined when it cannot be read. */
+  readonly diskFreeBytes?: (directory: string) => Promise<number | undefined>
 }
 
 interface ParsedArgs {
@@ -167,6 +174,23 @@ const noSourceGuidance = (entry: CatalogEntry): string =>
   `  { "runtime": { "local": { "models": { "${entry.id}": { "url": "https://…", "sha256": "<64 hex>" } } } } }\n` +
   `or pass an existing file with \`xerxes local setup --model-file /path/to/model.gguf\`.`
 
+const thisComputer = (hw: HardwareProfile): string => hw.platform === 'darwin' ? 'This Mac' : 'This computer'
+const gigabytes = (bytes: number): string => `${(bytes / 1e9).toFixed(1).replace(/\.0$/, '')} GB`
+/** Room left on the disk after a download, so filling it with a model does not leave the machine without any. */
+const DISK_MARGIN_BYTES = 2e9
+
+/** Why no model can be set up here, in words for someone who has never heard of one. */
+function memoryReason(hw: HardwareProfile, catalog: readonly CatalogEntry[]): string {
+  const smallest = catalog.filter(entry => entry.source !== undefined).sort((a, b) => a.minMemoryBytes - b.minMemoryBytes)[0]
+  if (smallest === undefined) return 'No local model can be downloaded for this computer yet.'
+  const { basis } = memoryBudget(hw), need = Math.round((smallest.minMemoryBytes + (basis === 'unified-memory' ? OS_RESERVE_BYTES : 0)) / 1024 ** 3)
+  const have = Math.round((basis === 'vram' ? hw.gpu.vramBytes ?? 0 : hw.totalMemBytes) / 1024 ** 3)
+  return `The local model needs ${need} GB of memory. ${thisComputer(hw)} has ${have} GB.`
+}
+
+const diskReason = (hw: HardwareProfile, needed: number, free: number): string =>
+  `The local model needs ${gigabytes(needed + DISK_MARGIN_BYTES)} of free disk space. ${thisComputer(hw)} has ${gigabytes(free)} free.`
+
 function tryCommand<T>(fn: () => T): { value?: T; error?: string } {
   try { return { value: fn() } }
   catch (e) { if (e instanceof CommandFailure) return { error: e.message }; throw e }
@@ -266,6 +290,24 @@ export async function runLocalCommand(argv: string[], ports: LocalCommandPorts):
     }
   }
 
+  /** The user's own llama-server is used when it can run the model; a path set in the config is never replaced. */
+  async function installEngineIfNeeded(entry: CatalogEntry, server: LocalServer, cfg: LocalConfig, hw: HardwareProfile): Promise<void> {
+    const installer = ports.engineInstaller
+    if (!installer?.available(hw) || cfg.llamaServerPath !== undefined) return
+    if ((await server.findBinary()) !== undefined) {
+      if (entry.minLlamaCpp === undefined) return
+      const text = await server.version()
+      if (text !== undefined && checkLlamaCpp(parseLlamaCppVersion(text), entry.minLlamaCpp).ok) return
+    }
+    let last = -1
+    progress('Downloading the local engine (llama.cpp)…')
+    await installer.install(hw, ({ receivedBytes, totalBytes }) => {
+      const percent = totalBytes ? Math.floor((receivedBytes / totalBytes) * 10) * 10 : -1
+      if (percent > last) { last = percent; progress(`Downloading the local engine: ${percent}% (${gigabytes(receivedBytes)} / ${gigabytes(totalBytes!)})`) }
+    }, ports.signal)
+    progress('Local engine installed (sha256 ok).')
+  }
+
   async function engineWindow(engine: ManagedKind, entry: CatalogEntry, cfg: LocalConfig, hw: HardwareProfile, modelPath: string): Promise<number> {
     const fixed = launchCtxSize(entry, cfg), fit = ports.memoryFit
     const readShape = engine === 'llama-server' ? (fit ? () => fit.attention(modelPath) : undefined) : (fit?.mlxAttention ? () => fit.mlxAttention!(modelPath) : undefined)
@@ -302,8 +344,9 @@ export async function runLocalCommand(argv: string[], ports: LocalCommandPorts):
       destDir, fileName, source, fetch: ports.fetch, ...(ports.signal === undefined ? {} : { signal: ports.signal }),
       onProgress: ({ receivedBytes, totalBytes }) => {
         if (totalBytes === undefined || totalBytes < minBytes) return
-        const step = Math.floor((receivedBytes / totalBytes) * 20)
-        if (step !== lastStep) { lastStep = step; progress(`Downloading ${label}: ${step * 5}% (${formatGiB(receivedBytes)} / ${formatGiB(totalBytes)})`) }
+        // The app draws a bar and works out the time left, so it is told every percent; a terminal gets a line every 5.
+        const size = args.json ? 1 : 5, step = Math.floor((receivedBytes / totalBytes) * (100 / size))
+        if (step !== lastStep) { lastStep = step; progress(`Downloading ${label}: ${step * size}% (${formatGiB(receivedBytes)} / ${formatGiB(totalBytes)})`) }
       },
     })
   }
@@ -353,6 +396,7 @@ export async function runLocalCommand(argv: string[], ports: LocalCommandPorts):
       entry = chosen.entry
     } else entry = mlxEntry(parsed, catalog, hw)
     progress(`Model: ${entry.id}${engine === 'mlx' ? ' (MLX)' : ''}`)
+    if (engine === 'llama-server') await installEngineIfNeeded(entry, server, cfg, hw)
     if ((await server.findBinary()) === undefined) throw new CommandFailure('BINARY_NOT_FOUND', engine === 'mlx' ? MLX_INSTALL_HELP : auto ? NO_ENGINE_HELP : BINARY_INSTALL_HELP)
     await checkEngineVersion(engine, entry, server, parsed)
 
@@ -363,6 +407,8 @@ export async function runLocalCommand(argv: string[], ports: LocalCommandPorts):
         const source = entry.source
         if (source === undefined) return fail('NO_SOURCE', noSourceGuidance(entry), 1, { model: entry.id })
         if (!(await verifyModelFile(join(cfg.modelsDir, entry.fileName), source)).verified) {
+          const free = source.bytes === undefined ? undefined : await ports.diskFreeBytes?.(cfg.modelsDir)
+          if (free !== undefined && free < source.bytes! + DISK_MARGIN_BYTES) return fail('INSUFFICIENT_DISK', diskReason(hw, source.bytes!, free), 1, { model: entry.id })
           await confirmDownload(`Download ${entry.id} (${source.bytes === undefined ? 'a large file' : formatGiB(source.bytes)}) from ${new URL(source.url).host}?`, parsed)
         }
         const file = await downloadFile(cfg.modelsDir, entry.fileName, source, entry.id)
@@ -387,8 +433,8 @@ export async function runLocalCommand(argv: string[], ports: LocalCommandPorts):
       port = current.port ?? cfg.port; progress(`${engine === 'mlx' ? 'mlx_lm.server' : 'Server'} already running on port ${port}.`)
     } else {
       ctxSize = await engineWindow(engine, entry, cfg, hw, modelPath)
-      progress(`Starting ${ENGINE_LABELS[engine]} on 127.0.0.1:${cfg.port} (loading the model can take a while)…`)
-      port = (await server.start({ modelPath, port: cfg.port, ctxSize })).port ?? cfg.port; started = true
+      progress(`Starting ${ENGINE_LABELS[engine]} (loading the model can take a while)…`)
+      port = (await startOnFreePort(server, cfg, { modelPath, ctxSize })).port ?? cfg.port; started = true
     }
 
     const baseUrl = `http://127.0.0.1:${port}/v1`, contextLimit = engine === 'llama-server' ? (await probedWindow(baseUrl, entry.id)) ?? ctxSize : ctxSize
@@ -398,6 +444,17 @@ export async function runLocalCommand(argv: string[], ports: LocalCommandPorts):
       { engine, model: profileModel, ...(engine === 'llama-server' ? { model_path: modelPath } : { model_id: entry.id }), port, base_url: baseUrl, profile: LOCAL_PROFILE_NAME, context_length: contextLimit, downloaded, started },
       `Local engine ready: ${entry.id} ${engine === 'llama-server' ? `at ${baseUrl}` : `in mlx_lm.server at ${baseUrl}`} (${contextLimit}-token window)\nSaved provider profile "${LOCAL_PROFILE_NAME}" (data trust: local, prompt profile: lean).`,
     )
+  }
+
+  /** Another program on the usual port is no reason to fail: the next free one works as well, unless the port was set by hand. */
+  async function startOnFreePort(server: LocalServer, cfg: LocalConfig, opts: { readonly modelPath: string; readonly ctxSize: number }): Promise<ServerStatus> {
+    for (let port = cfg.port; ; port++) {
+      try { return await server.start({ ...opts, port }) }
+      catch (error) {
+        if (!(error instanceof ServerError) || error.code !== 'PORT_IN_USE' || cfg.portExplicit || port >= cfg.port + 20) throw error
+        progress(`Port ${port} is used by another program. Trying ${port + 1}.`)
+      }
+    }
   }
 
   async function startManaged(engine: ManagedKind, server: LocalServer, parsed: ParsedArgs, cfg: LocalConfig, catalog: readonly CatalogEntry[]): Promise<number> {
@@ -432,8 +489,13 @@ export async function runLocalCommand(argv: string[], ports: LocalCommandPorts):
       modelPath = dir
     }
     await checkEngineVersion(engine, entry, server, parsed)
-    progress(`Starting ${ENGINE_LABELS[engine]} on 127.0.0.1:${cfg.port}…`)
-    const result = await server.start({ modelPath, port: cfg.port, ctxSize: await engineWindow(engine, entry, cfg, hw, modelPath) })
+    progress(`Starting ${ENGINE_LABELS[engine]}…`)
+    const ctxSize = await engineWindow(engine, entry, cfg, hw, modelPath), result = await startOnFreePort(server, cfg, { modelPath, ctxSize })
+    // The port can differ from the one setup found free, so the saved profile follows it.
+    if (engine === 'llama-server' && !cfg.portExplicit && result.port !== undefined) {
+      const baseUrl = `http://127.0.0.1:${result.port}/v1`
+      await saveLocal(baseUrl, entry.id, (await probedWindow(baseUrl, entry.id)) ?? ctxSize)
+    }
     return emit({ already_running: false, ...ef, model_id: entry.id, ...statusJson(result) }, `Started: ${statusLine(result, engine)}`)
   }
 
@@ -561,10 +623,16 @@ export async function runLocalCommand(argv: string[], ports: LocalCommandPorts):
         model = { id: entry.id, label: entry.label, path, present: c.present, verified: c.verified, source_configured: true, ...(entry.source.bytes === undefined ? {} : { bytes: entry.source.bytes }) }
       }
     }
+    // A model nobody has published a file for, and that is not here either, is no choice at all.
+    const obtainable = entry !== undefined && (entry.source !== undefined || modelReady)
+    const needed = !modelReady ? entry?.source?.bytes : undefined, free = needed === undefined ? undefined : await ports.diskFreeBytes?.(cfg.modelsDir)
+    const installable = cfg.llamaServerPath === undefined && ports.engineInstaller?.available(hw) === true
     const ready = sel.ok && binary !== undefined && modelReady && (entry?.minLlamaCpp === undefined || vc?.ok === true)
     return emitDoctor('llama-server', hw, ready, server, {
       selection: sel.ok ? { ok: true, model: sel.entry.id, budget_bytes: sel.budgetBytes, basis: sel.basis } : { ok: false, reason: sel.reason, budget_bytes: sel.budgetBytes, basis: sel.basis },
-      llama_server: { found: binary !== undefined, ...(binary === undefined ? {} : { path: binary }), ...(version?.build === undefined ? {} : { build: version.build }), ...(version?.version === undefined ? {} : { version: version.version }), ...(vc === undefined ? {} : { new_enough: vc.ok }) },
+      ...(obtainable ? {} : { unavailable: memoryReason(hw, catalog) }),
+      ...(free === undefined || needed === undefined ? {} : { disk: { free_bytes: free, needed_bytes: needed, ...(free < needed + DISK_MARGIN_BYTES ? { reason: diskReason(hw, needed, free) } : {}) } }),
+      llama_server: { found: binary !== undefined, installable, ...(binary === undefined ? {} : { path: binary }), ...(version?.build === undefined ? {} : { build: version.build }), ...(version?.version === undefined ? {} : { version: version.version }), ...(vc === undefined ? {} : { new_enough: vc.ok }) },
       model,
     }, [
       `Hardware:     ${hardwareLine(hw)}`, `Model choice: ${sel.ok ? sel.entry.id : `none (${sel.reason})`}`,

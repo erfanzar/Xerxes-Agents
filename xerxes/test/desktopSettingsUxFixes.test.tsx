@@ -13,7 +13,7 @@ import { ChannelsCard } from '../src/desktop/renderer/ChannelsPanel.js'
 import { EMPTY_STATUS, HubPhoneView, deviceStatusText } from '../src/desktop/renderer/HubPhonePanel.js'
 import { LearnedPanel, ProposalCard, formatOutcomeEntries } from '../src/desktop/renderer/LearnedPanel.js'
 import { isMemoryGuardDraftUnchanged } from '../src/desktop/renderer/MemoryGuardSetting.js'
-import { CommandPalette, ProviderForm, SettingsModal, handleSettingsModalKey } from '../src/desktop/renderer/Overlays.js'
+import { CommandPalette, ModelsCard, ProviderForm, SettingsModal, handleSettingsModalKey } from '../src/desktop/renderer/Overlays.js'
 import { AgyCredentialCard, ProviderAccountsCenter, accountKindLabel, agyModeLabel } from '../src/desktop/renderer/ProviderAccountsCenter.js'
 import { RelayBadge } from '../src/desktop/renderer/RelayBadge.js'
 import { RunModeSection } from '../src/desktop/renderer/RunModeSection.js'
@@ -183,7 +183,7 @@ describe('Desktop Settings, Dialogs & Copy UX fixes', () => {
   test('Fix 10: GeneralCard has clear sections & non-contradictory copy, HubPhonePanel uses h2.modal__title, and static tags avoid .chipbtn', () => {
     Object.defineProperty(globalThis, 'window', { configurable: true, value: { xerxes: {} } })
     const generalHtml = render(createElement(SettingsModal, { snap: makeSnapshot({ settingsOpen: true, settingsTab: 'general' }) }))
-    expectMarkupContainsAll(generalHtml, ['>Appearance</h3>', '>Workspace &amp; Session</h3>', '>Behavior &amp; Safety</h3>', 'Plan this task <span class="provcard__badge provcard__badge--quiet">This task</span>'])
+    expectMarkupContainsAll(generalHtml, ['>Appearance</h3>', '>Start and alerts</h3>', '<span>More appearance options</span>', '<span>Chat details and limits</span>', 'Plan this task <span class="provcard__badge provcard__badge--quiet">This chat</span>'])
     expect(generalHtml).not.toContain('nothing here is per-task')
 
     expect(render(createElement(HubPhoneView, { available: true, status: EMPTY_STATUS, address: '', onAddress: noop, saving: false, onSave: noop, onForget: noop, link: { phase: 'idle' }, onLink: noop, machines: { phase: 'idle', machines: [] }, onRefreshMachines: noop, pair: { phase: 'idle' }, onPair: noop, onConfirm: noop }))).toContain('<h2 id="hubphone-title" class="modal__title">Hub &amp; phone</h2>')
@@ -192,7 +192,7 @@ describe('Desktop Settings, Dialogs & Copy UX fixes', () => {
     expectMarkupContainsAll(presetsHtml, ['class="provcard__badge provcard__badge--accent">Default</span>', 'class="provcard__badge provcard__badge--quiet">This session</span>'])
     expect(presetsHtml).not.toMatch(/<span class="chipbtn"/)
 
-    const modelsHtml = render(createElement(SettingsModal, { snap: makeSnapshot({ settingsOpen: true, settingsTab: 'models', models: [{ id: 'gpt-5', provider: 'openai' }], providers: [{ name: 'openai', provider: 'openai', model: 'gpt-5', active: true, signsIn: false }] }) }))
+    const modelsHtml = render(createElement(ModelsCard, { snap: makeSnapshot({ settingsOpen: true, settingsTab: 'models', models: [{ id: 'gpt-5', provider: 'openai' }], providers: [{ name: 'openai', provider: 'openai', model: 'gpt-5', active: true, signsIn: false }] }) }))
     expect(modelsHtml).toContain('class="provcard__badge provcard__badge--quiet">1 model</span>')
     expect(modelsHtml).not.toMatch(/<span class="chipbtn"/)
 

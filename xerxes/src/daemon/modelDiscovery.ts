@@ -94,6 +94,43 @@ export async function discoverModelCatalog(input: ModelDiscoveryInput, options: 
   finally { clearTimeout(timer); input.signal?.removeEventListener('abort', onAbort) }
 }
 
+/**
+ * OpenRouter lists its models to anyone, so a list says nothing about the key. Ask about the key itself; undefined when
+ * it is accepted, or when the question could not be answered (the list just did, so the service is up).
+ */
+export async function publicCatalogKeyError(
+  input: { readonly provider: string; readonly baseUrl: string; readonly apiKey: string }, fetchImplementation: FetchImplementation = globalThis.fetch,
+): Promise<string | undefined> {
+  if (canonical(input.provider) !== 'openrouter') return undefined
+  if (!input.apiKey.trim()) return 'OpenRouter needs an API key'
+  try {
+    const res = await fetchImplementation(`${input.baseUrl.replace(/\/+$/u, '')}/key`, {
+      headers: { authorization: `Bearer ${input.apiKey.trim()}` }, redirect: 'error', signal: AbortSignal.timeout(MODEL_DISCOVERY_TIMEOUT_MS),
+    })
+    return res.status === 401 || res.status === 403 ? 'OpenRouter did not accept this key' : undefined
+  } catch { return undefined }
+}
+
+/**
+ * What a failed model listing means for someone connecting a source, in a sentence they can act on. `noList` is a server
+ * that answered but has no list to give, where naming the model by hand still works.
+ */
+export function sourceProblem(reason: string): { readonly code: 'bad_key' | 'no_list' | 'unreachable' | 'failed'; readonly message: string } {
+  const status = Number(/HTTP (\d{3})/.exec(reason)?.[1] ?? 0)
+  if (status === 401 || status === 403 || /did not accept this key|needs an API key|API key not valid|dedicated API key/i.test(reason)) {
+    return { code: 'bad_key', message: 'That key was not accepted. Check that you copied all of it.' }
+  }
+  if (status === 404 || status === 405 || status === 501 || /returned no model ids|reported no models|invalid JSON/i.test(reason)) {
+    return { code: 'no_list', message: 'This address does not list its models. Type the model name.' }
+  }
+  if (status >= 500 || status === 429) return { code: 'failed', message: `The service is having trouble right now (error ${status}). Try again in a minute.` }
+  if (/timed out|aborted|unable to connect|ECONN|ENOTFOUND|fetch failed|could not be resolved|network|socket/i.test(reason)) {
+    return { code: 'unreachable', message: 'Could not reach this service. Check the address and your internet connection.' }
+  }
+  if (/local_only|XERXES_LOCAL_ONLY/.test(reason)) return { code: 'failed', message: 'Xerxes is locked to this computer by a setting outside the app (XERXES_LOCAL_ONLY), so it cannot connect to a cloud model.' }
+  return { code: 'failed', message: `Could not connect: ${reason}` }
+}
+
 export function validateModelDiscoveryUrl(baseUrl: string, allowPrivateEndpoint = false): string | undefined {
   let parsed: URL
   try { parsed = new URL(baseUrl) } catch { return 'Invalid model discovery URL' }

@@ -12,7 +12,7 @@ import { InMemoryDaemonRuntime } from '../src/daemon/runtime.js'
 import { ToolRegistry } from '../src/executors/toolRegistry.js'
 import { HookRunner } from '../src/extensions/hooks.js'
 import { createLlmClient, OpenAiCompatibleClient, ProviderConnectTimeoutError, type CompletionRequest, type LlmClient, type LlmDelta } from '../src/llms/client.js'
-import { ambientApiKeyAllowed, defaultMaxNetworkRetries, getApiKey, isLoopbackBaseUrl, parseProviderNetworkConfig } from '../src/llms/providerRegistry.js'
+import { ambientApiKeyAllowed, connectTimeoutFor, defaultMaxNetworkRetries, getApiKey, isLoopbackBaseUrl, parseProviderNetworkConfig } from '../src/llms/providerRegistry.js'
 import { classifyError, ErrorKind, isRecoverableNetworkError } from '../src/runtime/errorClassifier.js'
 import { extractNoSaveOption, newOneShotSessionId, OneShotSessionRecorder, oneShotTranscriptStore, parseOneShotSaveConfig, userHookRunnerForCwd } from '../src/runtime/oneShotSession.js'
 import { createAgentState, type StreamEvent } from '../src/streaming/events.js'
@@ -61,6 +61,9 @@ test('network retry defaults: 3 for loopback, 6 otherwise; config parser validat
   expect(defaultMaxNetworkRetries('https://api.openai.com/v1')).toBe(6)
   expect(defaultMaxNetworkRetries('http://10.0.0.2:8000/v1')).toBe(6)
   expect(defaultMaxNetworkRetries()).toBe(6); expect(parseProviderNetworkConfig({}, {})).toEqual({ connectTimeoutMs: 15_000 })
+  // Ollama answers nothing until the model is loaded and the prompt is read. A limit someone set stays.
+  expect(connectTimeoutFor(15_000, 'http://127.0.0.1:11434/v1')).toBe(300_000); expect(connectTimeoutFor(2000, 'http://127.0.0.1:11434/v1')).toBe(2000)
+  expect(connectTimeoutFor(15_000, 'https://api.openai.com/v1')).toBe(15_000); expect(connectTimeoutFor(15_000, undefined)).toBe(15_000)
   expect(parseProviderNetworkConfig({ provider: { connect_timeout_ms: 2000, max_network_retries: 1 } }, {}))
     .toEqual({ connectTimeoutMs: 2000, maxNetworkRetries: 1 })
   expect(parseProviderNetworkConfig({ provider: { connect_timeout_ms: 2000 } }, { XERXES_PROVIDER_CONNECT_TIMEOUT_MS: '500' }).connectTimeoutMs).toBe(500)
@@ -97,6 +100,13 @@ test('a server that accepts but never answers fails within the connect timeout',
   expect(performance.now() - started).toBeLessThan(3_000); const final = events.filter(event => event.type === 'provider_retry').at(-1)
   expect(final).toMatchObject({ final: true, error: `cannot reach 127.0.0.1:${port} within 0.15s` })
   expect(events.at(-1)).toMatchObject({ type: 'turn_done', reason: 'provider_failed' })
+})
+
+test('a model server on this computer that stayed silent for minutes is not asked again', async () => {
+  let asked = 0
+  const llm: LlmClient = { async *stream(): AsyncGenerator<LlmDelta> { asked += 1; throw new ProviderConnectTimeoutError('127.0.0.1:11434', 300_000) } }
+  const events = await collect(runTurn({ model: 'local-model', state: createAgentState(), userMessage: 'hi' }, { llm, maxNetworkRetries: 3, delay: async () => {} }))
+  expect(asked).toBe(1); expect(events.at(-1)).toMatchObject({ type: 'turn_done', reason: 'provider_failed' })
 })
 
 test('the caller abort wins over the connect timeout and is reported as cancellation', async () => {

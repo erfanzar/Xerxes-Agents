@@ -102,7 +102,7 @@ describe('Fix 4: Topbar Breadcrumb double-click rename & dedicated actions trigg
   test('separates double-clickable thread title from Thread actions menu button', () => {
     stampStyle('vibes')
     const html = render(createElement(Shell, { snap: makeSnapshot() }))
-    expectMarkupContainsAll(html, ['title="Double-click to rename thread"', 'aria-label="Thread actions"', 't3-breadcrumb__actions'])
+    expectMarkupContainsAll(html, ['title="Double-click to rename chat"', 'aria-label="Thread actions"', 't3-breadcrumb__actions'])
     expect(html).not.toContain('Double-click to rename · Click for thread actions')
   })
 })

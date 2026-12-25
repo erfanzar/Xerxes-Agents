@@ -14,7 +14,7 @@ test('OAuth login uses a standalone Bun helper instead of the running daemon RPC
   await writeFile(entry, 'if (process.argv[2] !== "provider-account-login" || process.argv[3] !== "account-1") process.exit(2)\n')
   await runBunProviderAccountLogin('account-1', { entry, env: { ...process.env, XERXES_BUN: process.execPath } })
   const main = await Bun.file(new URL('../src/desktop/main.ts', import.meta.url)).text()
-  expect(main).toContain('await runBunProviderAccountLogin(accountId, { onAuthorizationUrl })')
+  expect(main).toContain('await runBunProviderAccountLogin(accountId, { onAuthorizationUrl, ...(signal === undefined ? {} : { signal }) })')
   expect(main).toContain('older\n          // daemon running which does not know provider_account.login')
 }, 'xerxes-oauth-helper-'))
 

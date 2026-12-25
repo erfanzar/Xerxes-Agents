@@ -34,15 +34,7 @@ export function useDesktopRequest(sessionKey: string) {
   return { busy, error, setError, run, call, alive }
 }
 
-export function readStorage(key: string, fallback = ''): string {
-  if (typeof window === 'undefined') return fallback
-  try { return window.localStorage.getItem(key) ?? fallback } catch { return fallback }
-}
-
-export function writeStorage(key: string, value: string): void {
-  if (typeof window === 'undefined') return
-  try { window.localStorage.setItem(key, value) } catch {}
-}
+export { readStorage, writeStorage } from './storage.js'
 
 export function useOutsideDismiss(
   open: boolean,
@@ -102,6 +94,11 @@ export function SettingsSection({ id, title, description, children }: {
     {description && <p className="settings-section-note">{description}</p>}
     {children}
   </section>
+}
+
+/** Settings few people need, folded away under a line that says what is inside. */
+export function SettingsFold({ title, note, open, children }: { readonly title: string; readonly note?: string; readonly open?: boolean; readonly children: ReactNode }): ReactElement {
+  return <details className="settings-fold" {...(open === undefined ? {} : { open })}><summary><span>{title}</span>{note && <small>{note}</small>}</summary>{children}</details>
 }
 
 interface SwitchProps {

@@ -3,8 +3,10 @@
 
 import { useEffect, useState, type ReactElement } from 'react'
 
+import { useShowsAgentChoices } from './agentChoices.js'
 import { Icon, type IconName } from './Icon.js'
 import { SelectField } from './SelectField.js'
+import { setupProblem } from './modeChoice.js'
 import { gigabytes, localMachineLabel, memoryGigabytes, runModeChoices } from './runModeView.js'
 import { store, type Snapshot } from './store.js'
 import { modelChipName } from './T3ModelPicker.js'
@@ -13,22 +15,22 @@ import type { HybridLeadName, RunModeName } from './types.js'
 const MODE_ICONS: Record<RunModeName, IconName> = { private: 'shield', hybrid: 'spark', cloud: 'cloud' }
 
 /**
- * How new tasks run: Private (a local model on this computer, nothing leaves),
- * Hybrid or Cloud. Hybrid has a lead: the local model (the default), which asks
- * a cloud advisor only through the escalation card, or a cloud model, which
- * plans and checks while the local model does the file work here. Below the
+ * How new tasks run: Local (a local model on this computer, nothing leaves),
+ * Hybrid or Cloud. Hybrid has a lead: a cloud model (the default), which plans
+ * and checks while the local model does the file work here, or the local model,
+ * which asks a cloud advisor only through the escalation card. Below the
  * choice, what the chosen mode needs: the local model set up on this
  * computer, and the cloud model that advises, leads or does the work. The
  * provider profiles stay listed beneath.
  */
-export function RunModeSection({ snap }: { snap: Snapshot }): ReactElement | null {
+export function RunModeSection({ snap, advancedOnly = false }: { snap: Snapshot; /** Only who leads Hybrid and its privacy, for a screen that has its own mode and model choice. */ advancedOnly?: boolean }): ReactElement | null {
   /** A mode the person picked that still needs a step (setup, or a cloud provider) before it applies. */
   const [pending, setPending] = useState<RunModeName | null>(null)
   /** Hybrid's cloud model picked before the local model was set up; setup applies it with the mode. */
   const [cloudPick, setCloudPick] = useState('')
   /** Who leads Hybrid while it is not yet in use; once it is, the runtime's answer is shown. */
-  const [leadPick, setLeadPick] = useState<HybridLeadName>('local')
-  const view = snap.runMode
+  const [leadPick, setLeadPick] = useState<HybridLeadName>('cloud')
+  const view = snap.runMode, agents = useShowsAgentChoices() || !advancedOnly
   // Once the mode it waited for is in use (setup finished, a provider chosen), nothing is pending.
   useEffect(() => { if (pending !== null && view?.mode === pending) setPending(null) }, [pending, view?.mode])
   // Hybrid's cloud model as the runtime has it: the advisor when the local model leads, else the lead.
@@ -37,11 +39,11 @@ export function RunModeSection({ snap }: { snap: Snapshot }): ReactElement | nul
   // Its catalog names the model ("Opus 5.5" for Claude Code's default), even while it is not the main profile.
   useEffect(() => { if (cloudInUse) store.loadProviderModels(cloudInUse) }, [cloudInUse])
   // A runtime without run modes (or a snapshot from before them) shows nothing here.
-  if (!view && !snap.runModeError) return null
+  if ((!view && !snap.runModeError) || (advancedOnly && view?.mode !== 'hybrid')) return null
   const shown = pending ?? view?.mode ?? null
   const busy = snap.runModeSaving || snap.turnActive
   const cloudProfiles = snap.providers.filter(provider => provider.local === false)
-  const local = snap.localSetup ?? { status: null, job: null, error: '', loading: false }
+  const local = snap.localSetup ?? { status: null, job: null, then: null, last: null, error: '', loading: false }
   const job = local.job
   const settingUp = job?.state === 'running'
   const machine = localMachineLabel()
@@ -72,8 +74,8 @@ export function RunModeSection({ snap }: { snap: Snapshot }): ReactElement | nul
 
   return (
     <section className="runmode" aria-label="How Xerxes runs new tasks">
-      <h3 className="row__t">How Xerxes runs new tasks</h3>
-      <div className="modecards" role="radiogroup" aria-label="Mode">
+      {!advancedOnly && <h3 className="row__t">How Xerxes runs new tasks</h3>}
+      {!advancedOnly && <div className="modecards" role="radiogroup" aria-label="Mode">
         {choices.map(choice => {
           const current = view?.mode === choice.mode
           return (
@@ -97,15 +99,15 @@ export function RunModeSection({ snap }: { snap: Snapshot }): ReactElement | nul
             </button>
           )
         })}
-      </div>
-      {view?.mode === null && !pending && <p className="row__s">{view.worker ? 'Your current settings match none of these modes. Choose one to apply it.' : 'Nothing runs until you choose a mode.'}</p>}
+      </div>}
+      {!advancedOnly && view?.mode === null && !pending && <p className="row__s">{view.worker ? 'Your current settings match none of these modes. Choose one to apply it.' : 'Nothing runs until you choose a mode.'}</p>}
       {view && view.lockedBy.length > 0 && (
         <p className="row__s">{view.lockedBy.join(' and ')} {view.lockedBy.length === 1 ? 'is' : 'are'} set in the environment and override{view.lockedBy.length === 1 ? 's' : ''} this choice.</p>
       )}
       {view?.restartPending && snap.runtimeUpdate === undefined && (
         <div className="runmode__notice" role="status">
-          <span>Saved. The runtime applies it after a restart.</span>
-          <button type="button" className="btn" disabled={snap.turnActive} onClick={() => void store.restartDaemon(false, false, 'mode')}>Restart now</button>
+          <span>Saved. Xerxes switches when no work is running.</span>
+          <button type="button" className="btn" disabled={snap.turnActive} onClick={() => void store.restartDaemon(false, false, 'mode')}>Switch now</button>
         </div>
       )}
       {snap.runModeError && <p role="alert" className="studio-error">{snap.runModeError}</p>}
@@ -118,7 +120,6 @@ export function RunModeSection({ snap }: { snap: Snapshot }): ReactElement | nul
               <span className="modecard__head">
                 <Icon name="laptop" size={15} />
                 <span className="modecard__name">Local model leads</span>
-                <span className="provcard__badge provcard__badge--quiet">Default</span>
               </span>
               <span className="modecard__summary">{localModelName}, on {machine}</span>
               <span className="modecard__boundary">Asks the cloud model only when it is stuck, and only with your OK.</span>
@@ -127,6 +128,7 @@ export function RunModeSection({ snap }: { snap: Snapshot }): ReactElement | nul
               <span className="modecard__head">
                 <Icon name="cloud" size={15} />
                 <span className="modecard__name">Cloud model leads</span>
+                <span className="provcard__badge provcard__badge--quiet">Default</span>
               </span>
               <span className="modecard__summary">{cloudLine}</span>
               <span className="modecard__boundary">Plans and checks; never reads your files. The local model does the file work.</span>
@@ -135,7 +137,7 @@ export function RunModeSection({ snap }: { snap: Snapshot }): ReactElement | nul
         </div>
       )}
 
-      {(shown === 'private' || shown === 'hybrid') && (
+      {!advancedOnly && (shown === 'private' || shown === 'hybrid') && (
         <div className="localpanel">
           <div className="localpanel__head">
             <Icon name="laptop" size={15} />
@@ -162,7 +164,7 @@ export function RunModeSection({ snap }: { snap: Snapshot }): ReactElement | nul
               <button type="button" className="btn" onClick={() => store.cancelLocalSetup()}>Cancel setup</button>
             </div>
           )}
-          {job?.state === 'failed' && <p role="alert" className="studio-error">{job.error ?? 'Setup failed.'}</p>}
+          {job?.state === 'failed' && <p role="alert" className="studio-error">{setupProblem(job).text}</p>}
           {job?.state === 'cancelled' && <p role="status" className="row__s">Setup cancelled. A partial download is kept and resumes next time.</p>}
           {local.status?.blocker && !settingUp && (
             <div className="runmode__notice">
@@ -174,7 +176,7 @@ export function RunModeSection({ snap }: { snap: Snapshot }): ReactElement | nul
             <div className="localpanel__actions">
               <button type="button" className="btn btn--solid" disabled={busy} onClick={() => void (shown === 'hybrid' ? store.startLocalSetup('hybrid', cloudPick || undefined, lead) : store.startLocalSetup(shown))}>
                 {local.status.model.downloaded
-                  ? `Start local model and use ${shown === 'private' ? 'Private' : 'Hybrid'}`
+                  ? `Start local model and use ${shown === 'private' ? 'Local' : 'Hybrid'}`
                   : `Download${local.status.model.bytes ? ` ${gigabytes(local.status.model.bytes)}` : ''} and set up local model`}
               </button>
               {!local.status.model.downloaded && <span className="row__s">Downloaded from Hugging Face and verified by SHA-256. Runs locally on {machine}.</span>}
@@ -183,7 +185,7 @@ export function RunModeSection({ snap }: { snap: Snapshot }): ReactElement | nul
         </div>
       )}
 
-      {shown === 'hybrid' && (
+      {!advancedOnly && shown === 'hybrid' && (
         <div className="localpanel">
           <div className="localpanel__head">
             <Icon name="cloud" size={15} />
@@ -246,15 +248,15 @@ export function RunModeSection({ snap }: { snap: Snapshot }): ReactElement | nul
                 <button type="button" role="radio" aria-checked={privacy.cloudResults === 'withhold'} className={privacy.cloudResults === 'withhold' ? 'is-on' : ''} disabled={busy || !hybridInUse} onClick={() => choosePrivacy({ cloudResults: 'withhold' })}>Only that it finished</button>
               </div>
               <p className="row__s">{privacy.cloudResults === 'summary'
-                ? 'Replies from local agents that read your files reach the lead cut to about 8 KB.'
+                ? 'Only short extracts of what local agents find reach the lead: about 3 KB a reply.'
                 : 'The lead learns only that the local work finished, so it cannot check the result itself.'}</p>
             </div>
           )}
-          <p className="row__s">External agents (Claude Code, Codex, Antigravity) run outside Xerxes and send your files to their own provider, so Hybrid does not start them.</p>
+          {agents && <p className="row__s">External agents (Claude Code, Codex, Antigravity) run outside Xerxes and send your files to their own provider, so Hybrid does not start them.</p>}
         </div>
       )}
 
-      {shown === 'cloud' && (
+      {!advancedOnly && shown === 'cloud' && (
         <div className="localpanel">
           <div className="localpanel__head"><Icon name="cloud" size={15} /><strong>Cloud provider</strong><span className="row__s">does the work</span></div>
           {cloudProfiles.length === 0

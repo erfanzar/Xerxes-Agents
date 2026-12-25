@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { isPlainObject, nonNegNum } from '../../client/wireSchema.js'
-import type { LocalSetupJobView, LocalStatusView, RunModeName, RunModeView } from './types.js'
+import type { LocalSetupJobView, LocalSetupThenView, LocalStatusView, RunModeName, RunModeView } from './types.js'
 
 export function isMacPlatform(): boolean {
   if (typeof navigator !== 'undefined') {
@@ -18,8 +18,8 @@ export const localMachineNoun = (capitalized = false): string => (isMacPlatform(
 export interface RunModeChoice { readonly mode: RunModeName; readonly label: string; readonly summary: string; readonly boundary: string }
 
 export const runModeChoices = (machine = localMachineLabel()): ReadonlyArray<RunModeChoice> => [
-  { mode: 'private', label: 'Private', summary: `A local model on ${machine} does all the work.`, boundary: 'Nothing leaves during a run.' },
-  { mode: 'hybrid', label: 'Hybrid', summary: `A local model on ${machine} leads; a cloud model helps when you allow it, or leads if you choose.`, boundary: 'Your files stay here. Only what you approve, or short summaries, goes to the cloud.' },
+  { mode: 'private', label: 'Local', summary: `A local model on ${machine} does all the work.`, boundary: 'Nothing leaves during a run.' },
+  { mode: 'hybrid', label: 'Hybrid', summary: `A cloud model leads; a local model on ${machine} reads and edits your files for it.`, boundary: 'Your files stay here. What you type, file names and short extracts go to the cloud.' },
   { mode: 'cloud', label: 'Cloud', summary: 'A cloud model does the work.', boundary: 'Task context may leave.' },
 ]
 
@@ -30,7 +30,8 @@ const nonEmpty = (v: unknown): string | null => (typeof v === 'string' && v.trim
 const countOf = (v: unknown): number | null => nonNegNum(v) ?? null
 
 export function runModeView(result: Readonly<Record<string, unknown>>): RunModeView {
-  const mode = result.mode === 'private' || result.mode === 'hybrid' || result.mode === 'cloud' ? result.mode : null
+  const named = (value: unknown): RunModeView['mode'] => value === 'private' || value === 'hybrid' || value === 'cloud' ? value : null
+  const mode = named(result.mode)
   const w = rec(result.worker), profile = nonEmpty(w.profile), adv = rec(result.advisor), priv = rec(result.privacy)
   // A runtime from before the lead choice reports none: its Hybrid was always led from the cloud.
   const lead = mode !== 'hybrid' ? null : result.lead === 'local' ? 'local' : 'cloud'
@@ -43,6 +44,7 @@ export function runModeView(result: Readonly<Record<string, unknown>>): RunModeV
     // Unknown or missing values read as Hybrid's defaults.
     privacy: { askScope: priv.ask_scope === 'task' ? 'task' : 'request', cloudResults: priv.cloud_results === 'withhold' ? 'withhold' : 'summary' },
     restartPending: result.restart_pending === true || result.restart_required === true,
+    runningMode: result.running_mode === undefined ? mode : named(result.running_mode),
     lockedBy: Array.isArray(result.locked_by) ? result.locked_by.filter((n): n is string => typeof n === 'string') : [],
   }
 }
@@ -64,7 +66,13 @@ export function localStatusView(raw: unknown): LocalStatusView | null {
 export function localSetupJobView(raw: unknown): LocalSetupJobView | null {
   const j = rec(raw), id = nonEmpty(j.id)
   const state = j.state === 'running' || j.state === 'done' || j.state === 'failed' || j.state === 'cancelled' ? j.state : null
-  return id === null || state === null ? null : { id, state, step: nonEmpty(j.step) ?? '', percent: state === 'running' ? countOf(j.percent) : null, error: nonEmpty(rec(j.error).message) }
+  return id === null || state === null ? null : { id, state, step: nonEmpty(j.step) ?? '', percent: state === 'running' ? countOf(j.percent) : null, error: nonEmpty(rec(j.error).message), code: nonEmpty(rec(j.error).code) ?? '' }
+}
+
+export function localSetupThenView(raw: unknown): LocalSetupThenView | null {
+  const t = rec(raw), mode = t.mode === 'private' || t.mode === 'hybrid' ? t.mode : null
+  if (mode === null) return null
+  return { mode, lead: t.lead === 'local' || t.lead === 'cloud' ? t.lead : null, profile: nonEmpty(t.worker_profile), model: nonEmpty(t.worker_model) }
 }
 
 export const memoryGigabytes = (bytes: number): string => `${Math.round(bytes / 2 ** 30)} GB`

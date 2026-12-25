@@ -20,7 +20,7 @@ test('Desktop command palette separates the scrollable choices from its fixed se
 
 test('Desktop Settings describes its section and group filter', () => {
   const html = renderSettings('general')
-  for (const s of ['aria-label="Filter settings sections"', 'placeholder="Filter"', 'Customize how Xerxes looks and works, and review the current workspace and session.']) expect(html).toContain(s)
+  for (const s of ['aria-label="Filter settings sections"', 'placeholder="Filter"', 'Choose where Xerxes runs and which model it uses, step by step']) expect(html).toContain(s)
   const hintId = html.match(/<p class="settings-search__hint" id="([^"]+)">Search by topic, section or group<\/p>/)?.[1]
   expect(hintId).toBeDefined()
   expect(html).toContain(`aria-describedby="${hintId}"`)
@@ -30,14 +30,14 @@ test('Desktop Settings describes its section and group filter', () => {
 test('Desktop Settings orients the current section in both the rail and breadcrumb', () => {
   const html = renderSettings('models')
   expect(html).toContain('data-active-tab="models"')
-  expect(html).toMatch(/aria-current="page" class="mtab is-on".*?<span class="mtab__label">Models &amp; providers<\/span>/)
-  expect(html).toMatch(/<nav class="settings-topbar__crumb"[^>]*>.*?<span class="settings-topbar__group">Models &amp; agents<\/span>.*?<span class="settings-topbar__current" aria-current="page">Models &amp; providers<\/span><\/nav>/)
+  expect(html).toMatch(/aria-current="page" class="mtab is-on".*?<span class="mtab__label">Models<\/span>/)
+  expect(html).toMatch(/<nav class="settings-topbar__crumb"[^>]*>.*?<span class="settings-topbar__group">App<\/span>.*?<span class="settings-topbar__current" aria-current="page">Models<\/span><\/nav>/)
 })
 
 test('General offers a single keyboard stop for each named appearance group', () => {
   const general = renderSettings('general')
   const groups = [...general.matchAll(/<div class="seg" role="radiogroup" aria-labelledby="([^"]+)">(.+?)<\/div>/g)]
-  expect(groups.map(g => g[1])).toEqual(['style-label', 'theme-label', 'ui-font-size', 'sidebar-layout', 'ui-scale', 'session-density'])
+  expect(groups.map(g => g[1])).toEqual(['theme-label', 'ui-font-size', 'style-label', 'sidebar-layout', 'ui-scale', 'session-density'])
   for (const [, id, options] of groups) {
     expect(general).toContain('id="' + id + '"')
     expect(options?.match(/tabindex="0"/g)).toHaveLength(1)
@@ -45,8 +45,8 @@ test('General offers a single keyboard stop for each named appearance group', ()
     expect(options).toContain('role="radio" aria-checked="true" tabindex="0" class="is-on"')
   }
   expect(general).toContain('main ❯ 0O 1lI'); expect(general).not.toContain('\ue0b0')
-  expect(groups[0]?.[2]).toContain('Rounded controls and fine dividers')
-  expect(groups[0]?.[2]).toContain('Monospace text and square corners')
+  expect(groups[2]?.[2]).toContain('Rounded controls and fine dividers')
+  expect(groups[2]?.[2]).toContain('Monospace text and square corners')
   expect(renderSettings('permissions')).toContain('Allow once')
 })
 

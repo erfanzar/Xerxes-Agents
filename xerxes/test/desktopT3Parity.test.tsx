@@ -48,7 +48,7 @@ afterEach(() => {
 
 const makeSnapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
   ...new Store().getSnapshot(),
-  connection: 'online', noWorkspace: false, cwd: '/workspace/Xerxes-Agents', branch: 'main',
+  connection: 'online', runModeKnown: true, noWorkspace: false, cwd: '/workspace/Xerxes-Agents', branch: 'main',
   model: 'claude-opus-4-6', currentId: 'thr-1', currentTitle: 'Match T3 Code UI', sessionKey: 'key-1',
   ...overrides,
 })
@@ -147,14 +147,14 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     const inbox = parseThreadInboxState({ viewMode: 'inbox', settledOpen: false })
     expect(renderSidebar({ allRows: [row], inbox })).not.toContain('One old task')
     const result = renderSidebar({ allRows: [row], inbox, filter: 'old' })
-    expectMarkupContainsAll(result, ['Settled threads', 'Pin One old task'])
+    expectMarkupContainsAll(result, ['Done chats', 'Pin One old task'])
     expect(result).not.toContain('Restore thread')
     const resumed = renderSidebar({ allRows: [{ ...row, status: 'working' }], inbox })
-    expectMarkupContainsAll(resumed, ['Active threads', 'One old task'])
-    expect(resumed).not.toContain('Settled threads')
+    expectMarkupContainsAll(resumed, ['Active chats', 'One old task'])
+    expect(resumed).not.toContain('Done chats')
   })
 
-  test('T3Sidebar renders Inbox cards, Pinned/Snoozed/Settled shelves, Undo banner, and icon footer', () => {
+  test('T3Sidebar renders Inbox cards, Pinned/Snoozed/Done shelves, Undo banner, and icon footer', () => {
     const inbox = parseThreadInboxState({ viewMode: 'inbox', pinnedIds: ['t-pin'], settledIds: ['t-done'], snoozed: { 't-later': Date.now() + 3_600_000 }, snoozedOpen: true, settledOpen: true })
     const html = renderSidebar({
       inbox, canGoBack: true, undo: { threadId: 't-done', title: 'Shipped release', verb: 'Settled', previous: inbox },
@@ -165,7 +165,9 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
         { id: 't-done', key: 'k-done', title: 'Shipped release', status: 'idle', age: '1d', current: false, turns: 4, cwd: '/workspace/Xerxes-Agents' },
       ],
     })
-    expectMarkupContainsAll(html, ['data-app-sidebar="true"', 'data-sidebar-view="inbox"', 'Xerxes', 'Code', 'Pinned architecture spec', 'Match T3 Code UI', 'Follow up tomorrow', 'Shipped release', 'Snoozed', 'Settled', 'Settled “Shipped release”', 'Undo', 'aria-label="Superagent"', 'aria-label="Skills"', 'aria-label="Schedules"', 'aria-label="Settings"'])
+    expectMarkupContainsAll(html, ['data-app-sidebar="true"', 'data-sidebar-view="inbox"', 'Xerxes', 'Code', 'Pinned architecture spec', 'Match T3 Code UI', 'Follow up tomorrow', 'Shipped release', 'Snoozed', 'Done chats', 'Done: “Shipped release”', 'Undo', 'aria-label="Skills"', 'aria-label="Schedules"', 'aria-label="Settings"'])
+    // The pages that manage other agents come with the agent controls in Settings.
+    expect(html).not.toContain('aria-label="Superagent"'); expect(html).not.toContain('aria-label="Agents"')
     expectNoHex(html)
   })
 
@@ -192,7 +194,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     expect(grouped[1]!.isLocal).toBe(false)
 
     const missing = renderSidebar({ inbox, sections: [], filter: 'nowhere' })
-    expectMarkupContainsAll(missing, ['No thread matches', 'Search all messages', 'Clear filter'])
+    expectMarkupContainsAll(missing, ['No chat matches', 'Search all messages', 'Clear filter'])
     expect(missing).not.toContain('No projects yet')
 
     const html = renderSidebar({ inbox: { ...inbox, settledOpen: true }, sections, allRows: [
@@ -201,7 +203,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     ] })
     expect(html).toContain('Open This Mac · Xerxes-Agents (/workspace/Xerxes-Agents)')
     expect(html.match(/>Match T3 Code UI</g)).toHaveLength(1)
-    expect(html.indexOf('Settled threads')).toBeLessThan(html.indexOf('Match T3 Code UI'))
+    expect(html.indexOf('Done chats')).toBeLessThan(html.indexOf('Match T3 Code UI'))
     expectMarkupContainsAll(html, ['data-sidebar-view="folders"', 'data-machine-grouped="true"', 'data-machine-group="This Mac"', 'data-machine-group="v5p-128-dev"', 'data-project-folder="/workspace/Xerxes-Agents"', 'data-project-folder="/srv/demoapp"', 'Match T3 Code UI', 'Swarm Bug Review', 'data-brand-provider="xerxes"'])
     expectNoHex(html)
   })
@@ -269,7 +271,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       runMode: runMode('hybrid', 'local'),
       providerModels: { 'claude-code': [{ id: 'claude-code/default', overridden: false, label: 'Default (recommended)', resolvedName: 'Opus 5.5' }] },
     }) }))
-    for (const words of ['data-xerxes-modes="true"', 'aria-label="Mode"', '>Private<', '>Hybrid<', '>Cloud<', 'Who leads', 'Local model leads', 'Cloud model leads', 'Asks Opus 5.5 only when it is stuck', 'for new tasks']) {
+    for (const words of ['data-xerxes-modes="true"', 'aria-label="Mode"', '>Local<', '>Hybrid<', '>Cloud<', 'Who leads', 'Local model leads', 'Cloud model leads', 'Asks Opus 5.5 only when it is stuck', 'for new tasks']) {
       expect(localLed).toContain(words)
     }
     expect(localLed).toMatch(/aria-checked="true"[^>]*><span class="t3-mpop__mode-text"><span>Local model leads/)

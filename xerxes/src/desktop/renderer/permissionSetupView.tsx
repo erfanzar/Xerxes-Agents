@@ -40,7 +40,7 @@ export function PermissionSetupView({ state, busy, onAction }: { state: SetupSta
         <p className="hint">Re-check to see which switches are on. If the driver is still installing, wait a moment.</p>
       </> : !current ? <>
         <p>Agents can use your apps while <b>Screen control</b> is on in Xerxes</p>
-        <p className="hint">Check Superagent › Controls › Safety. Setup doesn’t change your Screen control setting.</p>
+        <p className="hint">Check Superagent › Controls › Safety. If you don’t see Superagent, turn on Show agent controls in Settings › Models › Advanced. Setup doesn’t change your Screen control setting.</p>
       </> : <>
         {waiting ? <p>In <b>{current.pane}</b>, turn on</p> : <p>You will look for this switch in <b>{current.pane}</b></p>}
         <div className="sample"><span>Cua Driver</span><i aria-hidden="true" /></div>

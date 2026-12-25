@@ -123,6 +123,31 @@ test('a cloud child is refused the private file, so nothing private reaches it o
   expect(output).not.toContain('[Reply of local agent')
 })
 
+test('a chat that stays on this computer hands no helper to a cloud model, new or continued', async () => {
+  const seen: string[] = []
+  const llm: LlmClient = { async *stream(request) { seen.push(request.model); yield { content: 'done' } } }
+  const tools = new ToolRegistry()
+  const host = createNativeSubagentHost({
+    agentDefinitions: BUILTIN_AGENTS, cwd: tmpdir(), eventBus: new DaemonSubagentEventBus(), llm, model: 'bonsai',
+    permissionMode: 'accept-all', tools: tools.definitions(), toolExecutor: tools, resolveSourceWorkspace: () => tmpdir(),
+    resolveSourceProvider: () => 'bonsai-local', resolveProviderProfile: () => ({ llm }),
+    trustOfProfile: profile => profile === 'bonsai-local' ? 'local' : 'cloud', staysLocal: id => id === 'kept-chat',
+  })
+  const ask = { message: 'Write a pay review. Anna Berg earns 4,200.', promptProfile: 'coder', title: 'Review' }
+  const selection = { model: 'big-cloud', providerProfile: 'openrouter' }, cloud = { id: 'coder', ...selection }
+  try {
+    await expect(host.managerPort.spawn({ ...ask, sourceAgentId: 'kept-chat', agent: cloud })).rejects.toThrow('this chat stays on this computer')
+    expect(seen).toEqual([])
+    const child = await host.managerPort.spawn({ ...ask, sourceAgentId: 'kept-chat' })
+    await host.managerPort.wait([child.id], 2_000); expect(seen).toEqual(['bonsai'])
+    await expect(host.managerPort.retry!(child.id, { message: 'Again', selection })).rejects.toThrow('this chat stays on this computer')
+    expect(seen).toEqual(['bonsai'])
+    // Any other chat may.
+    const other = await host.managerPort.spawn({ ...ask, sourceAgentId: 'cloud-chat', agent: cloud })
+    await host.managerPort.wait([other.id], 2_000); expect(seen).toEqual(['bonsai', 'big-cloud'])
+  } finally { await host.manager.shutdown() }
+})
+
 test('a local child runs a script on private files without anyone to ask; a cloud child is refused it', () => {
   const boundary = new DataBoundary(parseDataBoundaryConfig(lead, {}), '/work')
   const script = { function: { name: 'exec_command', arguments: { cmd: 'python3', args: ['-I', '-'], stdin: "import csv\nprint(sum(1 for _ in open('secret/accounts.csv')))" } } }

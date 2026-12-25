@@ -43,6 +43,16 @@ test('a missing or outdated engine, or a machine too small, is what blocks setup
   expect(localStatusFromDoctor({ ...llamaDoctor, selection: { ok: false, reason: 'Needs 20 GiB of memory.' } }).blocker).toBe('Needs 20 GiB of memory.')
 })
 
+test('an engine setup can install itself is no blocker; too little memory or disk is, in plain words', () => {
+  expect(localStatusFromDoctor({ ...llamaDoctor, llama_server: { found: false, installable: true } })).toMatchObject({ engine: { found: false }, blocker: null })
+  expect(localStatusFromDoctor({ ...llamaDoctor, llama_server: { found: true, build: 9000, new_enough: false, installable: true } }).blocker).toBeNull()
+  const disk = { free_bytes: 3e9, needed_bytes: 7.6e9, reason: 'The local model needs 9.6 GB of free disk space. This Mac has 3 GB free.' }
+  expect(localStatusFromDoctor({ ...llamaDoctor, disk }).blocker).toBe(disk.reason)
+  expect(localStatusFromDoctor({ ...llamaDoctor, disk, model: { ...llamaDoctor.model, verified: true } }).blocker).toBeNull()
+  const unavailable = 'The local model needs 24 GB of memory. This Mac has 16 GB.'
+  expect(localStatusFromDoctor({ ...llamaDoctor, unavailable, llama_server: { found: false, installable: true } }).blocker).toBe(unavailable)
+})
+
 test('setup progress is published line by line, and the result once the command succeeds', async () => {
   const applied: string[] = []
   const { jobs, published, settled } = harness(async (argv, io) => {
@@ -67,7 +77,7 @@ test('a failed setup keeps the command\'s own error, and a failed mode change is
   expect(await failing.settled()).toMatchObject({ state: 'failed', error: { code: 'BINARY_NOT_FOUND', message: 'Install llama.cpp.' } })
   const unapplied = harness(async (_a, io) => { io.stdout('{"ok":true}\n'); return 0 }, async () => { throw new Error('no window') })
   unapplied.jobs.start()
-  expect(await unapplied.settled()).toMatchObject({ state: 'failed', error: { code: 'MODE_NOT_APPLIED', message: 'local-model is set up, but the mode was not applied: no window' } })
+  expect(await unapplied.settled()).toMatchObject({ state: 'failed', error: { code: 'MODE_NOT_APPLIED', message: 'The local model is ready, but Xerxes could not switch to the mode you chose: no window' } })
 })
 
 test('cancelling stops the command through its signal', async () => {

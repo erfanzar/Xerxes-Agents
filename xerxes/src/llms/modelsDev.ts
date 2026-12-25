@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { isRecord } from '../core/parse.js'
+import { BUILTIN_FEATURED, featuredFromModelsDev, type FeaturedMaker } from './featuredModels.js'
 
 export const MODELS_DEV_URL = 'https://models.dev/api.json'
 
@@ -149,6 +150,7 @@ export interface ModelsDevOptions {
 
 export class ModelsDevCatalog {
   private providers: readonly ModelsDevProvider[] = []
+  private makers: readonly FeaturedMaker[] = []
   private fetchedAt = 0
   private inflight: Promise<readonly ModelsDevProvider[]> | undefined
   private readonly ttlMs: number
@@ -166,7 +168,9 @@ export class ModelsDevCatalog {
   }
 
   peek(): readonly ModelsDevProvider[] { return this.providers }
-  seed(document: unknown): void { this.providers = parseModelsDev(document); this.fetchedAt = this.now() }
+  seed(document: unknown): void { this.providers = parseModelsDev(document); this.makers = featuredFromModelsDev(document); this.fetchedAt = this.now() }
+  /** The models to offer before a source is connected: today's, or the ones this version shipped with. */
+  featured(): readonly FeaturedMaker[] { return this.makers.length ? this.makers : BUILTIN_FEATURED }
   find(query: ModelsDevQuery): LiveModelCapability | undefined { return findInModelsDev(this.providers, query) }
 
   async load(refresh = false, signal?: AbortSignal): Promise<readonly ModelsDevProvider[]> {
@@ -182,8 +186,9 @@ export class ModelsDevCatalog {
     const fetchSignal = signal ? AbortSignal.any([timeout, signal]) : timeout
     const res = await (this.options.fetchImplementation ?? ((u: string, i?: RequestInit) => fetch(u, i)))(url, { headers: { Accept: 'application/json' }, signal: fetchSignal })
     if (!res.ok) throw new Error(`models.dev answered ${res.status}`)
-    const providers = parseModelsDev(await res.json())
+    const document: unknown = await res.json(), providers = parseModelsDev(document)
     if (!providers.length) throw new Error('models.dev returned no providers')
+    this.makers = featuredFromModelsDev(document)
     return providers
   }
 }

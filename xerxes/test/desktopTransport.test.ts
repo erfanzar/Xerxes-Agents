@@ -86,6 +86,24 @@ test('slow daemon startup retries reuse the child and recover when its socket ap
   } finally { rpc.dispose(); daemon.close(); child.kill('SIGTERM'); await exited; rmSync(directory, { recursive: true, force: true }) }
 })
 
+test('a runtime that is still closing when the app reconnects is replaced as soon as it is gone', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'xds-')), path = join(directory, 'daemon.sock')
+  const closing = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 1500)'], { stdio: 'ignore' }), next = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+  const exited = new Promise<void>(resolve => next.once('exit', () => resolve()))
+  const daemon = new FakeDaemon(path, ['runtime.status'])
+  let launches = 0
+  const rpc = new DaemonRpc({ projectDir: directory, env: { XERXES_DAEMON_SOCKET: path }, startupTimeoutMs: 1_000, launch: () => {
+    launches += 1
+    if (launches === 1) return closing
+    void daemon.listen(); return next
+  } })
+  try {
+    await expect(rpc.call('runtime.status', {})).rejects.toThrow('still starting'); expect(launches).toBe(1)
+    expect(await rpc.call<{ ok: boolean }>('runtime.status', {})).toEqual({ ok: true })
+    expect(launches).toBe(2); expect(closing.exitCode).toBe(0)
+  } finally { rpc.dispose(); daemon.close(); next.kill('SIGTERM'); await exited; rmSync(directory, { recursive: true, force: true }) }
+})
+
 test('requests correlate by id; results resolve', () => withDaemon([], async (daemon, rpc) => {
   const pending = rpc.call<{ ok: boolean }>('ping', { n: 1 })
   await until(() => daemon.requests.length === 1, 'request frame')

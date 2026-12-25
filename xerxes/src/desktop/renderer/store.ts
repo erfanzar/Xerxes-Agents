@@ -17,6 +17,7 @@
 
 import { useRef, useSyncExternalStore } from 'react'
 
+import { showsAgentChoices } from './agentChoices.js'
 import { todoItemsOf, todosFromResult, type TodoItem } from './todoState.js'
 import { pageIsBackground, pageIsInactive } from './pageVisibility.js'
 import { allowProfileNavigation } from './profileNavigation.js'
@@ -97,7 +98,7 @@ import type {
   PlanState,
   ProviderRow,
   ProviderTypeRow,
-  LocalSetupView,
+  HeldMessage, LocalSetupThenView, LocalSetupView, SourceConnection,
   HybridLeadName,
   RunModeName,
   RunModePrivacyView,
@@ -114,7 +115,9 @@ import type {
   WorkspaceTab,
 } from './types.js'
 import { harnessOriginOf } from './types.js'
-import { localSetupJobView, localStatusView, runModeView } from './runModeView.js'
+import type { FeaturedMaker } from './modelSources.js'
+import { belongsHere, readHeld, readUnfinished, writeHeld, writeUnfinished, type ChatPlace } from './heldMessages.js'
+import { localSetupJobView, localSetupThenView, localStatusView, runModeView } from './runModeView.js'
 import { isLegacyHarnessPrompt, withoutTurnContext } from './transcriptContent.js'
 
 export type Connection = 'connecting' | 'online' | 'offline'
@@ -619,6 +622,7 @@ export interface PickerProfile {
   readonly provider: string
   readonly active: boolean
   readonly models: readonly ModelChoice[]
+  readonly local?: boolean; readonly baseUrl?: string
   readonly warning?: string
 }
 
@@ -637,7 +641,7 @@ export interface Snapshot {
   readonly personalizationSupported?: boolean
   readonly voiceChatSupported?: boolean
   readonly steeringPending?: boolean
-  readonly cwd: string; readonly model: string; readonly currentAgentPreset: string; readonly agentPresets: readonly AgentPreset[]; readonly agentPresetsError: string | null
+  readonly cwd: string; readonly model: string; /** Whether this chat's own source runs on this computer; null when the runtime does not say. */ readonly modelLocal: boolean | null; readonly currentAgentPreset: string; readonly agentPresets: readonly AgentPreset[]; readonly agentPresetsError: string | null
   readonly channels: readonly ChannelRow[]; readonly channelsAvailable: boolean; readonly channelsConfigured: boolean; readonly channelsLoading?: boolean; readonly channelsError?: string
   readonly terminals: readonly TerminalRow[]; readonly terminalsLoading: boolean; readonly terminalsError: string | null
   readonly searchOpen: boolean; readonly searchQuery?: string; readonly searchResults: readonly SessionSearchHit[]; readonly searchStats: SessionSearchStats | null; readonly searchSearching: boolean; readonly searchError: string | null
@@ -677,6 +681,13 @@ export interface Snapshot {
   readonly providersLoading: boolean; readonly modelsLoading: boolean; readonly modelsError: string | null
   readonly providerSwitching: string | null; readonly providerSwitchError: string | null
   readonly runMode: RunModeView | null; readonly runModeError: string; readonly runModeSaving: boolean; readonly localSetup: LocalSetupView
+  /** False until the runtime has said which mode it is in, or that it has none. */
+  readonly runModeKnown: boolean
+  readonly featuredModels: readonly FeaturedMaker[]; readonly heldMessages: readonly HeldMessage[]
+  /** Local or Hybrid as last chosen, while its download is not finished. */
+  readonly unfinishedLocal: LocalSetupThenView | null
+  /** The mode the model menu was asked to open on. */
+  readonly pickerTab: RunModeName | null
   readonly providerModels: Readonly<Record<string, readonly CachedModel[]>>; readonly providerModelLoading: readonly string[]; readonly providerModelWarnings: Readonly<Record<string, string>>
   readonly providerTypes: readonly ProviderTypeRow[]; readonly commands: readonly { readonly name: string; readonly description: string }[]
   readonly permissionMode: string; readonly permissionUpdating: boolean; readonly permissionError: string | null; readonly snippets: Readonly<Record<string, string>>
@@ -799,8 +810,8 @@ function toChoices(ids: readonly string[], catalog?: unknown, group = ''): Model
     for (const item of catalog) { const r = recOf(item); if (r && typeof r.id === 'string') entries.set(r.id, r) }
   }
   return ids.filter(Boolean).map(id => {
-    const entry = entries.get(id), label = str(entry?.display_name), hint = str(entry?.description), resolvedName = resolvedModelName(entry)
-    return { id, provider: group || providerOf(id), ...(label ? { label } : {}), ...(hint ? { hint } : {}), ...(resolvedName ? { resolvedName } : {}) }
+    const entry = entries.get(id), label = str(entry?.display_name), hint = str(entry?.description), resolvedName = resolvedModelName(entry), resolvedId = str(entry?.resolved_model)
+    return { id, provider: group || providerOf(id), ...(label ? { label } : {}), ...(hint ? { hint } : {}), ...(resolvedName ? { resolvedName } : {}), ...(resolvedId ? { resolvedId } : {}) }
   })
 }
 
@@ -1086,7 +1097,7 @@ const FIELD_CHANNEL: Readonly<Record<string, number>> = {
   personalizationSupported: SLICE_CONNECTION | SLICE_COMPOSER, voiceChatSupported: SLICE_CONNECTION | SLICE_COMPOSER,
   networkRetrying: SLICE_CONNECTION | SLICE_TRANSCRIPT, error: SLICE_CONNECTION | SLICE_TRANSCRIPT,
   waitingInteractions: SLICE_COMPOSER, approval: SLICE_COMPOSER | SLICE_TRANSCRIPT, question: SLICE_COMPOSER | SLICE_TRANSCRIPT, interactionHidden: SLICE_COMPOSER | SLICE_TRANSCRIPT,
-  queue: SLICE_TRANSCRIPT, planMode: SLICE_COMPOSER, stopArmed: SLICE_COMPOSER, model: SLICE_COMPOSER | SLICE_TELEMETRY,
+  queue: SLICE_TRANSCRIPT, planMode: SLICE_COMPOSER, stopArmed: SLICE_COMPOSER, model: SLICE_COMPOSER | SLICE_TELEMETRY, modelLocal: SLICE_COMPOSER,
   permissionMode: SLICE_COMPOSER, delegationMode: SLICE_COMPOSER, reasoningEffort: SLICE_COMPOSER,
   harnessMode: SLICE_COMPOSER, harnessModePending: SLICE_COMPOSER, harnessModeError: SLICE_COMPOSER,
   changes: SLICE_TRANSCRIPT | SLICE_SIDEBAR, changesKept: SLICE_TRANSCRIPT | SLICE_SIDEBAR,
@@ -1107,7 +1118,7 @@ const MAX_DIFF_LINES_PER_FILE = 1_200
 const MAX_AGENT_TEXT_CHARS = 256_000
 const BACKGROUND_STREAM_FRAME_MS = 250
 const SWARM_INSPECT_THROTTLE_MS = 750
-const HEARTBEAT_MS = 5_000
+const HEARTBEAT_MS = 5_000, MODE_RETRY_MS = 3_000
 /** Remote SSH views refresh session lists less frequently on idle heartbeats (live events still update instantly). */
 const REMOTE_HEARTBEAT_LIST_REFRESH_MS = 15_000
 /** Reuse cached external ACP agent list across same-daemon chat switches for this window. */
@@ -1245,7 +1256,7 @@ export class Store {
       swarm: null, swarmMessages: [], swarmInspect: null, swarmInspectTarget: '', swarmLoading: false, swarmError: null, swarmOpen: false, swarmOpenRevision: 0,
       sideQuestionModel: readSideQuestionModel(),
       acpAgents: [], acpBinding: null, savedAcpBinding: null, acpConnecting: false, acpError: null, acpAuthRequired: false, acpAuthMethods: [],
-      connection: 'connecting', noWorkspace: false, cwd: '', model: '', currentAgentPreset: 'default', agentPresets: [], agentPresetsError: null,
+      connection: 'connecting', noWorkspace: false, cwd: '', model: '', modelLocal: null, currentAgentPreset: 'default', agentPresets: [], agentPresetsError: null,
       channels: [], channelsAvailable: false, channelsConfigured: false, terminals: [], terminalsLoading: false, terminalsError: null,
       searchOpen: false, searchResults: [], searchStats: null, searchSearching: false, searchError: null,
       branch: '', daemonWarning: null, costUsd: null, costBasis: null, mcpStatus: {}, models: [], contextTokens: null, contextMax: null,
@@ -1264,7 +1275,7 @@ export class Store {
       wsMenuOpen: false, workspaceBusy: false, workspaceError: null, sessionMenu: null, streamThinking: readStreamThinking(), taskModalOpen: false,
       providers: [], providerError: '', navigating: null, providersLoading: false, modelsLoading: false, modelsError: null,
       providerSwitching: null, providerSwitchError: null, runMode: null, runModeError: '', runModeSaving: false,
-      localSetup: { status: null, job: null, error: '', loading: false },
+      localSetup: { status: null, job: null, then: null, last: null, error: '', loading: false }, runModeKnown: false, featuredModels: [], heldMessages: readHeld(), unfinishedLocal: readUnfinished(), pickerTab: null,
       providerModels: {}, providerModelLoading: [], providerModelWarnings: {}, providerTypes: [], commands: [],
       permissionMode: '', permissionUpdating: false, permissionError: null, snippets: {},
     }
@@ -1895,6 +1906,8 @@ export class Store {
       if (!await this.reconnectSavedAcp() || this.sessionKey !== sessionKey) return false
     }
     if (this.frame.acpBinding?.current_model_unavailable) { this.patch({ pickerOpen: true }); return false }
+    const waitsFor = this.modeToWaitFor()
+    if (waitsFor) { this.holdMessage(trimmed, images, waitsFor); return true }
     this.lastUser = shown
     const optimistic = { text: shown, id: this.builder.pushUser(shown, false, images.map(img => `data:${img.mediaType};base64,${img.data}`)), acknowledged: false }
     this.optimisticSubmissions.set(sessionKey, optimistic)
@@ -2151,26 +2164,31 @@ export class Store {
       return
     }
     this.updatingRuntime = true
-    this.patch({ runtimeUpdate: 'checking', runtimeUpdateMessage: force ? 'Stopping running work and restarting…' : purpose === 'mode' ? 'Applying the new mode: checking for running work…' : 'Checking for running work…' })
+    this.patch({ runtimeUpdate: 'checking', runtimeUpdateMessage: force ? 'Stopping running work and restarting…' : purpose === 'mode' ? 'Switching…' : 'Checking for running work…' })
     const goalWasActive = force && parseGoal(this.frame.goal)?.phase === 'active'
     try {
-      const result = await this.bridge.call('desktop.restartRuntime', { session_key: this.sessionKey, allow_legacy: allowLegacy, ...(force ? { force: true } : {}) })
+      const result = await this.bridge.call('desktop.restartRuntime', { session_key: this.sessionKey, allow_legacy: allowLegacy, ...(force ? { force: true } : {}), ...(purpose === 'mode' ? { mode_change: true } : {}) })
       if (result.ok !== true) {
         if (result.busy === true) {
           const blockers = Array.isArray(result.blockers) ? result.blockers.filter((i): i is string => typeof i === 'string') : []
-          this.patch({ runtimeUpdate: 'waiting', runtimeBlockers: blockers, runtimeUpdateMessage: result.waiting_for_goal_round === true ? 'Update queued. It installs when the current goal round ends, and the goal continues after the restart.' : purpose === 'mode' ? 'Mode saved. It applies when all running work finishes.' : 'Update queued. It will install automatically when all running work finishes.' })
+          this.patch({ runtimeUpdate: 'waiting', runtimeBlockers: blockers, runtimeUpdateMessage: result.waiting_for_goal_round === true ? 'Update queued. It installs when the current goal round ends, and the goal continues after the restart.' : purpose === 'mode' ? 'Saved. Xerxes switches when the work that is running now has finished.' : 'Update queued. It will install automatically when all running work finishes.' })
           return
         }
         throw new Error(str(result.error) || 'This runtime cannot update automatically. Restart the workspace runtime from its terminal, then reopen the app.')
       }
-      this.patch({ runtimeUpdate: 'restarting', runtimeUpdateMessage: purpose === 'mode' ? 'Restarting the runtime with the new mode…' : 'Reconnecting to the updated runtime…' })
-      await this.initialize(this.frame.currentId ? { resume_session_id: this.frame.currentId } : {})
+      this.patch({ runtimeUpdate: 'restarting', runtimeUpdateMessage: purpose === 'mode' ? 'Switching…' : 'Reconnecting to the updated runtime…' })
+      // An empty chat was never saved, so the new runtime does not know it: that one starts over instead of failing.
+      await this.initializeSelfHealing(this.frame.currentId ? { resume_session_id: this.frame.currentId } : {})
       if (this.frame.daemonWarning) throw new Error('The runtime restarted, but its build still differs. Quit and relaunch the latest app; check any custom runtime path.')
       this.patch({ runtimeUpdate: undefined, runtimeUpdateMessage: undefined, runtimeBlockers: [] })
-      if (purpose === 'mode') { void this.loadRunMode(); void this.loadProviders() }
+      if (purpose === 'mode') {
+        void this.loadProviders(); await this.loadRunMode()
+        if (this.frame.runMode?.restartPending) throw new Error('Xerxes restarted, but the mode you chose is not in use yet. Quit Xerxes and open it again.')
+      }
       if (result.legacy_forced === true && goalWasActive) await this.submit('/goal resume')
     } catch (error) {
-      this.patch({ runtimeUpdate: 'failed', runtimeUpdateMessage: error instanceof Error ? error.message : String(error) })
+      const message = desktopError(error)
+      this.patch({ runtimeUpdate: 'failed', runtimeUpdateMessage: purpose === 'mode' && /^daemon not ready|^The runtime did not shut down/.test(message) ? 'Xerxes is taking long to restart. The mode you chose applies when it is back.' : message })
     } finally { this.updatingRuntime = false }
   }
 
@@ -2608,11 +2626,11 @@ export class Store {
   private readonly pickerCache = new Map<string, { expires: number; models: readonly ModelChoice[] }>()
 
   /** Read the session's allowed routes first. Never enumerate host profiles for a local relay. */
-  async loadPickerProfiles(signal: AbortSignal, publish: (profiles: readonly PickerProfile[]) => void, refresh = false): Promise<void> {
+  async loadPickerProfiles(signal: AbortSignal, publish: (profiles: readonly PickerProfile[]) => void, refresh = false, options: { readonly connectedOnly?: boolean; /** Name the sources without asking any of them for its models. */ readonly listOnly?: boolean } = {}): Promise<void> {
     const { sessionKey, isCurrent } = this.captureSessionRequest()
     const current = (): boolean => !signal.aborted && isCurrent()
-    const params = { session_key: sessionKey, for_model_selection: true }
-    const result = await this.bridge.call('provider_list', params)
+    const params = { session_key: sessionKey, for_model_selection: true }, asked = options.connectedOnly ? { person_asked: true } : {}
+    const result = await this.bridge.call('provider_list', { ...params, ...(options.connectedOnly ? { with_readiness: true } : {}) })
     if (!current()) return
     if (result.ok === false) throw new Error(str(result.error) || 'Could not list providers')
     const profiles = new Map<string, PickerProfile>()
@@ -2621,13 +2639,16 @@ export class Store {
     for (const item of Array.isArray(result.profiles) ? result.profiles : []) {
       const row = recOf(item), name = row && optStr(row, 'name')
       if (!row || !name) continue
+      // An account nobody is signed in to is a source to connect, not one to pick a model from.
+      if (options.connectedOnly && row.signs_in === true && row.ready === false && !(row.active === true && row.ready_state === 'unknown')) continue
       const label = optStr(row, 'label') ?? name, provider = str(row.provider), model = str(row.model)
       const existing = profiles.get(name)
       const configured = existing?.models ?? []
       const models = model && !configured.some(m => m.id === model) ? [...configured, { id: model, provider: label }] : configured
-      const profile = { name, label, provider, active: row.active === true || Boolean(existing?.active), models }
+      const baseUrl = str(row.base_url)
+      const profile = { name, label, provider, active: row.active === true || Boolean(existing?.active), models, ...(row.local === true ? { local: true } : {}), ...(baseUrl ? { baseUrl } : {}) }
       profiles.set(name, profile)
-      if (result.local_setup === true || existing) continue
+      if (result.local_setup === true || existing || options.listOnly || (options.connectedOnly && row.local === true)) continue
       const key = JSON.stringify([this.frame.storageScope, name, provider, row.base_url, model, label])
       const cached = !refresh && this.pickerCache.get(key)
       if (cached) profiles.set(name, { ...profile, models: cached.models })
@@ -2642,7 +2663,7 @@ export class Store {
         if (!job) return
         const { name, key } = job, profile = profiles.get(name)!
         try {
-          const found = await this.bridge.call('fetch_models', { ...params, profile_name: name, ...(refresh ? { refresh: true } : {}) })
+          const found = await this.bridge.call('fetch_models', { ...params, ...asked, profile_name: name, ...(refresh ? { refresh: true } : {}) })
           if (!current()) return
           if (found.ok === false) throw new Error(str(found.error) || 'Could not load models')
           const ids = new Set([...(strArr(found.models, true) ?? []), ...profile.models.map(m => m.id)])
@@ -2669,7 +2690,7 @@ export class Store {
     const result = await this.bridge.call('set_model', { session_key: sessionKey, provider_profile: profile.name, model, session_only: true })
     if (!isCurrent()) return false
     if (result.ok !== true) throw new Error(str(result.error) || 'Could not switch models')
-    this.patch({ model: str(result.model) || model, models: profile.models, modelsError: null })
+    this.patch({ model: str(result.model) || model, ...modelPlace(result), models: profile.models, modelsError: null })
     this.loadReasoningLevels({ silent: true })
     return true
   }
@@ -2735,12 +2756,51 @@ export class Store {
         const applied = await this.bridge.call('set_model', { session_key: sessionKey, model: str(saved.model) || model, provider_profile: name })
         if (applied.ok === false) throw new Error(str(applied.error) || 'Model change was refused')
         if (isCurrent()) {
-          this.patch({ model: str(applied.model) || str(saved.model) || model })
+          this.patch({ model: str(applied.model) || str(saved.model) || model, ...modelPlace(applied) })
           this.builder.push('notification', { severity: 'info', message: `provider \`${name}\` saved and activated` }); this.notify()
         }
       } catch (error) { return `Provider saved, but its model could not be applied to the original chat: ${desktopError(error)}` }
       return null
     }).catch(error => { if (isCurrent()) this.fail(error); return desktopError(error) })
+  }
+
+  /** Check and save a source without switching to it: its models come back to choose from. */
+  async connectSource(source: { name: string; provider: string; baseUrl: string; apiKey: string; model?: string }): Promise<SourceConnection> {
+    try {
+      const result = await this.bridge.call('provider_save', {
+        name: source.name, provider: source.provider, base_url: source.baseUrl, api_key: source.apiKey, activate: false, ...(source.model ? { model: source.model } : {}),
+      })
+      if (result.ok === false) {
+        const problem = result.problem === 'bad_key' || result.problem === 'no_list' || result.problem === 'unreachable' ? result.problem : 'failed'
+        return { ok: false, problem, error: str(result.error) || 'That source could not be connected.' }
+      }
+      const name = str(recOf(result.profile)?.name) || source.name, ids = strArr(result.models, true) ?? []
+      // The catalog names the models; without it their ids still work.
+      return { ok: true, profile: name, models: await this.sourceModels(name).catch(() => toChoices(ids.length ? ids : source.model ? [source.model] : [], undefined, name)) }
+    } catch (error) { return { ok: false, problem: 'failed', error: desktopError(error) } }
+    finally { this.pickerCache.clear(); void this.loadProviders() }
+  }
+
+  /** The models a connected source can use, by name. */
+  async sourceModels(profile: string): Promise<readonly ModelChoice[]> {
+    const result = await this.bridge.call('fetch_models', { profile_name: profile, person_asked: true })
+    const models = result.ok === false ? [] : toChoices(strArr(result.models, true) ?? [], result.catalog, profile)
+    if (!models.length) throw new Error(str(result.error) || str(result.warning) || 'This source lists no models.')
+    return models
+  }
+
+  /** The cloud models to choose from before any source is connected. */
+  async loadFeaturedModels(): Promise<void> {
+    try {
+      const result = await this.bridge.call('model.featured', {}), makers = Array.isArray(result.makers) ? result.makers : []
+      this.patch({ featuredModels: makers.flatMap(raw => {
+        const maker = recOf(raw), id = str(maker?.id), models = (Array.isArray(maker?.models) ? maker.models : []).flatMap(entry => {
+          const m = recOf(entry)
+          return m && str(m.id) && str(m.name) ? [{ id: str(m.id), name: str(m.name), family: str(m.family), released: str(m.released) }] : []
+        })
+        return id && models.length ? [{ id, name: str(maker?.name) || id, models }] : []
+      }) })
+    } catch { /* A runtime from before this list: names come from the sources themselves. */ }
   }
 
   deleteProvider(name: string): void {
@@ -2804,6 +2864,8 @@ export class Store {
     const results = await Promise.all(queries.map(q => this.bridge.call('complete', { text: q })))
     const mapped: CompletionHintItem[] = results.flatMap(r => Array.isArray(r.completions) ? r.completions : []).flatMap(raw => {
       const e = recOf(raw), v = e ? str(e.value) : ''
+      // Running another agent is a choice shown only on request; typing the whole command still works.
+      if (v === '/acp' && text !== '/acp' && !showsAgentChoices()) return []
       return e && v ? [{ value: v, label: str(e.label) || v, meta: str(e.meta), kind: (e.category !== undefined ? 'command' : 'skill') as 'command' | 'skill' }] : []
     })
     const seen = new Set<string>()
@@ -2892,10 +2954,12 @@ export class Store {
     if (runsOnThisComputer(this.frame, target)) { this.useLocalProvider(name); return }
     const { isCurrent } = this.captureSessionRequest()
     this.patch({ providerSwitching: name, providerSwitchError: null })
-    void this.bridge.call('provider_select', { name }).then(result => {
+    // As with a change of mode: a chat that ran on this computer is not sent to a cloud model along the way.
+    const kept = this.frame.modelLocal === true && !target.local && this.frame.runMode?.mode != null && this.frame.blocks.length > 0
+    void this.bridge.call('provider_select', { name, ...(kept ? { keep_chat: true } : {}) }).then(result => {
       if (result.ok === false) { this.patch({ providerSwitchError: str(result.error) || 'Provider switch was refused. Select a provider to retry.' }); return }
-      if (isCurrent() && target.model) this.patch({ model: target.model })
-      void this.loadProviders(); this.loadModels(true)
+      if (isCurrent() && target.model && !kept) this.patch({ model: target.model })
+      void this.loadProviders(); void this.loadRunMode(); this.loadModels(true)
     }).catch(error => this.patch({ providerSwitchError: desktopError(error) })).finally(() => this.patch({ providerSwitching: null }))
   }
 
@@ -2990,7 +3054,7 @@ export class Store {
   }
   openSettings(tab?: SettingsTab): void {
     if (tab && tab !== this.frame.settingsTab && !this.canLeaveSettings()) return
-    this.patch({ settingsOpen: true, paletteOpen: false, ...(tab ? { settingsTab: tab } : {}) })
+    this.patch({ settingsOpen: true, paletteOpen: false, pickerOpen: false, pickerTab: null, ...(tab ? { settingsTab: tab } : {}) })
     this.loadModels(); void this.loadProviders(); void this.loadRunMode(); void this.loadAgentPresets()
     if (tab === 'models') void this.loadLocalSetup()
     if (tab === 'channels') this.loadChannels()
@@ -3007,8 +3071,9 @@ export class Store {
   }
   togglePalette(): void { this.patch({ paletteOpen: !this.frame.paletteOpen }); this.loadModels(); this.loadCommands() }
   closePalette(): void { this.patch({ paletteOpen: false }) }
-  openPicker(): void { if (!this.canLeaveSettings()) return; this.patch({ pickerOpen: true, settingsOpen: false, paletteOpen: false, modelMenuOpen: false }); this.loadModels() }
-  closePicker(): void { this.patch({ pickerOpen: false }) }
+  /** `tab` opens the menu on a mode without switching to it. */
+  openPicker(tab: RunModeName | null = null): void { if (!this.canLeaveSettings()) return; this.patch({ pickerOpen: true, pickerTab: tab, settingsOpen: false, paletteOpen: false, modelMenuOpen: false }); this.loadModels() }
+  closePicker(): void { if (this.frame.pickerTab !== null) this.patch({ pickerTab: null }); this.patch({ pickerOpen: false }) }
   syncBranch(branch: string | null | undefined): void { const clean = typeof branch === 'string' ? branch.trim() : ''; if (clean !== this.frame.branch) this.patch({ branch: clean }) }
 
   private branchRefreshPending = false
@@ -3450,13 +3515,20 @@ export class Store {
   async loadRunMode(): Promise<void> {
     try {
       const result = await this.bridge.call('run_mode.get', {})
-      if (result.ok === false) { this.patch({ runMode: null, runModeError: result.code === 'unsupported' || str(result.error).startsWith('Unknown method') ? '' : str(result.error) }); return }
-      this.patch({ runMode: runModeView(result), runModeError: '' })
-    } catch (error) { const m = desktopError(error); this.patch({ runModeError: /unknown method/i.test(m) ? '' : m }) }
+      if (result.ok === false) { this.patch({ runMode: null, runModeKnown: true, runModeError: result.code === 'unsupported' || str(result.error).startsWith('Unknown method') ? '' : str(result.error) }); return }
+      const view = runModeView(result), switched = this.frame.runMode?.restartPending === true && !view.restartPending && this.frame.runtimeUpdate === 'failed'
+      this.patch({ runMode: view, runModeKnown: true, runModeError: '', ...(switched ? { runtimeUpdate: undefined, runtimeUpdateMessage: undefined, runtimeBlockers: [] } : {}) })
+      if (view.mode !== null && view.mode === this.frame.unfinishedLocal?.mode) this.keepUnfinished(null)
+      // Whether the open chat is a local one is read off the connected sources, so a chat reopened with the app needs them too.
+      if (view.mode !== null && this.frame.providers.length === 0) void this.loadProviders()
+      // After the app is opened again, what was left waiting for the local model is only offered once its state is known.
+      if (this.frame.localSetup.status === null && !this.frame.localSetup.loading && (this.frame.unfinishedLocal !== null || this.frame.heldMessages.length > 0)) void this.loadLocalSetup()
+      this.followModeSwitch(); this.sendHeldWhenReady()
+    } catch (error) { const m = desktopError(error), older = /unknown method/i.test(m); this.patch({ ...(older ? { runModeKnown: true } : {}), runModeError: older ? '' : m }) }
   }
 
   /** In Hybrid, `workerProfile` names the cloud model: the advisor when the local model leads, else the lead. */
-  async setRunMode(mode: RunModeName, options: { workerProfile?: string; lead?: HybridLeadName; privacy?: Partial<RunModePrivacyView> } = {}): Promise<{ ok: boolean; code?: string }> {
+  async setRunMode(mode: RunModeName, options: { workerProfile?: string; workerModel?: string; lead?: HybridLeadName; privacy?: Partial<RunModePrivacyView>; /** Send this chat's history along when it goes from the local model to a cloud one. */ moveChat?: boolean } = {}): Promise<{ ok: boolean; code?: string }> {
     if (this.frame.runModeSaving || this.frame.turnActive) return { ok: false, code: 'busy' }
     this.patch({ runModeSaving: true, runModeError: '' })
     try {
@@ -3467,22 +3539,33 @@ export class Store {
       const result = await this.bridge.call('run_mode.set', {
         mode,
         ...(options.workerProfile === undefined ? {} : { worker_profile: options.workerProfile }),
+        ...(options.workerModel === undefined ? {} : { worker_model: options.workerModel }),
         ...(mode === 'hybrid' && options.lead !== undefined ? { lead: options.lead } : {}),
-        ...(privacy === undefined ? {} : { privacy }),
+        ...(privacy === undefined ? {} : { privacy }), ...(options.moveChat ? { move_chat: true } : {}),
       })
       if (result.ok === false) {
         const code = str(result.code)
-        if (code !== 'needs_local_setup' && code !== 'needs_cloud_profile') this.patch({ runModeError: str(result.error) || 'The mode could not be changed.' })
+        if (code !== 'needs_local_setup' && code !== 'needs_cloud_profile' && !(code === 'wrong_location' && mode === 'cloud')) this.patch({ runModeError: str(result.error) || 'The mode could not be changed.' })
         return { ok: false, code }
       }
       const view = runModeView(result)
-      this.patch({ runMode: view }); void this.loadProviders(); this.loadModels(true)
-      if (view.restartPending) void this.restartDaemon(false, false, 'mode')
+      this.patch({ runMode: view, runModeKnown: true, ...(this.frame.runtimeUpdate === 'failed' ? { runtimeUpdate: undefined, runtimeUpdateMessage: undefined } : {}) })
+      // While its download runs, the runtime says which mode still waits for it.
+      if (this.frame.localSetup.job?.state !== 'running') this.keepUnfinished(null)
+      void this.loadProviders(); this.loadModels(true); void this.loadLocalSetup()
+      // Finished only once the switch is: a download or message sent meanwhile would meet a runtime that is going away.
+      if (view.restartPending) await this.restartDaemon(false, false, 'mode')
+      this.followModeSwitch()
+      // A chat that ran on this computer stays there (`chat_kept`), and stays open: the strip above the message box says so and offers to send it along.
       return { ok: true }
     } catch (error) { this.patch({ runModeError: desktopError(error) }); return { ok: false } }
     finally { this.patch({ runModeSaving: false }) }
   }
 
+  private setupThen(raw: unknown): Pick<LocalSetupView, 'then' | 'last'> {
+    const then = localSetupThenView(raw)
+    return { then, last: then ?? this.frame.localSetup.last }
+  }
   async loadLocalSetup(): Promise<void> {
     this.patch({ localSetup: { ...this.frame.localSetup, loading: true } })
     try {
@@ -3492,27 +3575,110 @@ export class Store {
         this.patch({ localSetup: { ...this.frame.localSetup, job: job ?? this.frame.localSetup.job, error: unsupported ? '' : str(result.error), loading: false } })
         return
       }
-      this.patch({ localSetup: { status: localStatusView(result.status), job: job ?? this.frame.localSetup.job, error: '', loading: false } })
+      this.patch({ localSetup: { status: localStatusView(result.status), job: job ?? this.frame.localSetup.job, ...this.setupThen(result.then), error: '', loading: false } })
     } catch (error) { this.patch({ localSetup: { ...this.frame.localSetup, error: desktopError(error), loading: false } }) }
   }
 
   /** For Hybrid, `cloudProfile` is its cloud model (advisor or lead) and `lead` who leads, applied once setup succeeds. */
-  async startLocalSetup(thenMode?: 'private' | 'hybrid', cloudProfile?: string, lead?: HybridLeadName): Promise<void> {
+  async startLocalSetup(thenMode?: 'private' | 'hybrid', cloudProfile?: string, lead?: HybridLeadName, cloudModel?: string): Promise<void> {
     try {
       const params = thenMode === undefined ? {} : {
         then_mode: thenMode,
-        ...(thenMode === 'hybrid' && cloudProfile ? { then_worker_profile: cloudProfile } : {}),
+        ...(thenMode === 'hybrid' && cloudProfile ? { then_worker_profile: cloudProfile, ...(cloudModel ? { then_worker_model: cloudModel } : {}) } : {}),
         ...(thenMode === 'hybrid' && lead ? { then_lead: lead } : {}),
       }
       const result = await this.bridge.call('local.setup', params), job = localSetupJobView(result.job)
-      this.patch({ localSetup: { ...this.frame.localSetup, ...(job ? { job } : {}), error: result.ok === false ? str(result.error) || 'Setup could not start.' : '' } })
+      // The answer names the waiting mode from this version on; before it, the request does.
+      const waits = result.then === undefined ? thenMode ? { mode: thenMode, lead: lead ?? null, worker_profile: cloudProfile, worker_model: cloudModel } : null : result.then
+      this.patch({ localSetup: { ...this.frame.localSetup, ...(job ? { job } : {}), ...(result.ok === false ? {} : this.setupThen(waits)), error: result.ok === false ? str(result.error) || 'Setup could not start.' : '' } })
+      if (result.ok !== false && thenMode) this.keepUnfinished({ mode: thenMode, lead: thenMode === 'hybrid' ? lead ?? null : null, profile: cloudProfile ?? null, model: cloudModel ?? null })
     } catch (error) { this.patch({ localSetup: { ...this.frame.localSetup, error: desktopError(error) } }) }
   }
-  cancelLocalSetup(): void { void this.bridge.call('local.setup.cancel', {}).catch(() => {}) }
+  cancelLocalSetup(): void { this.keepUnfinished(null); void this.bridge.call('local.setup.cancel', {}).catch(() => {}) }
+  /** Remember, or forget, a choice of Local or Hybrid that still needs its download. */
+  keepUnfinished(choice: LocalSetupThenView | null): void { if (choice === null && this.frame.unfinishedLocal === null) return; writeUnfinished(choice); this.patch({ unfinishedLocal: choice }) }
+
+  private modeTimer: ReturnType<typeof setTimeout> | undefined
+  /** A changed mode starts with a restart, which waits for running work. Ask again until it is through, also after the app was closed meanwhile. */
+  private followModeSwitch(): void {
+    if (this.modeTimer !== undefined || !this.switchingMode() || this.frame.runtimeUpdate === 'failed') return
+    this.modeTimer = setTimeout(() => {
+      this.modeTimer = undefined
+      if (!this.switchingMode()) return
+      const idle = this.frame.connection === 'online' && !this.frame.turnActive && !this.frame.runModeSaving && !this.updatingRuntime
+      void (idle ? this.restartDaemon(false, false, 'mode') : Promise.resolve()).finally(() => this.followModeSwitch())
+    }, MODE_RETRY_MS)
+    ;(this.modeTimer as { unref?: () => void }).unref?.()
+  }
+  private switchingMode(): boolean { return this.frame.runMode?.restartPending === true && this.frame.runMode.lockedBy.length === 0 && !this.frame.storageScope?.startsWith('ssh:') }
+  /** Stop the work a change of mode waits for, and switch at once. */
+  switchModeNow(): Promise<void> { return this.restartDaemon(false, true, 'mode') }
+
+  /**
+   * The mode a new message has to wait for: a chosen Local whose model is still downloading with nothing else to
+   * answer, or a changed mode that is not at work yet, when the old one's rules for files and the internet still apply.
+   */
+  private modeToWaitFor(): RunModeName | null {
+    const { localSetup, runMode, acpBinding } = this.frame
+    if (acpBinding) return null
+    if (this.switchingMode() && runMode?.mode) return runMode.mode
+    return localSetup.job?.state === 'running' && localSetup.then?.mode === 'private' && runMode?.mode === null ? 'private' : null
+  }
+
+  private readonly heldImages = new Map<string, readonly ComposerImage[]>()
+  private place(): ChatPlace { const { storageScope, cwd, currentId } = this.frame; return { workspace: (storageScope ?? '') + cwd, sessionId: currentId, blank: isBlankTask(this.frame) } }
+  /** The message waiting in the open chat. */
+  heldHere(): HeldMessage | null { const here = this.place(); return this.frame.heldMessages.find(h => belongsHere(h, here)) ?? null }
+  /** Messages this window could not save, so that no other window can have taken them. */
+  private readonly unsavedHeld = new Set<string>()
+  private allHeld(): readonly HeldMessage[] { return [...readHeld(), ...this.frame.heldMessages.filter(h => this.unsavedHeld.has(h.id))] }
+  private keepHeld(list: readonly HeldMessage[]): void {
+    writeHeld(list)
+    const saved = new Set(readHeld().map(h => h.id))
+    this.unsavedHeld.clear()
+    for (const h of list) if (!saved.has(h.id)) this.unsavedHeld.add(h.id)
+    this.patch({ heldMessages: list })
+  }
+  private holdMessage(text: string, images: readonly ComposerImage[], mode: RunModeName): void {
+    const here = this.place(), before = this.heldHere(), id = before?.id ?? crypto.randomUUID()
+    const all = [...(before ? this.heldImages.get(before.id) ?? [] : []), ...images]
+    if (all.length) this.heldImages.set(id, all)
+    const held: HeldMessage = { id, text: before ? `${before.text}\n\n${text}` : text, images: (before?.images ?? 0) + images.length, mode, workspace: here.workspace, sessionId: here.sessionId, started: !here.blank }
+    this.keepHeld([...this.allHeld().filter(h => h.id !== id), held])
+  }
+  /** Taken once, even with two windows open on the same folder. */
+  private claimHeld(held: HeldMessage): boolean {
+    const all = this.allHeld(), left = all.filter(h => h.id !== held.id)
+    this.keepHeld(left)
+    return all.length !== left.length
+  }
+  /** Sent on its own only to the mode it was written for, and with everything it had; otherwise it waits for a click. */
+  private sendHeldWhenReady(): void {
+    const { runMode, connection, turnActive, navigating } = this.frame, held = this.heldHere()
+    if (!held || connection !== 'online' || turnActive || navigating || !runMode || runMode.mode !== held.mode || runMode.restartPending) return
+    if (this.heldPicturesHere(held)) void this.sendHeldMessage()
+  }
+  async sendHeldMessage(): Promise<void> {
+    const held = this.heldHere(), taken = this.takeHeldMessage()
+    if (!held || !taken) return
+    if (!await this.submit(taken.text, undefined, taken.images, 'composer')) this.holdMessage(taken.text, taken.images, held.mode)
+  }
+  /** Whether the pictures of a held message are still here. */
+  heldPicturesHere(held: HeldMessage): boolean { return (this.heldImages.get(held.id)?.length ?? 0) === held.images }
+  /** Take a held message back to edit it. */
+  takeHeldMessage(): { readonly text: string; readonly images: readonly ComposerImage[] } | null {
+    const held = this.heldHere()
+    if (!held || !this.claimHeld(held)) return null
+    const images = this.heldImages.get(held.id) ?? []
+    this.heldImages.delete(held.id)
+    return { text: held.text, images }
+  }
+
   private async localSetupFinished(): Promise<void> {
     await Promise.all([this.loadLocalSetup(), this.loadProviders(), this.loadRunMode()])
     this.loadModels(true)
     if (this.frame.runMode?.restartPending) await this.restartDaemon(false, false, 'mode')
+    this.followModeSwitch(); this.sendHeldWhenReady()
   }
 
   async loadProviders(): Promise<void> {
@@ -3554,7 +3720,7 @@ export class Store {
     this.reconnecting = true
     this.patch({ connection: 'connecting', navigating: null })
     await this.initializeSelfHealing(this.frame.currentId ? { resume_session_id: this.frame.currentId } : {})
-      .then(() => { void this.refreshGoal(); void this.refreshSessions() }, error => this.wentOffline(error))
+      .then(() => { void this.refreshGoal(); void this.refreshSessions(); if (this.frame.runMode?.restartPending) void this.loadRunMode() }, error => this.wentOffline(error))
       .finally(() => { this.reconnecting = false })
   }
 
@@ -3585,6 +3751,7 @@ export class Store {
       const isRemote = Boolean(this.frame.storageScope?.startsWith('ssh:'))
       if (shown || !isRemote || now - this.lastRemoteListRefresh >= REMOTE_HEARTBEAT_LIST_REFRESH_MS) { this.lastRemoteListRefresh = now; this.refreshSessions() }
       if (this.frame.daemonWarning && !this.frame.daemonWarning.startsWith('The app is older') && this.frame.runtimeUpdate === 'waiting') await this.restartDaemon(false)
+      this.followModeSwitch(); this.sendHeldWhenReady()
       return
     }
     void this.bridge.getWorkspaceDirectories?.().then(workspaceDirectories => {
@@ -3845,7 +4012,7 @@ export class Store {
         connection: 'online', navigating: null, error: null, currentId: sessionId, currentTitle: str(session.title), sessionKey: this.sessionKey,
         personalizationSupported: result.personalization_supported === true,
         voiceChatSupported: result.voice_chat_supported === true,
-        cwd: str(result.cwd ?? session.cwd), model: str(result.model ?? session.model), planMode: (result.plan_mode ?? session.plan_mode) === true,
+        cwd: str(result.cwd ?? session.cwd), model: str(result.model ?? session.model), modelLocal: null, ...modelPlace(session), ...modelPlace(result), planMode: (result.plan_mode ?? session.plan_mode) === true,
         delegationMode: delegationModeValue(result.delegation_mode ?? session.delegation_mode),
         harnessMode: harnessModeValue(result.harness_mode ?? session.harness_mode), harnessModePending: false, harnessModeError: null,
         ...(str(result.reasoning_effort) ? { reasoningEffort: str(result.reasoning_effort) } : {}),
@@ -4437,7 +4604,10 @@ export class Store {
         if (payload.kind === 'provider_ready') { patch.networkRetrying = false; structural = true }
         if (payload.kind === 'plan') { const t = todoItemsOf(payload.todos); if (t !== null) { patch.todos = t; structural = true } }
         if (payload.kind === 'focus') patch.liveFocus = str(payload.text).trim() || null
-        if (typeof payload.model === 'string' && payload.model) { patch.model = payload.model; structural = true }
+        if (typeof payload.model === 'string' && payload.model) {
+          if (payload.model !== this.peek('model')) patch.modelLocal = null
+          patch.model = payload.model; Object.assign(patch, modelPlace(payload)); structural = true
+        }
         if (typeof payload.context_tokens === 'number') patch.contextTokens = payload.context_tokens
         if (typeof payload.max_context === 'number') patch.contextMax = payload.max_context > 0 ? payload.max_context : null
         const cumulative = payload.llm_steps !== undefined || payload.turn_count !== undefined
@@ -4568,7 +4738,8 @@ export class Store {
       case 'local_setup': {
         const job = localSetupJobView(payload.job)
         if (!job) break
-        this.patch({ localSetup: { ...this.frame.localSetup, job } })
+        this.patch({ localSetup: { ...this.frame.localSetup, job, ...('then' in payload ? this.setupThen(payload.then) : {}) } })
+        if (job.state === 'running' && 'then' in payload) this.keepUnfinished(this.frame.localSetup.then)
         if (job.state === 'done') void this.localSetupFinished()
         return
       }
@@ -4833,6 +5004,9 @@ export interface XerxesLike {
 }
 
 export const store = new Store()
+
+/** Where a chat's model runs, as far as the runtime says so. */
+const modelPlace = (r: Record<string, unknown>): { modelLocal?: boolean } => typeof r.model_local === 'boolean' ? { modelLocal: r.model_local } : {}
 
 export function useStoreSlice<T>(selector: (snap: Snapshot) => T, mask = SLICE_ALL, eq: (a: T, b: T) => boolean = Object.is, target: Store = store): T {
   const selectorRef = useRef(selector), eqRef = useRef(eq), lastRef = useRef<{ readonly value: T } | null>(null)

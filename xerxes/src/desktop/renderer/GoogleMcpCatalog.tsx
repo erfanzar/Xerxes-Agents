@@ -82,8 +82,7 @@ export function GoogleMcpCatalogView({ status, busy, error, unavailable, onActio
   const disabled = busy || !!unavailable || !status || !!status.pending
   const canConfigure = status && status.gmail === 'disconnected' && status.calendar === 'disconnected' && !status.pending
   const failure = error || status?.error
-  return <SettingsSection title="Google connections" description="For private local native Xerxes Desktop chats only, not external Claude Code or Codex. Tool permissions still apply.">
-    <p className="modal__sub">When you sign out of one service, Google may also revoke access for the other service. Sign out of both Gmail and Google Calendar before changing the Desktop client.</p>
+  return <SettingsSection title="Google connections" description="Let Xerxes read and use your Gmail and Google Calendar in chats on this computer. Permissions still apply.">
     {unavailable && <p role="status">{unavailable}</p>}
     {failure && <p className="studio-error" role="alert">{failure}</p>}
     {status?.pending ? <p role="status">Complete sign-in in your browser for {status.pending === 'gmail' ? 'Gmail' : 'Google Calendar'}. Xerxes opens the browser and checks for completion automatically.</p>
@@ -92,27 +91,26 @@ export function GoogleMcpCatalogView({ status, busy, error, unavailable, onActio
     <div className="rowlist settings-group">
       {SERVICES.map(service => {
         const state = status?.[service.id]
-        return <SettingsActionRow key={service.id} title={service.label} source="Google catalog" status={<>
+        return <SettingsActionRow key={service.id} title={service.label} source="Google" status={<>
             {service.description} · {state === 'connected' ? 'Connected' : state === 'expired' ? 'Expired — sign in again to restore access' : state === 'disconnected' ? 'Not connected' : 'Status unavailable'}
-            <ul aria-label={`${service.label} scopes`} style={WRAPPED_TEXT}>
+            <details><summary>What Google is asked for</summary><ul aria-label={`${service.label} scopes`} style={WRAPPED_TEXT}>
               {service.scopes.map(scope => <li key={scope}><code style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>https://www.googleapis.com/auth/{scope}</code></li>)}
-            </ul>
-            {status && !status.configured && <p className="row__s" style={WRAPPED_TEXT}>Save your Google Desktop client first, then sign in to enable this service</p>}
+            </ul></details>
           </>} actions={<>
-            {state !== 'connected' && <button type="button" className="btn btn--ghost" aria-label={status && !status.configured ? `Set client ID first for ${service.label}` : `Sign in to ${service.label}`} disabled={disabled || !status?.configured} onClick={() => onAction({ action: 'signin', service: service.id })}>{status && !status.configured ? 'Set client ID first' : state === 'expired' ? 'Sign in again' : 'Sign in'}</button>}
+            {state !== 'connected' && <button type="button" className="btn btn--ghost" aria-label={status && !status.configured ? `${service.label} needs the one-time Google setup first` : `Sign in to ${service.label}`} disabled={disabled || !status?.configured} onClick={() => onAction({ action: 'signin', service: service.id })}>{status && !status.configured ? 'Needs setup' : state === 'expired' ? 'Sign in again' : 'Sign in'}</button>}
             {(state === 'connected' || state === 'expired') && <button type="button" className="btn btn--ghost" aria-label={`Sign out of ${service.label}`} disabled={disabled} onClick={() => onAction({ action: 'signout', service: service.id })}>Sign out</button>}
           </>} />
       })}
     </div>
-    {!unavailable && status && <details className="google-setup" key={String(status.configured)} open={!status.configured}>
-      <summary>{status.configured ? 'Change Google client' : 'One-time Google setup'}</summary>
+    {!unavailable && status && <details className="google-setup" key={String(status.configured)}>
+      <summary>{status.configured ? 'Change Google client' : 'One-time Google setup (technical, about 10 minutes)'}</summary>
       <form className="google-setup__form" onSubmit={event => { event.preventDefault(); if (!disabled && canConfigure) onConfigure(event.currentTarget) }}>
         <ol>
           <li>In Google Cloud Console, select or create a project and enable the Gmail API and Google Calendar API</li>
           <li>Configure the OAuth consent screen. In Testing mode, add your Google account as a test user</li>
           <li>Create an OAuth client with application type Desktop app and enter its Client ID below</li>
         </ol>
-        <p className="google-setup__note">In Testing mode, authorization expires after 7 days. The same Desktop client is used for both services.</p>
+        <p className="google-setup__note">When you sign out of one service, Google may also revoke access for the other. Sign out of both before changing the client. In Testing mode, authorization expires after 7 days. The same Desktop client is used for both services.</p>
         {canConfigure && <>
           <div className="field"><label htmlFor="google-client-id">Client ID</label><input id="google-client-id" className="input" name="client_id" required autoComplete="off" spellCheck={false} disabled={disabled} /></div>
           <div className="field"><label htmlFor="google-client-secret">Client secret (optional)</label><input id="google-client-secret" className="input" name="client_secret" type="password" autoComplete="new-password" disabled={disabled} /></div>

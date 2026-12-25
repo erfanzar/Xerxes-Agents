@@ -90,6 +90,53 @@ describe('ensureModelFile', () => {
   })
 })
 
+describe('continuing a download', () => {
+  const source = { url: 'https://models.test/m.gguf', sha256: sha(payload), bytes: payload.byteLength }
+  const parts = async () => (await files()).filter(name => name.includes('.part-'))
+  /** Serves the file, honouring a range request, and loses the connection after `stopAt` bytes. */
+  const server = (options: { stopAt?: number; ranges?: boolean } = {}) => {
+    const asked: string[] = []
+    const port: FetchPort = async (_url, init) => {
+      const from = options.ranges === false ? 0 : Number(/^bytes=(\d+)-$/.exec(init.headers?.range ?? '')?.[1] ?? 0)
+      asked.push(init.headers?.range ?? '')
+      let offset = from
+      const body = new ReadableStream<Uint8Array>({ pull(c) {
+        if (options.stopAt !== undefined && offset >= options.stopAt) return c.error(new Error('ECONNRESET'))
+        if (offset >= payload.byteLength) return c.close()
+        c.enqueue(payload.slice(offset, offset + 256)); offset += 256
+      } })
+      return new Response(body, from > 0
+        ? { status: 206, headers: { 'content-range': `bytes ${from}-${payload.byteLength - 1}/${payload.byteLength}`, 'content-length': String(payload.byteLength - from) } }
+        : { status: 200, headers: { 'content-length': String(payload.byteLength) } })
+    }
+    return { port, asked }
+  }
+
+  test('a lost connection keeps what arrived, and the next try asks for the rest only', async () => {
+    expect((await failOf(ensureModelFile({ destDir: dir, fileName: 'm.gguf', source, fetch: server({ stopAt: 1024 }).port }))).code).toBe('NETWORK')
+    expect((await stat(join(dir, (await parts())[0]!))).size).toBe(1024)
+    const next = server(), seen: number[] = []
+    const file = await ensureModelFile({ destDir: dir, fileName: 'm.gguf', source, fetch: next.port, onProgress: p => { seen.push(p.receivedBytes); expect(p.totalBytes).toBe(payload.byteLength) } })
+    expect(next.asked).toEqual(['bytes=1024-']); expect(seen[0]).toBe(1024)
+    expect(file.bytes).toBe(payload.byteLength); expect(await parts()).toEqual([])
+    expect(sha(new Uint8Array(await Bun.file(file.path).arrayBuffer()))).toBe(source.sha256)
+  })
+
+  test('a cancel keeps it too, and a server without ranges starts over', async () => {
+    const stop = new AbortController()
+    const cancelled = await failOf(ensureModelFile({ destDir: dir, fileName: 'm.gguf', source, fetch: server().port, signal: stop.signal, onProgress: p => { if (p.receivedBytes >= 512) stop.abort() } }))
+    expect(cancelled.code).toBe('ABORTED'); expect(await parts()).toHaveLength(1)
+    const file = await ensureModelFile({ destDir: dir, fileName: 'm.gguf', source, fetch: server({ ranges: false }).port })
+    expect(file.bytes).toBe(payload.byteLength); expect(await parts()).toEqual([])
+  })
+
+  test('kept bytes that turn out wrong are thrown away, and another process keeps its own', async () => {
+    await writeFile(join(dir, 'm.gguf.part-0-dead'), 'x'.repeat(256)); await writeFile(join(dir, `m.gguf.part-${process.ppid}-live`), 'theirs')
+    expect((await failOf(ensureModelFile({ destDir: dir, fileName: 'm.gguf', source, fetch: server().port }))).code).toBe('HASH_MISMATCH')
+    expect(await parts()).toEqual([`m.gguf.part-${process.ppid}-live`])
+  })
+})
+
 describe('useExistingModelFile', () => {
   test('accepts a real GGUF file', async () => {
     const path = join(dir, 'mine.gguf')

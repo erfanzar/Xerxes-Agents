@@ -115,7 +115,7 @@ export function AgentIntelligenceCard({ snap }: { snap: Snapshot }): ReactElemen
       {problem && <p id="tier-problem-error" className="studio-error" role="alert">{problem}</p>}
     </SettingsSection>
     <SettingsSection title="Intelligence tiers" description="Choose the provider, model and reasoning effort used when an agent or workflow step requests a tier.">
-      {mode === 'private' && cloudTiers.length > 0 && <p className="studio-error" role="alert">Private mode refuses cloud models, so agents on the {cloudTiers.join(' and ')} tier{one ? '' : 's'} will not run. Point {one ? 'it' : 'them'} at a provider on this machine, or use Hybrid.</p>}
+      {mode === 'private' && cloudTiers.length > 0 && <p className="studio-error" role="alert">Local mode refuses cloud models, so agents on the {cloudTiers.join(' and ')} tier{one ? '' : 's'} will not run. Point {one ? 'it' : 'them'} at a provider on this machine, or use Hybrid.</p>}
       {mode === 'hybrid' && cloudTiers.length > 0 && <p className="row__s">In Hybrid, agents on the {cloudTiers.join(' and ')} tier{one ? '' : 's'} run in the cloud and cannot read your files; the others run on the local model on {localMachineLabel()} and do the file work.</p>}
       <div className="tierlist">{INTELLIGENCE_TIERS.map(({ id, label, hint }) => {
         const tier = draft.tiers[id], choices = efforts[effortKey(tier)] ?? []

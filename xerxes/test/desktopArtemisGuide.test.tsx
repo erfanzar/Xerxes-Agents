@@ -138,7 +138,7 @@ describe('Artemis guide', () => {
 
   test('Settings guide selectors identify real, uniquely named navigation buttons', () => {
     const html = renderToStaticMarkup(<SettingsModal snap={{ ...store.getSnapshot(), settingsOpen: true }} />)
-    for (const [id, label] of [['voice', 'Voice'], ['permissions', 'Permissions'], ['models', 'Models &amp; providers']]) {
+    for (const [id, label] of [['voice', 'Voice'], ['permissions', 'Permissions'], ['models', 'Models']]) {
       expect(html.match(new RegExp(`data-artemis-guide="${id}"`, 'g'))).toHaveLength(1)
       expect(html).toMatch(new RegExp(`<button[^>]+data-artemis-guide="${id}"[^>]*>.*?<span class="mtab__label">${label}</span></button>`))
     }

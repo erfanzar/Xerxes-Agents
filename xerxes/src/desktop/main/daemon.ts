@@ -137,7 +137,8 @@ export class DaemonRpc extends EventEmitter {
       ? { ...result, desktop_expected_daemon_build_id: this.expectedRemoteBuildId() } : result
   }
 
-  async restartRuntime(allowLegacy = false, force = false): Promise<Record<string, unknown>> {
+  /** `modeChange`: a connected messaging channel does not hold the restart back, and work that `force` stops is not taken up again. */
+  async restartRuntime(allowLegacy = false, force = false, modeChange = false): Promise<Record<string, unknown>> {
     if (this.externalSocket && this.remoteUpdate) {
       if (!force && this.remoteBusy && Date.now() < this.remoteBusy.until) return { ...this.remoteBusy.result }
       const socketBefore = this.socket; this.remoteUpdatesInFlight += 1
@@ -156,7 +157,7 @@ export class DaemonRpc extends EventEmitter {
     if (this.externalSocket) return { ok: false, error: 'Update the runtime on the remote machine, then reconnect this workspace.' }
     await this.ensure()
     const previous = this.socket
-    let result = await this.send<Record<string, unknown>>('runtime.restart_if_idle', { requested_by: 'Xerxes desktop app (runtime update)', ...(force ? { force: true } : {}) })
+    let result = await this.send<Record<string, unknown>>('runtime.restart_if_idle', { requested_by: 'Xerxes desktop app (runtime update)', ...(force ? { force: true } : {}), ...(modeChange ? { mode_change: true } : {}) })
     let legacyForced = false
     if (force && result.ok !== true && result.busy === true && result.force_supported !== true) {
       result = await this.send<Record<string, unknown>>('shutdown', {}); legacyForced = result.ok === true
@@ -233,16 +234,23 @@ export class DaemonRpc extends EventEmitter {
     }
     const { socketPath, pidPath } = daemonAddress(this.projectDir, this.env)
     if (await this.tryAttach(socketPath)) { if (this.stopped) { this.detachSilently(); throw new Error('daemon rpc disposed') }; this.personalSocket = this.socket; this.announce(true); return }
-    try {
+    let started = false
+    /** Start a runtime, once per attempt. One that is still closing after a restart is left to finish first. */
+    const startWhenGone = (): boolean => {
       const child = this.launchedProcess
-      if (!child || child.exitCode !== null || child.signalCode !== null) {
+      if (started || (child && child.exitCode === null && child.signalCode === null)) return false
+      started = true
+      try {
         const launched = this.launch(this.projectDir, socketPath, pidPath, this.env, line => { this.stderrRing.push(line.slice(0, 512)); if (this.stderrRing.length > 200) this.stderrRing.shift() })
         this.launchedProcess = launched
         launched.once('error', err => { this.stderrRing.push(err.message); if (this.launchedProcess === launched) this.launchedProcess = null })
-      }
-    } catch (error) { throw new Error(`could not launch daemon: ${errorMessage(error)}`) }
-    for (const deadline = Date.now() + this.startupTimeoutMs; Date.now() < deadline;) {
+      } catch (error) { throw new Error(`could not launch daemon: ${errorMessage(error)}`) }
+      return true
+    }
+    startWhenGone()
+    for (let deadline = Date.now() + this.startupTimeoutMs; Date.now() < deadline;) {
       if (this.stopped) throw new Error('daemon rpc disposed')
+      if (startWhenGone()) deadline = Date.now() + this.startupTimeoutMs
       if (await this.tryAttach(socketPath)) { this.retries = 0; this.personalSocket = this.socket; this.announce(true); return }
       await new Promise<void>(r => setTimeout(r, POLL_MS))
     }

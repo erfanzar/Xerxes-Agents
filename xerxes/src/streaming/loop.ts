@@ -13,7 +13,7 @@ import { modelCard, type ReplyBudget } from '../llms/modelCards.js'
 import { DENIAL_LOOP_PATTERN, DenialBudget, denialBudgetStopText } from '../runtime/denialBudget.js'
 import { renderContextOverflowStopGuard, renderIntervention, renderOutputLimitResumeDirective } from '../runtime/interventions.js'
 import { classifyError, ErrorKind, isRecoverableNetworkError, isSilentContextOverflow } from '../runtime/errorClassifier.js'
-import { defaultMaxNetworkRetries } from '../llms/providerRegistry.js'
+import { defaultMaxNetworkRetries, localServerGaveNoAnswer } from '../llms/providerRegistry.js'
 import { isEngineFailure, type RecoverEngine } from '../local/engineRecovery.js'
 import { localOnlyActive } from '../runtime/localOnly.js'
 import { existsSync } from 'node:fs'
@@ -1051,6 +1051,8 @@ export async function* runTurn(
           const networkRetriesExhausted = networkRetry && attempt >= maxNetworkRetries
           const final = (!networkRetry && attempt >= retryDelays.length)
             || networkRetriesExhausted
+            // A model server on this computer had minutes to answer; asking again would only wait as long again.
+            || localServerGaveNoAnswer(error)
             || error instanceof ModelCallBudgetError
             || error instanceof ModelTokenBudgetError
             || error instanceof ModelUsageCheckpointError

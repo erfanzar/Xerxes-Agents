@@ -41,6 +41,30 @@ test('session boundary denies a cloud read of a private path with a reason', () 
   expect(port!.toolDisposition(call('ReadFile', { file_path: 'README.md' }))).toBeUndefined()
 })
 
+test('what a local chat read before this runtime started still counts', () => {
+  const root = workspace(), runtime = () => ({ data_boundary: 'hybrid', boundary: { private_paths: ['secret/**'] } })
+  const search = call('DuckDuckGoSearch', { query: 'pay bands' })
+  const said = (name: string, args: unknown) => [{ role: 'user', content: 'go' }, { role: 'assistant', content: '', tool_calls: [{ id: '1', type: 'function', function: { name, arguments: args } }] }]
+  const asks = (over: Partial<BoundarySession>, trust: DataTrust = 'local') =>
+    createSessionBoundaryFactory({ runtime, env: {}, trustOf: () => trust })({ ...session(root), id: 's', ...over })!.toolDisposition(search, 'default')
+  expect(asks({ messages: said('ReadFile', { file_path: 'secret/pay.csv' }) })).toBe('prompt')
+  expect(asks({ messages: said('ReadFile', JSON.stringify({ file_path: 'secret/pay.csv' })) })).toBe('prompt')
+  expect(asks({ messages: said('AgentTool', { prompt: 'Read the pay file' }) })).toBe('prompt')
+  expect(asks({ metadata: { last_compaction: { at: 1 } } })).toBe('prompt')
+  expect(asks({ messages: said('ReadFile', { file_path: 'README.md' }) })).toBeUndefined()
+  expect(asks({ messages: said('ReadFile', { file_path: 'secret/pay.csv' }) }, 'cloud')).toBeUndefined()
+
+  // It counts for that chat only: another one in the same folder searches as before.
+  const factory = createSessionBoundaryFactory<BoundarySession & { trust: DataTrust }>({ runtime, env: {}, trustOf: s => s.trust })
+  const open = (id: string, trust: DataTrust) => factory({ ...session(root), id, trust })!
+  const kept = open('kept', 'local'); expect(kept.toolDisposition(search, 'default')).toBeUndefined()
+  kept.toolDisposition(call('ReadFile', { file_path: 'secret/pay.csv' }), 'default'); expect(open('kept', 'local').toolDisposition(search, 'default')).toBe('prompt')
+  // Plan first and Researcher answer under another agent name; it is still the same chat.
+  expect(open('kept', 'local').toolDisposition(search, 'researcher')).toBe('prompt'); expect(open('other', 'local').toolDisposition(search, 'researcher')).toBeUndefined()
+  const helped = open('helped', 'local'); helped.toolDisposition(call('AgentTool', { prompt: 'Read the pay file' }), 'default'); expect(helped.toolDisposition(search, 'default')).toBe('prompt')
+  expect(open('lead', 'cloud').toolDisposition(search, 'default')).toBeUndefined(); expect(open('other', 'local').toolDisposition(search, 'default')).toBeUndefined()
+})
+
 test('a trust resolver that throws is treated as cloud', () => {
   const root = workspace()
   const factory = createSessionBoundaryFactory({

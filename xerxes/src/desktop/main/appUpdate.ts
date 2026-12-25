@@ -10,6 +10,13 @@ import { basename, dirname, join } from 'node:path'
 import { mkdtempSafe } from './safeTmp.js'
 
 export const RELEASES_REPOSITORY = 'erfanzar/Xerxes-Agents'
+/**
+ * Where this build looks for newer versions of itself, or null to leave updating alone. Builds
+ * from this branch are not published there, and installing the next upstream release over one
+ * would silently replace it. Point this at the repository that publishes these builds once there is one.
+ */
+export const UPDATE_REPOSITORY: string | null = null
+export const NO_UPDATES_MESSAGE = 'This build does not update itself. Install a newer build to update.'
 const MAX_NOTES_CHARS = 12_000
 
 export interface ReleaseAsset { readonly name: string; readonly url: string; readonly size: number; readonly sha256?: string }

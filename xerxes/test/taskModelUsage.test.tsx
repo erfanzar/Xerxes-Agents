@@ -112,6 +112,10 @@ test('Hybrid shows the split in the composer and the full breakdown in Usage', (
   const localOnly = { models: [hybridTask.models![0]!] }
   expect(renderToStaticMarkup(createElement(ModelSplitChipView, { task: localOnly, hybrid: false, onOpen: () => {} }))).toBe('')
   expect(renderToStaticMarkup(createElement(ModelSplitChipView, { task: localOnly, hybrid: true, onOpen: () => {} }))).toContain('All local')
+  // A cloud lead that reports no usage is not "all local".
+  expect(renderToStaticMarkup(createElement(ModelSplitChipView, { task: localOnly, hybrid: true, cloudLeads: true, onOpen: () => {} }))).toBe('')
+  const silent = renderToStaticMarkup(createElement(TaskModelsView, { task: localOnly, hybrid: true, cloudLeads: true }))
+  expect(silent).toContain('did not say how many tokens it used'); expect(silent).not.toContain('100%')
   expect(renderToStaticMarkup(createElement(ModelSplitChipView, { task: { models: [] }, hybrid: true, onOpen: () => {} }))).toBe('')
   expect(renderToStaticMarkup(createElement(TaskModelsView, { task: { models: [] }, hybrid: true }))).toContain('No model calls in this task yet.')
 })

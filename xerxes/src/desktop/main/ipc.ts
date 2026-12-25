@@ -94,7 +94,7 @@ export function registerDaemonBridge(
       const flush = () => { if (connections.get(event.sender.id) === current) batchers.get(event.sender.id)?.batcher.flush() }
       if (name === 'desktop.restartRuntime') {
         const p = params as Record<string, unknown> | undefined
-        return current.restartRuntime(p?.allow_legacy === true, p?.force === true).then(r => { flush(); return r }, e => { flush(); throw e })
+        return current.restartRuntime(p?.allow_legacy === true, p?.force === true, p?.mode_change === true).then(r => { flush(); return r }, e => { flush(); throw e })
       }
       return current.call(name, (params ?? {}) as Record<string, unknown>).then(r => {
         flush()

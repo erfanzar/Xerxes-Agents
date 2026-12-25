@@ -109,7 +109,7 @@ export function ThreadDetailsCard({
   const fleet = activityFleetRows(snap.fleet, snap.blocks)
   const workingMembers = snap.swarm?.active ? swarmMemberCounts(snap.swarm.members).working : 0
   const runningTerminals = snap.terminals.filter(r => r.running).length
-  const goal = parseGoal(snap.goal)
+  const goal = parseGoal(snap.goal), inRepo = repo !== null || branchName !== ''
   const todos = snap.todos ?? snap.plan?.items.map((item, idx) => ({ id: String(idx), content: item.text, status: item.done ? 'completed' : 'pending' })) ?? []
   const doneTodos = todos.filter(i => i.status === 'completed').length
   const canSubmit = snap.connection === 'online' && !snap.turnActive && !snap.submissionPending
@@ -137,16 +137,16 @@ export function ThreadDetailsCard({
           <button type="button" role="menuitem" onClick={() => { dismissMenu(); onOpenTerminal() }}><T3Icon name="terminal" size={13} /><span>Open Terminal</span></button>
           <button type="button" role="menuitem" onClick={() => navigate('browser')}><T3Icon name="globe" size={13} /><span>Open Browser</span></button>
         </SubMenu>
-        <button type="button" className="t3-drow" aria-expanded={creatingWorktree} onClick={() => setCreatingWorktree(v => !v)} title="Create an isolated git worktree next to this repository">
+        {inRepo && <button type="button" className="t3-drow" aria-expanded={creatingWorktree} onClick={() => setCreatingWorktree(v => !v)} title="Create an isolated git worktree next to this repository">
           <T3Icon name="plus" size={14} className="t3-drow__ico" /><span className="t3-drow__label">New worktree</span>
-        </button>
+        </button>}
         {creatingWorktree && <form className="t3-details-wt" onSubmit={e => { e.preventDefault(); submitWorktree() }}>
           <input type="text" autoFocus spellCheck={false} placeholder="Branch or worktree name" aria-label="New worktree name" value={worktreeName} onChange={e => setWorktreeName(e.target.value)} />
           <button type="button" className="t3-details-pill" onClick={() => { setCreatingWorktree(false); setWorktreeName('') }}>Cancel</button>
           <button type="submit" className="t3-details-pill t3-details-pill--primary" disabled={!worktreeName.trim()}>Create</button>
         </form>}
       </section>
-      <section className="t3-dsec">
+      {(inRepo || changedCount > 0) && <section className="t3-dsec">
         {branchName ? <BranchPicker snap={snap} branch={branchName} className="t3-drow">
           <T3Icon name="gitBranch" size={14} className="t3-drow__ico" /><span className="t3-drow__label t3-drow__label--mono">{branchName}</span><T3Icon name="chevronDown" size={12} className="t3-drow__chev" />
         </BranchPicker> : <button type="button" className="t3-drow" title="Open Source Control" onClick={() => navigate('review')}>
@@ -171,7 +171,7 @@ export function ThreadDetailsCard({
           title={`${base ? `Changes vs ${base.base} · ` : ''}${changedCount > 0 ? `${changedCount} ${base ? 'uncommitted' : 'changed'} file${changedCount === 1 ? '' : 's'} · ` : ''}Open Diff`}
           meta={(base || totalAdds > 0 || totalDels > 0) ? <span className="t3-drow__diff"><span className="add">+{totalAdds.toLocaleString()}</span><span className="del">-{totalDels.toLocaleString()}</span></span>
             : changedCount > 0 ? <span className="t3-drow__meta">{changedCount}</span> : repo ? <span className="t3-drow__meta">Clean</span> : null} />
-      </section>
+      </section>}
       <section className="t3-dsec">
         {(snap.swarm?.active || showsImmortalsForSession(snap)) && <NavRow icon="network" label="Immortals" meta={workingMembers > 0 && <span className="t3-drow__meta">{workingMembers} active</span>} onClick={() => navigate('swarm')} />}
         <NavRow icon="layers" label="Artifacts" onClick={() => navigate('docs')} />

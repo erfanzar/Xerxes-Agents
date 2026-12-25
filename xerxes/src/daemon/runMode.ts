@@ -7,13 +7,13 @@
  *   private  local-model does the work and `runtime.local_only` is on: nothing
  *            but this machine is reachable during a run
  *   hybrid   one of two leads:
- *            - local (the default): local-model leads and does the work here,
- *              and a cloud model is its advisor (`runtime.advisor`), asked only
- *              through the escalation card, which says what would leave
- *            - cloud: a cloud model leads and plans while the data boundary
- *              keeps every workspace file away from it (`data_boundary: hybrid`)
- *              and local-model agents do the file work here, their replies
- *              reaching the lead as capped summaries
+ *            - cloud (the default): a cloud model leads and plans while the
+ *              data boundary keeps every workspace file away from it
+ *              (`data_boundary: hybrid`) and local-model agents do the file
+ *              work here, their replies reaching the lead as capped summaries
+ *            - local: local-model leads and does the work here, and a cloud
+ *              model is its advisor (`runtime.advisor`), asked only through
+ *              the escalation card, which says what would leave
  *   cloud    a cloud model does the work
  */
 
@@ -25,15 +25,15 @@ import { parseAdvisorConfig } from '../runtime/advisorBudget.js'
 import { parseEscalationAskScope, type EscalationAskScope } from '../runtime/escalationPolicy.js'
 import { LOCAL_ONLY_ENV, parseLocalOnlyConfig } from '../runtime/localOnly.js'
 import type { DataTrust } from '../security/boundaryTypes.js'
-import { deriveDataTrust, parseDataBoundaryConfig, type CloudResults } from '../security/dataBoundary.js'
+import { deriveDataTrust, HYBRID_BOUNDARY, HYBRID_BOUNDARY_DEFAULTS, parseDataBoundaryConfig, type CloudResults } from '../security/dataBoundary.js'
 
 export type RunMode = 'private' | 'hybrid' | 'cloud'
 export const RUN_MODES: readonly RunMode[] = ['private', 'hybrid', 'cloud']
-/** Who leads a Hybrid task: local-model on this machine (the default) or a cloud model. */
+/** Who leads a Hybrid task: a cloud model (the default) or local-model on this machine. */
 export type HybridLead = 'local' | 'cloud'
 export const HYBRID_LEADS: readonly HybridLead[] = ['local', 'cloud']
-export const DEFAULT_HYBRID_LEAD: HybridLead = 'local'
-export const HYBRID_BOUNDARY: Readonly<Record<string, unknown>> = Object.freeze({ private_paths: ['**'], cloud_results: 'summary', approve_outbound: 'off' })
+export const DEFAULT_HYBRID_LEAD: HybridLead = 'cloud'
+export { HYBRID_BOUNDARY, HYBRID_BOUNDARY_DEFAULTS } from '../security/dataBoundary.js'
 const DATA_BOUNDARY_ENV = 'XERXES_DATA_BOUNDARY'
 
 type Env = Readonly<Record<string, string | undefined>>
@@ -55,6 +55,8 @@ export interface RunModeState {
    */
   readonly privacy: RunModePrivacy
   readonly localOnly: boolean; readonly restartPending: boolean; readonly lockedBy: readonly string[]
+  /** The mode the running service still works by: another one than `mode` while a change waits for a restart. */
+  readonly runningMode: RunMode | null
 }
 export interface RunModePrivacy {
   readonly askScope: EscalationAskScope
@@ -96,6 +98,9 @@ export function readRunMode(input: {
   // main agent with no cloud advisor and without fully local mode is none of
   // the modes: it shows as unset so the person picks again.
   const advisor = cloudAdvisor(input.saved, input.env, input.profile)
+  const modeUnder = (runtime: Runtime): RunMode | null => worker === null ? null
+    : parseLocalOnlyConfig(runtime, input.env) ? 'private'
+    : boundaryMode(runtime, input.env) === 'hybrid' || cloudAdvisor(runtime, input.env, input.profile) ? 'hybrid' : 'cloud'
   const mode: RunMode | null = worker === null ? null
     : worker.local ? (localOnly ? 'private' : advisor ? 'hybrid' : null)
     : boundaryMode(input.saved, input.env) === 'hybrid' ? 'hybrid' : 'cloud'
@@ -107,7 +112,7 @@ export function readRunMode(input: {
     || parseAdvisorConfig({ ...input.saved }, { ...input.env }).profile !== parseAdvisorConfig({ ...input.loaded }, { ...input.env }).profile
     // The advisor's gate reads the ask scope when the runtime starts.
     || privacy.askScope !== readRunModePrivacy(input.loaded).askScope
-  return { mode, worker, lead, advisor: lead === 'local' ? advisor : null, privacy, localOnly, restartPending, lockedBy: [LOCAL_ONLY_ENV, DATA_BOUNDARY_ENV].filter(name => (input.env[name]?.trim() ?? '') !== '') }
+  return { mode, worker, lead, advisor: lead === 'local' ? advisor : null, privacy, localOnly, restartPending, runningMode: restartPending ? modeUnder(input.loaded) : mode, lockedBy: [LOCAL_ONLY_ENV, DATA_BOUNDARY_ENV].filter(name => (input.env[name]?.trim() ?? '') !== '') }
 }
 
 /**
@@ -140,7 +145,7 @@ export function applyRunMode(
     next.advisor = { ...(isRecord(next.advisor) ? next.advisor : {}), profile: hybrid.advisor.profile, model: hybrid.advisor.model }
   } else if (mode === 'hybrid') {
     next.data_boundary = 'hybrid'
-    next.boundary = { ...(isRecord(saved.boundary) ? saved.boundary : {}), ...HYBRID_BOUNDARY, cloud_results: cloudResults }
+    next.boundary = { ...HYBRID_BOUNDARY_DEFAULTS, ...(isRecord(saved.boundary) ? saved.boundary : {}), ...HYBRID_BOUNDARY, cloud_results: cloudResults }
   }
   parseLocalOnlyConfig(next, {})
   parseAdvisorConfig(next, {})
@@ -190,4 +195,4 @@ export function runtimeSettingsFile(path: string): RuntimeSettingsFile {
 export const runModePayload = (s: RunModeState): Record<string, unknown> =>
   ({
     mode: s.mode, worker: s.worker, lead: s.lead, advisor: s.advisor,
-    privacy: { ask_scope: s.privacy.askScope, cloud_results: s.privacy.cloudResults }, local_only: s.localOnly, restart_pending: s.restartPending, locked_by: [...s.lockedBy] })
+    privacy: { ask_scope: s.privacy.askScope, cloud_results: s.privacy.cloudResults }, local_only: s.localOnly, restart_pending: s.restartPending, running_mode: s.runningMode, locked_by: [...s.lockedBy] })

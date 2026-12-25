@@ -15,7 +15,7 @@ import { handleDialogEscape, useDialogFocus } from './dialogFocus.js'
 import { SESSION_DENSITIES, UI_SCALES, applySessionDensity, applyTerminalFont, applyUiScale, loadSessionDensity, loadTerminalFont, loadUiScale, parseTerminalFont, type SessionDensity } from './displayPrefs.js'
 import { isVscodeHost } from './host.js'
 import { BUILT_IN_PALETTE_NAME, DEFAULT_PALETTE_NAME, PALETTES, loadPalette, paletteVariant, savePalette, type Palette } from './palettes.js'
-import { SettingsActionRow, SettingsRow, SettingsSection, SettingsSwitchRow, readStorage, writeStorage } from './panelPrimitives.js'
+import { SettingsActionRow, SettingsFold, SettingsRow, SettingsSection, SettingsSwitchRow, readStorage, writeStorage } from './panelPrimitives.js'
 import { isMacPlatform } from './runModeView.js'
 import { canRemoveProviderProfile, providerRowState, store, type Snapshot } from './store.js'
 import { setSidebarViewMode, useThreadInbox, type SidebarViewMode } from './threadInbox.js'
@@ -33,6 +33,9 @@ import { MemoryGuardSetting } from './MemoryGuardSetting.js'
 import { PersonalizationPanel } from './PersonalizationPanel.js'
 import { ProviderAccountsCenter, accountKindLabel } from './ProviderAccountsCenter.js'
 import { RemoteProviders } from './RemoteProviders.js'
+import { useShowsAgentChoices } from './agentChoices.js'
+import { modelName } from './modelSources.js'
+import { ModelsSettings } from './ModelsSettings.js'
 import { RunModeSection } from './RunModeSection.js'
 import { ScrollableCombobox } from './ScrollableCombobox.js'
 import { T3Icon, type T3IconName } from './T3Icons.js'
@@ -98,16 +101,16 @@ function handleListKey(e: ReactKeyboardEvent, count: number, setCursor: Dispatch
 
 // ── Settings modal ──────────────────────────────────────────────────────
 
-type SettingsGroup = 'App' | 'Models & agents' | 'Integrations'
+type SettingsGroup = 'App' | 'Advanced'
 
 const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; icon: T3IconName; group: SettingsGroup }> = (
   [
-    ['general', 'General', 'sliders', 'App'], ['personalization', 'Personalization', 'pin', 'App'],
-    ['voice', 'Voice', 'mic', 'App'], ['permissions', 'Permissions', 'shieldCheck', 'App'],
-    ['terminals', 'Terminals', 'terminalSquare', 'App'], ['macos', 'macOS permissions', 'monitor', 'App'],
-    ['models', 'Models & providers', 'sparkles', 'Models & agents'], ['intelligence', 'Agent intelligence', 'workflow', 'Models & agents'],
-    ['agents', 'Agent presets', 'bot', 'Models & agents'], ['channels', 'Channels', 'messagesSquare', 'Integrations'],
-    ['mcp', 'MCP servers', 'server', 'Integrations'], ['lsp', 'Language servers', 'codeEditor', 'Integrations'], ['hub', 'Hub & phone', 'globe', 'Integrations'],
+    ['general', 'General', 'sliders', 'App'], ['models', 'Models', 'sparkles', 'App'],
+    ['permissions', 'Permissions', 'shieldCheck', 'App'], ['mcp', 'Connections', 'server', 'App'],
+    ['voice', 'Voice', 'mic', 'App'], ['personalization', 'Personalization', 'pin', 'App'],
+    ['intelligence', 'Agent intelligence', 'workflow', 'Advanced'], ['agents', 'Agent presets', 'bot', 'Advanced'],
+    ['channels', 'Channels', 'messagesSquare', 'Advanced'], ['hub', 'Hub & phone', 'globe', 'Advanced'], ['terminals', 'Terminals', 'terminalSquare', 'Advanced'],
+    ['lsp', 'Language servers', 'codeEditor', 'Advanced'], ['macos', 'macOS permissions', 'monitor', 'Advanced'],
   ] as const
 ).map(([id, label, icon, group]) => ({ id, label, icon, group }))
 
@@ -126,7 +129,7 @@ const SETTINGS_TERMS: Record<SettingsTab, string> = {
   lsp: 'lsp diagnostics code completion navigation server name enabled add edit remove release host refresh command arguments environment variables language id extensions timeout executable json save stop reload',
   hub: 'mobile pair pairing phone label qr devices connection connect disconnect local remote ssh hosts port server password keys linked projects unlink start stop setup public url browser copy revoke remove refresh forget address tailscale serve e2ee cloudflare worker relay encryption network access rotate sync transport location computer web app',
 }
-const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsGroup> = ['App', 'Models & agents', 'Integrations']
+const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsGroup> = ['App', 'Advanced']
 const VSCODE_SECTIONS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'general', label: 'Appearance' }, { id: 'models', label: 'Models' }, { id: 'intelligence', label: 'Intelligence' }, { id: 'permissions', label: 'Permissions' },
 ]
@@ -154,7 +157,7 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
   const ref = useRef<HTMLDivElement>(null), mainRef = useRef<HTMLDivElement>(null), searchInputRef = useRef<HTMLInputElement>(null)
   const filterHintId = useId()
   useDialogFocus(ref, snap.settingsOpen)
-  const [tabFilter, setTabFilter] = useState('')
+  const [tabFilter, setTabFilter] = useState(''), [advancedOpen, setAdvancedOpen] = useState(false)
   const [scrolledSection, setScrolledSection] = useState<SettingsTab | null>(null)
   const vscode = isVscodeHost()
 
@@ -211,7 +214,7 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
   const clearFilter = (): void => { setTabFilter(''); searchInputRef.current?.focus() }
   const tabPages: Record<SettingsTab, () => ReactElement> = {
     personalization: () => <PersonalizationPanel snap={snap} />,
-    general: () => <GeneralCard snap={snap} />, models: () => <ModelsCard snap={snap} />, intelligence: () => <AgentIntelligenceCard snap={snap} />,
+    general: () => <GeneralCard snap={snap} />, models: () => <ModelsPage snap={snap} />, intelligence: () => <AgentIntelligenceCard snap={snap} />,
     agents: () => <AgentPresetsCard snap={snap} />, permissions: () => <PermissionsCard snap={snap} />, channels: () => <ChannelsCard snap={snap} />,
     mcp: () => <McpCard key={JSON.stringify([snap.connection, snap.storageScope, snap.sessionKey, snap.currentId, snap.cwd, snap.sessionOpenRevision, snap.acpBinding?.agent_id])} snap={snap} />, terminals: () => <TerminalsCard snap={snap} settings />, lsp: () => <LspCard snap={snap} />,
     hub: () => <HubPhoneCard />, voice: () => <VoiceSettings />, macos: () => <MacPermissionsCard />,
@@ -258,11 +261,13 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
                 <div className="settings-nav-recovery"><p className="settings-nav-empty">No matching sections</p><button type="button" className="btn settings-nav-recovery__clear" onClick={clearFilter}>Show all sections</button></div>
               )}
               {SETTINGS_NAV_GROUPS.map(group => {
-                const tabs = filteredTabs.filter(t => t.group === group)
+                const tabs = filteredTabs.filter(t => t.group === group), folds = group === 'Advanced'
+                // Open while it holds the page on screen or something the filter found.
+                const open = !folds || advancedOpen || Boolean(tabFilter.trim()) || activeTabMeta.group === 'Advanced'
                 return tabs.length ? (
                   <div key={group} className="settings-nav-group" role="group" aria-label={group}>
-                    <h3 className="settings-nav-group__title">{group}</h3>
-                    <div className="settings-nav-group__list">
+                    {folds && <button type="button" className="settings-nav-group__title settings-nav-group__fold" aria-expanded={open} onClick={() => setAdvancedOpen(v => !v)}>{group}<Icon name={open ? 'caretDown' : 'chevron'} size={10} /></button>}
+                    <div className="settings-nav-group__list" hidden={!open}>
                       {tabs.map(tab => (
                         <button key={tab.id} type="button" data-artemis-guide={tab.id} aria-current={activeTab === tab.id ? 'page' : undefined} className={`mtab${activeTab === tab.id ? ' is-on' : ''}`} onClick={() => store.setSettingsTab(tab.id)}>
                           <span className="mtab__icon" aria-hidden="true"><T3Icon name={tab.icon} size={15} /></span><span className="mtab__label">{tab.label}</span>
@@ -274,7 +279,7 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
               })}
             </div>
             <div className="modal__sidefoot">
-              <span className={`appr-policy${snap.connection === 'online' ? ' is-online' : ''}`}><span className="appr-policy__dot" aria-hidden="true" />{snap.connection === 'online' ? 'Runtime connected' : 'Runtime offline'}</span>
+              <span className={`appr-policy${snap.connection === 'online' ? ' is-online' : ''}`}><span className="appr-policy__dot" aria-hidden="true" />{snap.connection === 'online' ? 'Connected' : 'Reconnecting…'}</span>
             </div>
           </nav>
           <div className="modal__main" ref={mainRef} role="region" aria-label={activeTabMeta.label} tabIndex={-1}>
@@ -375,7 +380,7 @@ function useNativeSwitches() {
 }
 
 function McpCard({ snap }: { snap: Snapshot }): ReactElement {
-  const available = snap.connection === 'online'
+  const agents = useShowsAgentChoices(), available = snap.connection === 'online'
   const [busy, setBusy] = useState<'status' | 'reload' | 'save' | null>(available ? 'status' : null), [error, setError] = useState('')
   const [editing, setEditing] = useState<string | null>(null), [notice, setNotice] = useState('')
   const [confirming, setConfirming] = useState<string | null>(null)
@@ -405,9 +410,10 @@ function McpCard({ snap }: { snap: Snapshot }): ReactElement {
     ? `connected · ${s.tools} tools · ${s.resources} resources · ${s.prompts} prompts` : 'not connected'
   return (
     <>
-      <h2 className="modal__title">MCP servers</h2>
-      <p className="modal__sub">Xerxes uses changes on the next turn in every open workspace. Tool permissions still apply. For Claude Code, Codex or another external agent, start a new chat with that agent.</p>
-      <SettingsSection title="Configured servers">
+      <h2 className="modal__title">Connections</h2>
+      <p className="modal__sub">Give Xerxes access to your mail, calendar and other apps, or add tools through an MCP server. Changes apply from your next message.{agents ? ' For Claude Code, Codex or another external agent, start a new chat with that agent.' : ''}</p>
+      <GoogleMcpCatalog snap={snap} />
+      <SettingsSection title="Other apps and tools" description="Each one connects through an MCP server.">
       {!available && <p role="status">Connect to the workspace daemon to manage MCP servers.</p>}
       {notice && <p role="status">{notice}</p>}
       {error && <p className="studio-error" role="alert">{error}</p>}
@@ -428,7 +434,7 @@ function McpCard({ snap }: { snap: Snapshot }): ReactElement {
         {legacyRows.map(([name, s]) => (
           <SettingsActionRow key={name} title={name} source="Runtime" status={'Read-only · ' + connectionText(s)} />
         ))}
-        {!!config?.path && !rows.length && !config.reloadBlocked && !config.warnings.length && !busy && !error && <SettingsRow title="No MCP servers configured" />}
+        {!!config?.path && !rows.length && !config.reloadBlocked && !config.warnings.length && !busy && !error && <SettingsRow title="None added yet" />}
       </div>
       <div className="settings-actions">
         <button type="button" className="btn btn--ghost" disabled={disabled} onClick={() => { void refresh() }}>Refresh status</button>
@@ -436,9 +442,8 @@ function McpCard({ snap }: { snap: Snapshot }): ReactElement {
         {editing === null && <button type="button" className="btn btn--solid" disabled={mutationsDisabled || !config?.path} onClick={() => { setNotice(''); setEditing('') }}>Add server</button>}
       </div>
       {editing !== null && <McpEditor sessionKey={snap.sessionKey} active={rows.map(row => row.name)} {...(editing ? { editName: editing } : {})} cancel={() => setEditing(null)} saved={saved} />}
-      {config?.path && <p className="modal__sub settings-footnote">Settings file on the daemon host: <code>{config.path}</code>. Refresh reads saved settings without connecting.{!config.legacy && ' Reconnect applies saved changes.'}</p>}
+      {config?.path && <p className="modal__sub settings-footnote">Settings file: <code>{config.path}</code>. Refresh reads saved settings without connecting.{!config.legacy && ' Reconnect applies saved changes.'}</p>}
       </SettingsSection>
-      <GoogleMcpCatalog snap={snap} />
     </>
   )
 }
@@ -611,7 +616,7 @@ function DisplayFields(): ReactElement {
   const modKey = isMacPlatform() ? '⌘' : 'Ctrl'
   return (
     <>
-      <ControlRow id="sidebar-layout" label="Sidebar layout" note={vscode ? 'Projects groups tasks by folder. Inbox groups the task switcher into Active and Settled shelves.' : 'Group threads by machine and project, or use Inbox to see recent activity across projects.'}>
+      <ControlRow id="sidebar-layout" label="Sidebar layout" note={vscode ? 'Projects groups tasks by folder. Inbox groups the task switcher into Active and Settled shelves.' : 'Group chats by computer and folder, or use Inbox to see recent activity across folders.'}>
         <ChipChoice variant="segments" ariaLabelledBy="sidebar-layout" label="Sidebar layout" value={inboxState.viewMode} onChange={(m: SidebarViewMode) => { setSidebarViewMode(m); syncVscode('data-sidebar-layout', m, { sidebarLayout: m }) }} options={[{ value: 'folders', label: 'Projects' }, { value: 'inbox', label: 'Inbox' }]} />
       </ControlRow>
       <ControlRow id="ui-scale" label="UI scale" note={vscode ? `Scales the Xerxes panel independently of VS Code's window zoom. Current: ${scale}%.` : `Zoom with ${modKey} and + or −. Reset with ${modKey} and 0.`}>
@@ -634,7 +639,7 @@ function DisplayFields(): ReactElement {
   )
 }
 
-function AppearanceFields({ vscode }: { vscode: boolean }): ReactElement {
+function AppearanceFields({ vscode, part }: { vscode: boolean; part?: 'main' | 'more' }): ReactElement {
   const [theme, setTheme] = useThemeChoice()
   const readFont = (): string => typeof document === 'undefined' ? (vscode ? VSCODE_APPEARANCE_DEFAULTS.font : DEFAULT_FONT_SIZE)
     : vscode ? (normalizeVscodeFontSize(rootAttr('data-font', 'font')) ?? VSCODE_APPEARANCE_DEFAULTS.font) : (document.documentElement.getAttribute('data-font') ?? DEFAULT_FONT_SIZE)
@@ -653,14 +658,14 @@ function AppearanceFields({ vscode }: { vscode: boolean }): ReactElement {
   return (
     <>
       <div className="rowlist settings-group">
-        <StyleField />
-        <ControlRow id="theme-label" label="Theme" note={vscode ? "Follow VS Code's theme or lock light or dark mode." : 'Follow the system appearance or lock light or dark mode.'}>
+        {part !== 'main' && <StyleField />}
+        {part !== 'more' && <><ControlRow id="theme-label" label="Theme" note={vscode ? "Follow VS Code's theme or lock light or dark mode." : 'Follow the system appearance or lock light or dark mode.'}>
           <ChipChoice variant="segments" ariaLabelledBy="theme-label" label="Theme" value={theme} onChange={setTheme} options={THEME_OPTIONS} />
         </ControlRow>
         <ControlRow id="ui-font-size" label="Interface text size" note="Adjust the size of labels, messages and code.">
           <ChipChoice variant="segments" ariaLabelledBy="ui-font-size" label="Interface text size" value={fontSize} onChange={applyFont} options={FONT_OPTIONS} />
-        </ControlRow>
-        <DisplayFields />
+        </ControlRow></>}
+        {part !== 'main' && <DisplayFields />}
       </div>
       {vscode && <div className="rowlist settings-group settings-group--padded"><PaletteField /></div>}
     </>
@@ -671,48 +676,46 @@ function GeneralCard({ snap }: { snap: Snapshot }): ReactElement {
   const { notifications, loginItem, notifyOsStatus, notifyTestNote, toggleNotifications, toggleLoginItem, runNotificationTest } = useNativeSwitches()
   const notifyBlocked = notifyOsStatus?.permission === 'disabled' || notifyOsStatus?.permission === 'none_style'
   const wsRows: Array<{ title: string; subtitle: string; btn?: [string, () => void] }> = [
-    { title: 'Setup checklist', subtitle: 'Provider, folder and runtime readiness in one place', btn: ['Open checklist', () => { store.closeSettings(); window.dispatchEvent(new Event('xerxes:setup')) }] },
-    { title: 'Session', subtitle: snap.currentId ? `${snap.currentId} · ${snap.model || 'model unset'}` : 'No session yet' },
-    { title: 'Daemon', subtitle: snap.connection === 'online' ? 'Connected · shared across workspaces' : 'Offline · Retrying automatically', btn: ['Reconnect', () => store.retryConnection()] },
-    { title: 'Creator mode', subtitle: 'Create and manage presets for future sessions', btn: ['Manage presets', () => store.setSettingsTab('agents')] },
+    { title: 'This chat', subtitle: snap.currentId ? `${snap.currentId} · ${snap.model || 'no model yet'}` : 'No chat yet' },
+    { title: 'Background service', subtitle: snap.connection === 'online' ? 'Connected · shared by every folder' : 'Offline · Retrying automatically', btn: ['Reconnect', () => store.retryConnection()] },
+    { title: 'Creator mode', subtitle: 'Create and manage agent presets for new chats', btn: ['Manage presets', () => store.setSettingsTab('agents')] },
   ]
   return (
     <>
       <h2 className="modal__title">General</h2>
-      <p className="modal__sub">Customize how Xerxes looks and works, and review the current workspace and session.</p>
-      <SettingsSection id="general-appearance-heading" title="Appearance"><AppearanceFields vscode={false} /></SettingsSection>
-      <SettingsSection id="general-behavior-heading" title="Behavior & Safety">
+      <SettingsSection id="general-appearance-heading" title="Appearance"><AppearanceFields vscode={false} part="main" /></SettingsSection>
+      <SettingsSection id="general-behavior-heading" title="Start and alerts">
         <div className="rowlist settings-group">
+          <SettingsRow title="Set up again" subtitle="Choose where Xerxes runs and which model it uses, step by step" control={<button type="button" className="btn" onClick={() => { store.closeSettings(); window.dispatchEvent(new Event('xerxes:setup')) }}>Open setup</button>} />
           <SettingsSwitchRow title="Launch at login" description="Open Xerxes when you sign in" checked={loginItem === true} disabled={loginItem === null} onChange={toggleLoginItem} />
           <SettingsSwitchRow title="Notifications" checked={notifications} onChange={toggleNotifications}
-            description="Get system alerts for replies, approvals, artifacts and completed or interrupted tasks. Missed alerts appear in the app."
+            description="Tell you when a task finishes or needs your answer"
             status={notifyBlocked ? (notifyOsStatus?.message ?? 'Blocked in macOS System Settings — enable Allow Notifications and Banners for Xerxes Agents.') : notifyTestNote}
             actions={<>
-              {typeof window !== 'undefined' && typeof window.xerxes?.openNotificationSettings === 'function' && (
-                <button type="button" className={notifyBlocked ? 'btn btn--primary' : 'btn btn--ghost'} onClick={() => { void window.xerxes?.openNotificationSettings?.() }}>Open System Settings</button>
+              {notifyBlocked && typeof window !== 'undefined' && typeof window.xerxes?.openNotificationSettings === 'function' && (
+                <button type="button" className="btn btn--primary" onClick={() => { void window.xerxes?.openNotificationSettings?.() }}>Open System Settings</button>
               )}
               {typeof window !== 'undefined' && typeof window.xerxes?.testNotification === 'function' && (
                 <button type="button" className="btn btn--ghost" disabled={!notifications} onClick={runNotificationTest}>Send test notification</button>
               )}
             </>} />
-          <SettingsSwitchRow title="Stream thinking" description="Show reasoning while the agent works. Display only; the runtime always records it" checked={snap.streamThinking} onChange={next => store.setStreamThinking(next)} />
-          <SettingsSwitchRow title="Plan this task" badge={<> <span className="provcard__badge provcard__badge--quiet">This task</span></>} description={snap.planMode ? 'On · The agent proposes a checklist before making changes' : 'Review a plan before making changes'} checked={snap.planMode} onChange={next => store.setPlanMode(next)} />
         </div>
       </SettingsSection>
-      <SettingsSection id="general-workspace-heading" title="Workspace & Session">
+      <SettingsFold title="More appearance options" note="Style, colours, background, layout and scale">
+        <AppearanceFields vscode={false} part="more" />
+        <SettingsSection title="Colours & background">
+          <div className="rowlist settings-group settings-group--padded"><PaletteField /></div>
+          <div className="rowlist settings-group settings-group--padded"><BackdropField /></div>
+        </SettingsSection>
+      </SettingsFold>
+      <SettingsFold title="Chat details and limits" note="Thinking, planning, connection and memory limits">
         <div className="rowlist settings-group">
+          <SettingsSwitchRow title="Show thinking" description="Show the model’s reasoning while it works" checked={snap.streamThinking} onChange={next => store.setStreamThinking(next)} />
+          <SettingsSwitchRow title="Plan this task" badge={<> <span className="provcard__badge provcard__badge--quiet">This chat</span></>} description={snap.planMode ? 'On · Xerxes proposes a checklist before making changes' : 'Review a plan before making changes'} checked={snap.planMode} onChange={next => store.setPlanMode(next)} />
           {wsRows.map(r => <SettingsRow key={r.title} title={r.title} subtitle={r.subtitle} {...(r.btn ? { control: <button type="button" className="btn" onClick={r.btn[1]}>{r.btn[0]}</button> } : {})} />)}
-        </div>
-      </SettingsSection>
-      <SettingsSection title="Colours & background">
-        <div className="rowlist settings-group settings-group--padded"><PaletteField /></div>
-        <div className="rowlist settings-group settings-group--padded"><BackdropField /></div>
-      </SettingsSection>
-      <SettingsSection title="Command & context limits">
-        <div className="rowlist settings-group">
           <MemoryGuardSetting snap={snap} /><CompactionSetting snap={snap} />
         </div>
-      </SettingsSection>
+      </SettingsFold>
       <SettingsSection id="general-about-heading" title="About"><AboutRows /></SettingsSection>
     </>
   )
@@ -829,7 +832,13 @@ function AgentPresetsCard({ snap }: { snap: Snapshot }): ReactElement {
 const PROVIDER_GROUP_RANK: Record<UsageGroupKind, number> = { claude: 0, codex: 1, gemini: 2, other: 3 }
 const providerGroup = (p: ProviderRow): UsageGroupKind => usageGroupOf(p.provider)
 
-function ModelsCard({ snap }: { snap: Snapshot }): ReactElement {
+/** The Models page: the short one on this computer, the full profile list in VS Code and for an SSH workspace. */
+function ModelsPage({ snap }: { snap: Snapshot }): ReactElement {
+  if (isVscodeHost() || snap.storageScope?.startsWith('ssh:')) return <ModelsCard snap={snap} />
+  return <ModelsSettings snap={snap} profiles={<ModelsCard snap={snap} embedded />} />
+}
+
+export function ModelsCard({ snap, embedded = false }: { snap: Snapshot; /** Under another page's own heading and mode choice. */ embedded?: boolean }): ReactElement {
   const groups = useMemo(() => groupModels(snap.models), [snap.models])
   const [form, setForm] = useState<boolean | string>(false), [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const editing = typeof form === 'string' ? snap.providers.find(p => p.name === form) ?? null : null
@@ -837,12 +846,12 @@ function ModelsCard({ snap }: { snap: Snapshot }): ReactElement {
   const sortedProviders = [...snap.providers].sort((a, b) => PROVIDER_GROUP_RANK[providerGroup(a)] - PROVIDER_GROUP_RANK[providerGroup(b)] || Number(b.active) - Number(a.active))
   return (
     <>
-      <h2 className="modal__title">Models & providers</h2>
-      {isSsh ? <RemoteProviders key={snap.sessionKey} remote={typeof window === 'undefined' ? undefined : window.xerxes?.remote} accounts={typeof window === 'undefined' ? undefined : window.xerxes?.accounts} relay={snap.providerRelay} changed={() => store.loadModels(true)} /> : <RunModeSection snap={snap} />}
+      {embedded ? <h3 className="row__t settings-section">Accounts and provider profiles</h3> : <h2 className="modal__title">Models & providers</h2>}
+      {embedded ? null : isSsh ? <RemoteProviders key={snap.sessionKey} remote={typeof window === 'undefined' ? undefined : window.xerxes?.remote} accounts={typeof window === 'undefined' ? undefined : window.xerxes?.accounts} relay={snap.providerRelay} changed={() => store.loadModels(true)} /> : <RunModeSection snap={snap} />}
       <p className="modal__sub">Change the session model from the composer. Using a profile makes it the one that does the work. Profiles are stored in <code>~/.xerxes/profiles.json</code> on the workspace host.</p>
       <div className="rowlist settings-group">
         <ControlRow label="Current model" note={snap.turnActive ? 'Locked while a turn runs. The model cannot change mid-turn.' : 'Active model for this session. Also switchable from the composer.'}>
-          <button type="button" className="chipbtn settings-model" title="Change model" disabled={snap.turnActive} onClick={() => store.openPicker()}><Icon name="spark" size={12} /> {snap.model || 'unset'} <Icon name="caretDown" size={11} /></button>
+          <button type="button" className="chipbtn settings-model" title="Change model" disabled={snap.turnActive} onClick={() => store.openPicker()}><Icon name="spark" size={12} /> {snap.model || 'Not chosen yet'} <Icon name="caretDown" size={11} /></button>
         </ControlRow>
       </div>
       <ProviderAccountsCenter
@@ -1050,10 +1059,10 @@ function CachedModelEditor({ profileName, model, selected, onSelect }: { profile
 // ── Permissions ─────────────────────────────────────────────────────────
 
 const PERMISSION_MODES: ReadonlyArray<{ id: PermissionMode; label: string; note: string }> = [
-  { id: 'accept-all', label: 'Accept all', note: 'Skip ordinary tool approvals. Plan first and required confirmations still apply. Use only in a workspace you trust.' },
-  { id: 'auto', label: 'Auto', note: 'Safe reads run; writes and commands ask first.' },
-  { id: 'manual', label: 'Manual', note: 'Every tool call asks first.' },
-  { id: 'plan', label: 'Plan', note: 'Read-only. Changes are refused.' },
+  { id: 'accept-all', label: 'Accept all', note: 'Xerxes works without asking. A few actions still need your OK. Use it only in folders you trust.' },
+  { id: 'auto', label: 'Auto', note: 'Reads files freely. Asks before it changes a file or runs a command.' },
+  { id: 'manual', label: 'Manual', note: 'Asks before every step.' },
+  { id: 'plan', label: 'Plan', note: 'Reads only. Changes nothing.' },
 ]
 
 function PermissionsCard({ snap }: { snap: Snapshot }): ReactElement {
@@ -1063,9 +1072,9 @@ function PermissionsCard({ snap }: { snap: Snapshot }): ReactElement {
       <h2 className="modal__title">Permissions</h2>
       <p className="modal__sub">{snap.planMode
         ? <><strong>Effective policy: Plan first</strong>. Accept all does not override Plan first. Read-only tools can run; commands Xerxes cannot verify as read-only may still ask. The plan itself requires approval before implementation.</>
-        : 'The daemon checks each tool call against the session policy. Some actions require approval in every mode.'}</p>
+        : 'Choose what Xerxes may do without asking you. Some actions always ask.'}</p>
       <SettingsSection id="perm-mode-label" title={snap.planMode ? 'Saved permission mode' : 'Permission mode'}>
-        <p className="row__s" id="perm-mode-scope">Applies to this session</p>
+        <p className="row__s" id="perm-mode-scope">Applies to this chat</p>
         <div className="optlist" role="group" aria-labelledby="perm-mode-label" aria-describedby="perm-mode-scope">
           {PERMISSION_MODES.map(mode => (
             <button type="button" key={mode.id} className={`opt${current === mode.id ? ' is-approve' : ''}`} disabled={snap.connection !== 'online' || snap.permissionUpdating} aria-pressed={current === mode.id} onClick={() => store.setPermissionMode(mode.id)}>
@@ -1271,7 +1280,7 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
   const [needle, setNeedle] = useState(''), [cursor, setCursor] = useState(0), ref = useRef<HTMLInputElement>(null), listRef = useRef<HTMLDivElement>(null)
   useEffect(() => { listRef.current?.children[cursor]?.scrollIntoView({ block: 'nearest' }) }, [cursor, needle])
   useDialogFocus(ref)
-  const mac = isMacPlatform(), navigate = useDesktopNavigation(), [themeChoice, setThemeChoice] = useThemeChoice()
+  const agents = useShowsAgentChoices(), mac = isMacPlatform(), navigate = useDesktopNavigation(), [themeChoice, setThemeChoice] = useThemeChoice()
 
   const actions: PaletteAction[] = useMemo(() => {
     const currentStyle: StyleChoice = styleFromSaved(rootAttr('data-style')) ?? DEFAULT_STYLE
@@ -1302,8 +1311,8 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
       { id: 'session-search', icon: 'search', label: 'Search sessions & messages…', hint: mac ? '⇧⌘F' : 'Ctrl+Shift+F', run: () => store.openSessionSearch() },
     ]
     if (!snap.turnActive) {
-      for (const p of snap.providers) if (!p.active) list.push({ id: `provider:${p.name}`, icon: 'spark', label: `Switch provider: ${p.label || p.name}`, hint: p.model || p.provider, run: () => store.selectProvider(p.name) })
-      for (const c of snap.models) list.push({ id: `model:${c.id}`, icon: 'spark', label: `Switch model: ${c.id}`, hint: c.id === snap.model ? 'current' : c.provider, run: () => store.pickModel(c.id) })
+      if (agents) for (const p of snap.providers) if (!p.active) list.push({ id: `provider:${p.name}`, icon: 'spark', label: `Switch provider: ${p.label || p.name}`, hint: p.model || p.provider, run: () => store.selectProvider(p.name) })
+      for (const c of snap.models) list.push({ id: `model:${c.id}`, icon: 'spark', label: `Switch model: ${modelName(c.id, c, snap.featuredModels)}`, hint: c.id === snap.model ? 'current' : c.id, run: () => store.pickModel(c.id) })
       if (snap.connection === 'online') {
         list.push({ id: 'new', icon: 'plus', label: 'New task…', hint: mac ? '⌥⌘N' : 'Ctrl+Alt+N', run: () => store.openTaskModal() })
         const seen = new Set<string>()
@@ -1316,7 +1325,7 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
     if (snap.connection === 'online') list.push({ id: 'new-blank', icon: 'plus', label: 'New blank task', hint: mac ? '⌘N' : 'Ctrl+N', run: () => store.newChat() })
     for (const cmd of snap.commands) if (cmd.name !== 'goal' && cmd.name !== 'compact' && cmd.name !== 'plan') list.push({ id: `slash:${cmd.name}`, label: `/${cmd.name}`, hint: cmd.description || 'daemon command', prefill: `/${cmd.name} `, run: () => setNeedle(`/${cmd.name} `) })
     return list
-  }, [snap.planMode, snap.turnActive, snap.connection, snap.models, snap.model, snap.live, snap.sessions, snap.providers, snap.commands, navigate, themeChoice, mac])
+  }, [snap.planMode, snap.turnActive, snap.connection, snap.models, snap.model, snap.live, snap.sessions, snap.providers, snap.commands, snap.featuredModels, agents, navigate, themeChoice, mac])
 
   const lower = needle.trim().toLowerCase()
   const filtered = actions.filter(a => !lower || a.label.toLowerCase().includes(lower) || a.id.toLowerCase().includes(lower) || a.hint?.toLowerCase().includes(lower))

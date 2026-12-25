@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { COMPACTION_REFERENCE_PREFIX } from '../src/context/compressor.js'
 import { DaemonInteractionBoard } from '../src/daemon/interactions.js'
 import { InMemoryDaemonRuntime, type DaemonEvent, type DaemonSession, type TurnRunControls, type TurnRunner } from '../src/daemon/runtime.js'
-import { DaemonServer } from '../src/daemon/server.js'
+import { DaemonServer, type DaemonServerOptions } from '../src/daemon/server.js'
 import { ToolRegistry } from '../src/executors/toolRegistry.js'
 import { createGoal, getGoal, resetGoalActivations } from '../src/runtime/goalDomain.js'
 import { claimGoalWake, queueGoalWake } from '../src/runtime/goalWake.js'
@@ -205,6 +205,29 @@ test('slash compact rewrites and persists the active native session without subm
     prefix: 'xerxes-daemon-compact-parity-', runner: new UnexpectedTurnRunner(),
     runtimeOptions: { model: 'compact-model', runtimeSettings: { base_url: 'https://api.openai.com/v1', model: 'compact-model', provider: 'openai' } },
   }))
+
+test('a connected messaging channel defers an update, but not a change of mode', () => {
+  let restarts = 0
+  const channelManager = { hasConfiguredChannels: true, list: () => [], start: async () => {}, stop: async () => {} } as unknown as NonNullable<DaemonServerOptions['channelManager']>
+  return withInMemoryDaemon(async ({ client, dir, runtime }) => {
+    const session = await runtime.openSession('busy', undefined, { cwd: dir }); session.status = 'working'
+    expect(await client.call('runtime.restart_if_idle', { mode_change: true })).toMatchObject({ ok: false, busy: true, blockers: [expect.stringContaining('Work in')] }); session.status = 'idle'
+    expect(await client.call('runtime.restart_if_idle')).toMatchObject({ ok: false, busy: true, blockers: ['Messaging channels are connected'] }); expect(restarts).toBe(0)
+    expect(await client.call('runtime.restart_if_idle', { mode_change: true })).toEqual({ ok: true })
+    await waitUntil(() => restarts === 1, 1_000, 5)
+  }, { prefix: 'xerxes-mode-channels-', runner: noopRunner, serverOptions: { channelManager, onRestart: () => { restarts += 1 } } })
+})
+
+test('work stopped for a change of mode is not taken up again under the new rules', () => {
+  let restarts = 0
+  return withInMemoryDaemon(async ({ client, dir, runtime }) => {
+    const busy = await runtime.openSession('busy', undefined, { cwd: dir }); busy.status = 'working'; busy.metadata.turn_origin = 'human'
+    const goal = await runtime.openSession('goal', undefined, { cwd: dir }); createGoal(goal.metadata, goal.id, { objective: 'keep improving overnight' }, 1_000)
+    expect(await client.call('runtime.restart_if_idle', { mode_change: true, force: true })).toEqual({ ok: true })
+    expect(busy.metadata.turn_resume_after_restart).toBeUndefined(); expect(goal.metadata.goal_rearm_after_restart).toBeUndefined()
+    await waitUntil(() => restarts === 1, 1_000, 5)
+  }, { prefix: 'xerxes-mode-stop-', runner: noopRunner, serverOptions: { onRestart: () => { restarts += 1 } } })
+})
 
 test('idle-only runtime restart rejects active work and closes admission before restarting', () => {
   let activeSubagents = 1; let restarts = 0

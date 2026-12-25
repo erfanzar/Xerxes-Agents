@@ -11,7 +11,7 @@ import type { RemoteTarget } from './remote.js'
 import { remoteProfileReceipt, spawnSecretWriter, type RemoteProviderSyncInput } from './remoteCredentials.js'
 
 type Call = (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>
-type LoginCall = (method: string, params: Record<string, unknown>, onAuthorizationUrl: (url: string) => void) => Promise<Record<string, unknown>>
+type LoginCall = (method: string, params: Record<string, unknown>, onAuthorizationUrl: (url: string) => void, signal?: AbortSignal) => Promise<Record<string, unknown>>
 interface SyncReview { readonly id: string; readonly accountId: string; readonly target: string; readonly expiresAt: number }
 
 const counter = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
@@ -94,10 +94,10 @@ export class GlobalProviderAccounts {
     return { accounts: listed, can_sync: Boolean(this.remote), destination: this.remote?.target ?? null }
   }
 
-  async login(kind: OAuthAccountKind, label: string, onAuthorizationUrl: (url: string) => void = () => {}): Promise<Record<string, unknown>> {
+  async login(kind: OAuthAccountKind, label: string, onAuthorizationUrl: (url: string) => void = () => {}, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const account = await this.registry.prepare(kind, label)
     try {
-      const result = await this.loginCall('provider_account.login', { account_id: account.id }, onAuthorizationUrl)
+      const result = await this.loginCall('provider_account.login', { account_id: account.id }, onAuthorizationUrl, signal)
       if (result.ok === false) throw new Error(typeof result.error === 'string' ? result.error : 'OAuth sign-in failed')
       const registered = (await this.registry.list()).find(r => r.id === account.id)
       if (!registered) throw new Error('Provider account sign-in did not complete')
@@ -168,11 +168,11 @@ export class GlobalProviderAccounts {
     this.review = undefined; return this.pushToRemote(review.accountId)
   }
 
-  async relogin(accountId: string, onAuthorizationUrl: (url: string) => void = () => {}): Promise<Record<string, unknown>> {
+  async relogin(accountId: string, onAuthorizationUrl: (url: string) => void = () => {}, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const account = (await this.registry.list()).find(r => r.id === accountId)
     if (!account) throw new Error('Provider account not found')
     if (account.kind === 'api_key') throw new Error('Only a Claude or Codex sign-in can be renewed; edit an API key instead')
-    const result = await this.loginCall('provider_account.login', { account_id: accountId }, onAuthorizationUrl)
+    const result = await this.loginCall('provider_account.login', { account_id: accountId }, onAuthorizationUrl, signal)
     if (result.ok === false) throw new Error(typeof result.error === 'string' ? result.error : 'OAuth sign-in failed')
     if (!this.remote) return { ok: true, synced: null }
     let held = false

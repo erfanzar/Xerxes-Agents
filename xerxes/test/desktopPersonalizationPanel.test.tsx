@@ -27,7 +27,7 @@ const profile: ProfileSnapshot = {
 }
 
 test('Settings and palette find personal memory and show no controls without local runtime support', () => {
-  for (const q of ['personal memory', 'profile', 'ChatGPT', 'import', 'user.md', 'recall', 'Claude Code', 'Codex']) expect(matchingSettingsTabs(q)[0]?.id).toBe('personalization')
+  for (const q of ['personal memory', 'profile', 'ChatGPT', 'import', 'user.md', 'recall', 'Claude Code', 'Codex']) expect(matchingSettingsTabs(q).map(tab => tab.id)).toContain('personalization')
   const palette = renderToStaticMarkup(createElement(CommandPalette, { snap: { ...snap, paletteOpen: true } }))
   expect(palette).toContain('Personalization settings…')
   const html = renderToStaticMarkup(createElement(SettingsModal, { snap: { ...snap, storageScope: 'ssh:remote:' } }))

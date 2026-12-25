@@ -10,6 +10,7 @@ import { basename, dirname, join } from 'node:path'
 import { XerxesError } from '../core/errors.js'
 import { errorMessage, isRecord } from '../core/parse.js'
 import { xerxesHome } from '../daemon/paths.js'
+import { findLlamaServer } from './engineInstall.js'
 import { whichEngine } from './enginePath.js'
 import type { EngineRecovery, EngineTarget } from './engineRecovery.js'
 import { pollUntil, posInt, readStateJson, spawnCaptured, writePrivateJson } from './shared.js'
@@ -257,7 +258,7 @@ export function createLocalServer(ports: ServerPorts, options: LocalServerOption
 }
 
 export const systemServerPorts = (): ServerPorts => ({
-  which: name => whichEngine(name),
+  which: name => name === 'llama-server' ? findLlamaServer() : whichEngine(name),
   exists: path => Bun.file(path).exists(),
   spawn(argv, { logPath }) {
     const [command, ...args] = argv

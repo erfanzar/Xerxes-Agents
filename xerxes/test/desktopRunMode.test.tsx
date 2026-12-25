@@ -41,16 +41,17 @@ function connectedStore(respond: DesktopBridgeResponder) {
 test('run mode, local status and setup jobs are read from the wire without inventing values', () => {
   // A runtime from before the lead choice reports none: its Hybrid was led from the cloud.
   expect(runModeView(hybrid)).toEqual({
-    mode: 'hybrid', worker: { profile: 'claude-code', model: 'claude-code/opus', local: false }, lead: 'cloud', advisor: null, privacy: { askScope: 'request', cloudResults: 'summary' }, restartPending: false, lockedBy: [],
+    mode: 'hybrid', worker: { profile: 'claude-code', model: 'claude-code/opus', local: false }, lead: 'cloud', advisor: null, privacy: { askScope: 'request', cloudResults: 'summary' }, restartPending: false, runningMode: 'hybrid', lockedBy: [],
   })
+  expect(runModeView({ ...hybrid, restart_pending: true, running_mode: 'cloud' })).toMatchObject({ mode: 'hybrid', restartPending: true, runningMode: 'cloud' })
   expect(runModeView(hybridLocal)).toMatchObject({ mode: 'hybrid', lead: 'local', worker: { profile: 'bonsai-local', local: true }, advisor: { profile: 'claude-code', model: 'claude-code/opus' } })
   // Outside Hybrid there is no lead, and an advisor reported anyway is not shown as one.
   expect(runModeView({ ...hybridLocal, mode: 'private' })).toMatchObject({ lead: null, advisor: null })
   expect(runModeView({ ok: true, mode: 'remote', restart_required: true })).toMatchObject({ mode: null, worker: null, restartPending: true })
   expect(localStatusView(localStatus)).toMatchObject({ engine: { label: 'llama.cpp', newEnough: true }, model: { bytes: 7_626_008_928, downloaded: false } })
   expect(localStatusView(undefined)).toBeNull()
-  expect(localSetupJobView({ id: 'j', state: 'running', step: 'Downloading: 5% (0.4 GiB / 7.1 GiB)', percent: 5 })).toEqual({ id: 'j', state: 'running', step: 'Downloading: 5% (0.4 GiB / 7.1 GiB)', percent: 5, error: null })
-  expect(localSetupJobView({ id: 'j', state: 'failed', step: 'x', error: { code: 'BINARY_NOT_FOUND', message: 'Install llama.cpp.' } })).toMatchObject({ state: 'failed', percent: null, error: 'Install llama.cpp.' })
+  expect(localSetupJobView({ id: 'j', state: 'running', step: 'Downloading: 5% (0.4 GiB / 7.1 GiB)', percent: 5 })).toEqual({ id: 'j', state: 'running', step: 'Downloading: 5% (0.4 GiB / 7.1 GiB)', percent: 5, error: null, code: '' })
+  expect(localSetupJobView({ id: 'j', state: 'failed', step: 'x', error: { code: 'BINARY_NOT_FOUND', message: 'Install llama.cpp.' } })).toMatchObject({ state: 'failed', percent: null, error: 'Install llama.cpp.', code: 'BINARY_NOT_FOUND' })
   expect(localSetupJobView({ state: 'done' })).toBeNull()
 })
 
@@ -61,7 +62,7 @@ test('before anything is chosen, the built-in Claude Code fallback is listed as 
 })
 
 test('choosing Hybrid without local-model asks for setup instead of reporting an error; a saved restart is applied', async () => {
-  let mode: Record<string, unknown> = { ok: false, code: 'needs_local_setup', error: 'Set up local-model on this machine first.' }
+  let mode: Record<string, unknown> = { ok: false, code: 'needs_local_setup', error: 'Set up the local model on this computer first.' }
   const { store, bridge } = connectedStore(m => m === 'run_mode.set' ? mode : m === 'desktop.restartRuntime' ? { ok: false, busy: true } : { ok: true })
   expect(await store.setRunMode('hybrid')).toEqual({ ok: false, code: 'needs_local_setup' })
   expect(store.getSnapshot().runModeError).toBe('')
@@ -70,7 +71,7 @@ test('choosing Hybrid without local-model asks for setup instead of reporting an
   expect(store.getSnapshot().runMode).toMatchObject({ mode: 'private', restartPending: true })
   await Bun.sleep(0)
   expect(bridge.calls.some(c => c.method === 'desktop.restartRuntime')).toBe(true)
-  expect(store.getSnapshot().runtimeUpdateMessage).toBe('Mode saved. It applies when all running work finishes.')
+  expect(store.getSnapshot().runtimeUpdateMessage).toBe('Saved. Xerxes switches when the work that is running now has finished.')
 })
 
 test('setup progress events update the job, and a finished setup reloads the mode and providers', async () => {
@@ -88,7 +89,7 @@ test('the Models page leads with the three modes and says what Hybrid needs: loc
   const { store } = connectedStore(m => m === 'run_mode.get' ? hybrid : m === 'local.status' ? { ok: true, status: localStatus, job: null } : m === 'provider_list' ? { ok: true, profiles } : { ok: true })
   await Promise.all([store.loadRunMode(), store.loadLocalSetup(), store.loadProviders()])
   const machine = localMachineLabel(), html = renderToStaticMarkup(createElement(RunModeSection, { snap: store.getSnapshot() }))
-  expectMarkupContainsAll(html, ['Private', 'Hybrid', 'Cloud', 'Nothing leaves during a run.', 'Your files stay here.', 'Local model', `on ${machine}, does the file work`, 'Ternary local-model 2 27B', 'llama.cpp 0.9.0', 'Download 7.6 GB and set up local model', 'Cloud lead', 'cannot read your files', 'Claude Code', `A local model on ${machine} does all the work.`, 'Light and balanced agents run on the local model and answer directly', 'aria-checked="true"'])
+  expectMarkupContainsAll(html, ['Local', 'Hybrid', 'Cloud', 'Nothing leaves during a run.', 'Your files stay here.', 'Local model', `on ${machine}, does the file work`, 'Ternary local-model 2 27B', 'llama.cpp 0.9.0', 'Download 7.6 GB and set up local model', 'Cloud lead', 'cannot read your files', 'Claude Code', `A local model on ${machine} does all the work.`, 'Light and balanced agents run on the local model and answer directly', 'aria-checked="true"'])
   expect(html).not.toContain('Bonsai'); expect(html).not.toContain('Prism')
   expect(html.match(/In use/g)).toHaveLength(1)
   // Led from the cloud: its card is chosen, the cloud panel is the lead, and Privacy is about what it gets back.
@@ -105,7 +106,7 @@ test('Hybrid led by the local model shows it leading, the cloud model as its adv
   await Promise.all([store.loadRunMode(), store.loadLocalSetup(), store.loadProviders()])
   const machine = localMachineLabel()
   const html = renderToStaticMarkup(createElement(RunModeSection, { snap: store.getSnapshot() }))
-  for (const words of ['Who leads', 'Local model leads', 'Cloud model leads', `on ${machine}, leads and does the work`, 'Cloud advisor', 'answers when the local model asks and you allow it', 'Advisor', 'Every agent runs on the local model.', 'Claude Code', `A local model on ${machine} leads`, 'Before asking the cloud', 'Ask once per task']) {
+  for (const words of ['Who leads', 'Local model leads', 'Cloud model leads', `on ${machine}, leads and does the work`, 'Cloud advisor', 'answers when the local model asks and you allow it', 'Advisor', 'Every agent runs on the local model.', 'Claude Code', 'Before asking the cloud', 'Ask once per task']) {
     expect(html).toContain(words)
   }
   expect(html).toMatch(/aria-checked="true" class="modecard is-current"[^]*?Local model leads/)

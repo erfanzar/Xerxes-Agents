@@ -11,6 +11,7 @@ import {
   modelDiscoveryEndpoint,
   modelsFromResponse,
   profileDiscoveryApiKey,
+  publicCatalogKeyError,
   sanitizeModelDiscoveryError,
   validateModelDiscoveryUrl,
 } from "../src/daemon/modelDiscovery.js";
@@ -337,4 +338,16 @@ test('anthropic-transport providers authenticate discovery with x-api-key', asyn
   expect(requests[0]?.headers.get('x-api-key')).toBe('mm-key')
   expect(requests[0]?.headers.get('anthropic-version')).toBe('2023-06-01')
   expect(requests[0]?.headers.get('authorization')).toBeNull()
+})
+
+test('OpenRouter lists models to anyone, so its key is asked about by itself', async () => {
+  const asked: string[] = []
+  const answer = (status: number) => (async (url: string | URL | Request, init?: RequestInit) => { asked.push(`${String(url)} ${new Headers(init?.headers).get('authorization')}`); return new Response('{}', { status }) }) as unknown as typeof fetch
+  const input = { provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1/', apiKey: 'k' }
+  expect(await publicCatalogKeyError(input, answer(401))).toBe('OpenRouter did not accept this key')
+  expect(await publicCatalogKeyError(input, answer(200))).toBeUndefined()
+  expect(await publicCatalogKeyError(input, answer(500))).toBeUndefined()
+  expect(await publicCatalogKeyError({ ...input, apiKey: ' ' }, answer(200))).toBe('OpenRouter needs an API key')
+  expect(await publicCatalogKeyError({ ...input, provider: 'openai' }, answer(401))).toBeUndefined()
+  expect(asked).toEqual(Array.from({ length: 3 }, () => 'https://openrouter.ai/api/v1/key Bearer k'))
 })

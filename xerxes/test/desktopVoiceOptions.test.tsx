@@ -6,10 +6,11 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { PHONON_VOICES, speakerModel, speakerId } from '../src/desktop/main/phononManifest.js'
 import { VoiceSettings } from '../src/desktop/renderer/VoiceSettings.js'
 import { chooseSpeaker } from '../src/desktop/renderer/phononSpeech.js'
+import { withAgentControls } from './support/desktopHarness.js'
 
 test('all English speakers are individually pinned and grouped; unknown IDs cannot select paths', () => {
   expect(PHONON_VOICES).toHaveLength(37)
-  const html = renderToStaticMarkup(<VoiceSettings />)
+  const html = withAgentControls(() => renderToStaticMarkup(<VoiceSettings />))
   expect(new Set(PHONON_VOICES.map(v => v.id)).size).toBe(37)
   for (const v of PHONON_VOICES) {
     if (v.group.endsWith('· Male')) expect(html).toContain(`Preview ${v.name}`)

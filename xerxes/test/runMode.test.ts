@@ -54,7 +54,7 @@ test('a mode change writes only its own settings and keeps the rest', () => {
   const hybrid = applyRunMode({ ...saved, local_only: true }, 'hybrid')
   expect(hybrid).toEqual({
     model_card: 'x', advisor: { max_calls: 3 }, escalation: { mode: 'on' },
-    data_boundary: 'hybrid', boundary: { output_dir: 'results', private_paths: ['**'], cloud_results: 'summary', approve_outbound: 'off' },
+    data_boundary: 'hybrid', boundary: { read_only_inputs: false, output_dir: 'results', summary_max_bytes: 3000, private_paths: ['**'], cloud_results: 'summary', approve_outbound: 'off' },
   })
   // Leaving Hybrid takes its boundary off; a boundary someone set in another mode is left alone.
   expect(applyRunMode(hybrid, 'cloud')).toEqual({ model_card: 'x', advisor: { max_calls: 3 }, escalation: { mode: 'on' } })

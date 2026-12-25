@@ -61,11 +61,15 @@ const SplitBar = ({ split, className }: { split: TaskSplit; className: string })
 )
 
 export const ModelSplitChip = ({ snap, onOpen }: { snap: Snapshot; onOpen: () => void }): ReactElement | null =>
-  <ModelSplitChipView task={useTaskModels(snap)} hybrid={snap.runMode?.mode === 'hybrid'} onOpen={onOpen} />
+  <ModelSplitChipView task={useTaskModels(snap)} hybrid={snap.runMode?.mode === 'hybrid'} cloudLeads={cloudLeads(snap)} onOpen={onOpen} />
 
-export function ModelSplitChipView({ task, hybrid, onOpen }: { task: TaskModels | null; hybrid: boolean; onOpen: () => void }): ReactElement | null {
+/** Whether a cloud model answers in this chat, so that tokens it did not report are never shown as "all local". */
+export const cloudLeads = (snap: Pick<Snapshot, 'runMode'>): boolean => snap.runMode?.mode === 'hybrid' && snap.runMode.lead !== 'local'
+
+export function ModelSplitChipView({ task, hybrid, cloudLeads = false, onOpen }: { task: TaskModels | null; hybrid: boolean; cloudLeads?: boolean; onOpen: () => void }): ReactElement | null {
   if (!task?.models.length) return null
   const split = taskSplit(task.models)
+  if (cloudLeads && !split.cloudTokens) return null
   if (split.localShare === null || (!hybrid && (!split.localTokens || !split.cloudTokens))) return null
   const pct = pctOf(split), spend = cloudSpend(split), machine = localMachineLabel()
   // "Local" pairs with "cloud"; the title still says where local is.
@@ -86,16 +90,17 @@ export function ModelSplitChipView({ task, hybrid, onOpen }: { task: TaskModels 
 }
 
 export const TaskModelsSection = ({ snap }: { snap: Snapshot }): ReactElement | null =>
-  <TaskModelsView task={useTaskModels(snap)} hybrid={snap.runMode?.mode === 'hybrid'} />
+  <TaskModelsView task={useTaskModels(snap)} hybrid={snap.runMode?.mode === 'hybrid'} cloudLeads={cloudLeads(snap)} />
 
-export function TaskModelsView({ task, hybrid }: { task: TaskModels | null; hybrid: boolean }): ReactElement | null {
+export function TaskModelsView({ task, hybrid, cloudLeads = false }: { task: TaskModels | null; hybrid: boolean; cloudLeads?: boolean }): ReactElement | null {
   if (!task) return null
-  const split = taskSplit(task.models), pct = pctOf(split), spend = cloudSpend(split), machine = localMachineLabel()
+  const split = taskSplit(task.models), unreported = cloudLeads && task.models.length > 0 && !split.cloudTokens, pct = pctOf(split), spend = cloudSpend(split), machine = localMachineLabel()
   return (
     <section className="usage__section" aria-labelledby="usage-task">
       <header className="usage__head"><h3 id="usage-task">This task</h3><span className="usage__sub">{hybrid ? 'Hybrid · by tokens processed' : 'By tokens processed'}</span></header>
       {!task.models.length && <p className="usage__empty">No model calls in this task yet.</p>}
-      {split.localShare !== null && (hybrid || (split.localTokens > 0 && split.cloudTokens > 0)) && (
+      {unreported && <p className="usage__empty">The cloud model did not say how many tokens it used, so its share is not shown.</p>}
+      {split.localShare !== null && !unreported && (hybrid || (split.localTokens > 0 && split.cloudTokens > 0)) && (
         <div className="tasksplit">
           <SplitBar split={split} className="tasksplit__bar" />
           <ul className="tasksplit__legend">

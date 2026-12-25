@@ -484,7 +484,7 @@ describe('sidecar://immortals & sidecar://swarm Markdown link interception, /imm
   })
 
   test('Desktop Shell auto-includes active Immortals tab in right bar, More menu lists Immortals & Side question, and DesktopRail renders SideQuestionPanel', () => {
-    const snap = baseSnapshot({ swarm: sampleStatus, swarmMessages: sampleMessages })
+    const snap = baseSnapshot({ swarm: sampleStatus, swarmMessages: sampleMessages, runModeKnown: true })
     expectMarkupContainsAll(render(createElement(Shell, { snap })), ['aria-label="Open Immortals Board"', '1 working', 'Ask aside', 'aria-label="Close Immortals"'])
     expectMarkupContainsAll(render(createElement(VibesSideNav, { snap, page: null, filter: '', setFilter: noop, defaultMoreOpen: true })), ['<span>Immortals</span>', '<span>Side question</span>'])
     expectMarkupContainsAll(render(createElement(SectionsMenuPanel, { hover: 'swarm', hoverTop: 0, needle: '', setNeedle: noop, agents: [], artifacts: [], changes: [], swarm: sampleStatus, showSwarm: true, onHover: noop, onPick: noop })), ['Immortals', 'Side question', '1 working', 'Auth &amp; Billing Audit', '@worker-api'])

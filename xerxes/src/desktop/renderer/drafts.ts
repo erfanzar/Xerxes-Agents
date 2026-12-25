@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import type { AttachedFile } from '../attachFilesShared.js'
 import type { ComposerImage, FreshDraft } from '../freshTask.js'
 
 type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
@@ -23,6 +24,8 @@ export function attachmentDrafts<T>() {
 }
 
 export const { read: readDraftImages, update: updateDraftImages } = attachmentDrafts<ComposerImage>()
+
+export const { read: readDraftFiles, update: updateDraftFiles } = attachmentDrafts<AttachedFile>()
 
 export function composerDraft(key: string): FreshDraft | undefined {
   const text = readDraft(key), images = readDraftImages(key)

@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { ActivityDetails, AgentsCard, NotificationToastStack, SessionDiagnostics, Shell, replyEnds } from '../src/desktop/renderer/App.js'
 import { BlockBuilder } from '../src/desktop/renderer/blocks.js'
 import { DesktopPage, DesktopRail, frontMatter, keepUnsavedFile, rendersAsDocument, unsavedFile } from '../src/desktop/renderer/DesktopPanels.js'
+import { ModelsCard } from '../src/desktop/renderer/Overlays.js'
 import { RailStatus } from '../src/desktop/renderer/RailStatus.js'
 import { isMacPlatform } from '../src/desktop/renderer/runModeView.js'
 import { Store, type Snapshot } from '../src/desktop/renderer/store.js'
@@ -28,7 +29,7 @@ const BASE_SNAP: Snapshot = {
   ...new Store().getSnapshot(),
   connection: 'online', noWorkspace: false, cwd: '/repo', model: 'kimi', currentAgentPreset: 'default',
   currentId: '', currentTitle: '', sessionKey: '', branch: '', mcpStatus: {}, permissionMode: '',
-  tab: 'activity', streamThinking: true, snippets: {},
+  tab: 'activity', streamThinking: true, snippets: {}, runModeKnown: true,
 }
 const snapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({ ...BASE_SNAP, ...overrides })
 const render = (snap: Snapshot): string => htmlOf(createElement(Shell, { snap }))
@@ -62,7 +63,7 @@ test('the contour belongs only to a pending response and the waiting composer ke
 
 test('the shell renders the right state in every connectivity mode', () => {
   const cases: Array<[string, Snapshot, string[]]> = [
-    ['offline', snapshot({ connection: 'offline' }), ['Runtime offline', 'Not connected']],
+    ['offline', snapshot({ connection: 'offline' }), ['Reconnecting…', 'Not connected']],
     ['connecting', snapshot({ connection: 'connecting' }), ['Connecting…']],
     ['online-empty', snapshot(), ['Describe what you need']],
     ['online-turn', snapshot({ turnActive: true, turnSeconds: 12, blocks: [
@@ -87,7 +88,7 @@ test('a runtime newer than the app offers an app update, not a restart that cann
 
 test('a stale daemon handshake renders the actionable restart warning', () => {
   const html = render(snapshot({ daemonWarning: 'Daemon is older than the app — restart it.' }))
-  expectMarkupContainsAll(html, ['Workspace runtime: Runtime update available', 'aria-haspopup="dialog"'])
+  expectMarkupContainsAll(html, ['Workspace runtime: Update ready', 'aria-haspopup="dialog"'])
   expectNone(html, ['Runtime update needed', 'daemon connected'])
 })
 
@@ -150,7 +151,7 @@ test('a failed turn renders the error body with retry and resolve affordances', 
 })
 
 test('offline describes the shared daemon and selected workspace', () => {
-  expectMarkupContainsAll(render(snapshot({ connection: 'offline', cwd: '/workspace/Xerxes-Agents' })), ['Connecting to the shared daemon', 'Retry now', 'Workspace:'])
+  expectMarkupContainsAll(render(snapshot({ connection: 'offline', cwd: '/workspace/Xerxes-Agents' })), ['Reconnecting…', 'This usually takes a few seconds.', 'Try again', 'Folder:'])
 })
 
 test('the palette surfaces the daemon slash catalog with descriptions', () => {
@@ -174,20 +175,25 @@ test('a follow-up stays in full in its own bubble and only shows delivery status
 })
 
 test('the settings modal opens on its cards and reads daemon state', () => {
-  expectMarkupContainsAll(render(snapshot({ settingsOpen: true, settingsTab: 'general' })), ['Settings', 'General', 'Theme', 'Models &amp; providers', 'Permissions'])
-  const models = render(snapshot({
+  expectMarkupContainsAll(render(snapshot({ settingsOpen: true, settingsTab: 'general' })), ['Settings', 'General', 'Theme', '>Models</span>', 'Permissions'])
+  const card = (overrides: Partial<Snapshot>): string => htmlOf(createElement(ModelsCard, { snap: snapshot(overrides) }))
+  const models = card({
     settingsOpen: true, settingsTab: 'models', model: 'kimi-for-coding',
     models: [{ id: 'kimi-for-coding', provider: 'kimi' }, { id: 'z-ai/glm-5.2', provider: 'z-ai' }],
     providers: [
       { name: 'kimi', provider: 'kimi', model: 'kimi-for-coding', active: true, baseUrl: 'https://api.moonshot.cn/v1' },
       { name: 'zai', provider: 'z-ai', model: 'glm-5.2', active: false, baseUrl: 'https://api.z.ai/api/coding/paas/v4' },
     ],
-  }))
+  })
   expectMarkupContainsAll(models, ['kimi-for-coding', 'Discovered models<span class="settings-section__count">2</span>', 'z-ai/glm-5.2', 'Providers</div>', '>Use</button>', 'title="make zai the active profile"', '>Add provider profile<', 'title="Remove profile: zai"', 'title="Edit kimi"'])
   expect(models).not.toContain('title="Remove profile: kimi"')
-  const unavailable = render(snapshot({ settingsOpen: true, settingsTab: 'models', providerError: 'Profile file is unreadable' }))
+  const unavailable = card({ settingsOpen: true, settingsTab: 'models', providerError: 'Profile file is unreadable' })
   expectMarkupContainsAll(unavailable, ['Profile file is unreadable', 'Retry loading providers'])
   expect(unavailable).not.toContain('No saved provider profiles')
+  // The simple page says so as well, instead of claiming nothing is connected.
+  const simple = render(snapshot({ settingsOpen: true, settingsTab: 'models', providerError: 'Profile file is unreadable' }))
+  expectMarkupContainsAll(simple, ['Connected sources', 'Profile file is unreadable', '>Try again</button>'])
+  expect(simple).not.toContain('None yet.')
   const permissions = render(snapshot({ settingsOpen: true, settingsTab: 'permissions', permissionMode: 'auto' }))
   expect(permissions).toMatch(/aria-pressed="true"[^>]*><span class="opt__label">Auto</)
   expect(permissions).toContain('Accept all')
@@ -327,9 +333,9 @@ test('the sidebar and composer expose the current workspace', () => {
 
 test('a blank composer chooses a target for a new thread, an existing conversation switches workspaces', () => {
   const home = render(snapshot({ cwd: '/EasyDeL', blocks: [], wsMenuOpen: true, wsMenuIntent: 'new-thread', workspaceDirectories: ['/Xerxes-Agents'] }))
-  expectMarkupContainsAll(home, ['Choose a workspace for this new thread', 'Choose workspace for new thread', 'New thread in /Xerxes-Agents', 'New workspace…'])
+  expectMarkupContainsAll(home, ['Choose a folder for this new chat', 'Choose a folder for the new chat', 'New chat in /Xerxes-Agents', 'New workspace…'])
   const active = render(snapshot({ cwd: '/EasyDeL', turnActive: true, wsMenuOpen: true, workspaceDirectories: ['/Xerxes-Agents'] }))
-  expect(active).not.toContain('Choose a workspace for this new thread')
+  expect(active).not.toContain('Choose a folder for this new chat')
   expect(active).toContain('Switch to /Xerxes-Agents')
 })
 
@@ -433,7 +439,7 @@ test('the session context menu rename mode renders an inline field', () => {
 })
 
 test('the general card renders creator policy and the stream-thinking switch', () => {
-  expectMarkupContainsAll(render(snapshot({ settingsOpen: true })), ['Creator mode', 'Create and manage presets for future sessions', 'Stream thinking', 'switch is-on'])
+  expectMarkupContainsAll(render(snapshot({ settingsOpen: true })), ['Creator mode', 'Show thinking', 'switch is-on'])
 })
 
 test('streamThinking off hides live thinking blocks but keeps the tool runs', () => {
@@ -478,7 +484,7 @@ test('the MCP card shows saved, connected, and disabled states alongside redacte
       { name: 'hinge-mcp', saved: true, enabled: false, live: false, pending: true, connected: false, tools: 0, resources: 0, prompts: 0, lastError: 'secret-runtime-stderr' },
     ] },
   }))
-  expectMarkupContainsAll(html, ['MCP servers', 'HNG', 'hinge-mcp', 'Saved · enabled · connected · 11 tools · 2 resources · 1 prompts', 'Saved · disabled · not connected · Reconnect to apply saved changes', 'Fix invalid entries in mcp.json.', '/fixture/.xerxes/mcp.json', 'Reconnect all servers', 'Add server'])
+  expectMarkupContainsAll(html, ['Other apps and tools', 'HNG', 'hinge-mcp', 'Saved · enabled · connected · 11 tools · 2 resources · 1 prompts', 'Saved · disabled · not connected · Reconnect to apply saved changes', 'Fix invalid entries in mcp.json.', '/fixture/.xerxes/mcp.json', 'Reconnect all servers', 'Add server'])
   expectNone(html, ['secret-runtime-stderr', 'No MCP servers configured', '~/.xerxes/mcp.json'])
 })
 
@@ -491,7 +497,7 @@ test('the MCP page renders management rows without a selected chat and explains 
       { ...base, name: 'team', source: 'project' }, { ...base, name: 'extra', source: 'runtime', saved: false },
     ] },
   }))
-  expectMarkupContainsAll(html, ['>Edit<', 'aria-checked="true" aria-label="Enable mine"', 'aria-checked="false" aria-label="Enable off"', '>Remove<', '>Project .mcp.json</span>', '>Runtime</span>', 'Claude Code', 'Codex', 'start a new chat'])
+  expectMarkupContainsAll(html, ['>Edit<', 'aria-checked="true" aria-label="Enable mine"', 'aria-checked="false" aria-label="Enable off"', '>Remove<', '>Project .mcp.json</span>', '>Runtime</span>', 'Changes apply from your next message.'])
   expect(html.match(/class="settings-row-actions"><button[^>]*>Edit</g)).toHaveLength(2)
   expect(html.match(/Read-only ·/g)).toHaveLength(2)
   expectNone(html, ['Connect to the workspace daemon', 'No MCP servers configured'])
@@ -527,7 +533,7 @@ test('feed rows are scoped (.frow) and provider rows stack name over detail', as
   expect(css).toMatch(/^\.frow \{/m)
   expect(app).toContain('<ToolCallRow')
   expect(app).not.toContain('className="row row--tool"')
-  const models = render(snapshot({ settingsOpen: true, settingsTab: 'models', providers: [{ name: 'zai', provider: 'zhipu', model: 'glm-5.2', active: true, baseUrl: 'https://api.z.ai/api/coding/paas/v4' }] }))
+  const models = htmlOf(createElement(ModelsCard, { snap: snapshot({ providers: [{ name: 'zai', provider: 'zhipu', model: 'glm-5.2', active: true, baseUrl: 'https://api.z.ai/api/coding/paas/v4' }] }) }))
   expectMarkupContainsAll(models, ['provcard__main', '<span class="provcard__model">zai · glm-5.2</span>', 'in use', 'title="Edit zai"'])
   expect(models).not.toContain('title="Delete zai"')
 })
@@ -682,7 +688,7 @@ test('saved work with an empty transcript offers continuation instead of a new-t
 
 test('rejected session is not presented as a stopped per-project daemon', () => {
   const html = render(snapshot({ connection: 'offline', error: 'rpc -32000: Validation error for session_id: belongs to a main session from a different project' }))
-  expectMarkupContainsAll(html, ['Session belongs to another workspace', 'Workspace needs attention'])
+  expectMarkupContainsAll(html, ['This chat belongs to another folder', 'Folder needs attention'])
   expectNone(html, ['retrying automatically', 'Runtime offline'])
 })
 
@@ -863,7 +869,7 @@ test('the subagents card shows progress, each agent’s model kind, and why one 
     { key: 'c:1', title: 'R6-S6 layers review', status: 'working', model: 'gpt-6-sol', providerProfile: 'codex', reasoningEffort: 'high' },
     { key: 'c:2', title: 'R6-S8 CI review', status: 'completed' },
   ] }))
-  expectMarkupContainsAll(html, ['Running 3 agents…', 'role="progressbar"', 'codex/gpt-6-sol[high]', 'Subagent provider request failed', '>Subagent provider request failed</span>'])
+  expectMarkupContainsAll(html, ['Running 3 agents…', 'role="progressbar"', '>GPT-6 Sol<', 'Subagent provider request failed', '>Subagent provider request failed</span>'])
   expect(html.indexOf('R6-S6 layers review')).toBeLessThan(html.indexOf('S02 eSurge review'))
   expect(html.indexOf('S02 eSurge review')).toBeLessThan(html.indexOf('R6-S8 CI review'))
 })

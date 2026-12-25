@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import { pageIsInactive, subscribePerfPaused, usePerfPaused } from './pageVisibility.js'
 import { compactTokens, costLabel, modelUsageSummary, parseUsageReport, resetIn, usd, usageSourceLabel, windowLabel, windowNote, type ModelUsageView, type UsageProfileView, type UsageReportView } from '../../auth/usageView.js'
+import { useShowsAgentChoices } from './agentChoices.js'
 import { desktopCall } from './desktopRpc.js'
 import { Icon } from './Icon.js'
 import { AntigravityLoginDialog } from './AcpRuntimePicker.js'
 import { RuntimeBrandIcon } from './BrandMark.js'
-import { TaskModelsView, useTaskModels, type AgentUsage } from './TaskModels.js'
+import { cloudLeads, TaskModelsView, useTaskModels, type AgentUsage } from './TaskModels.js'
 import type { AcpSessionBinding, Snapshot } from './store.js'
 
 const REFRESH_MS = 60_000, AGY_REFRESH_MS = 5 * REFRESH_MS, MISSING_AGY_MSG = 'The official agy CLI is needed on this host to read plan limits.'
@@ -139,7 +140,9 @@ function UsageWorkspace({ snap }: { snap: Snapshot }): ReactElement {
   const [view, setView] = useState<UsageView>('Overview'), [report, setReport] = useState<UsageReportView | null>(null), [plans, setPlans] = useState<AgentPlans>({}), [agy, setAgy] = useState<PlanState>({})
   const [loginOpen, setLoginOpen] = useState(false), [error, setError] = useState(''), [loading, setLoading] = useState(false), [now, setNow] = useState(() => Date.now()), [revision, setRevision] = useState(0)
   const request = useRef(0), nextCheck = useRef(0), checking = useRef(0), online = snap.connection === 'online', task = useTaskModels(snap, revision), binding = activeAgent(snap)
-  const ids = companions.filter(id => (binding?.agent_id === id && binding.provider === id) || snap.acpAgents?.some(a => a.id === id && a.available && a.provider === id)).join(',')
+  // Other agents' own limits matter only to someone who runs chats with them.
+  const agents = useShowsAgentChoices()
+  const ids = companions.filter(id => (binding?.agent_id === id && binding.provider === id) || agents && snap.acpAgents?.some(a => a.id === id && a.available && a.provider === id)).join(',')
   const hasAgy = ids.split(',').includes('antigravity'), paused = usePerfPaused(), checkActive = online && hasAgy && !paused && view === 'Overview' && !loginOpen
   const checkAgy = useCallback(async (refresh = false) => {
     if (!online || !hasAgy || (!refresh && Date.now() < nextCheck.current)) return
@@ -150,7 +153,7 @@ function UsageWorkspace({ snap }: { snap: Snapshot }): ReactElement {
     setAgy(p => res.error && !res.canSignIn && !res.needsCli && p.plan ? { ...res, plan: p.plan } : res); setNow(Date.now())
   }, [snap.sessionKey, online, hasAgy])
   useEffect(() => { if (!checkActive) return; void checkAgy(); const t = setInterval(() => { if (!pageIsInactive()) void checkAgy() }, REFRESH_MS); return () => clearInterval(t) }, [checkActive, checkAgy])
-  const missingAgy = snap.acpAgents?.some(a => a.id === 'antigravity' && a.provider === 'antigravity' && !a.available)
+  const missingAgy = agents && snap.acpAgents?.some(a => a.id === 'antigravity' && a.provider === 'antigravity' && !a.available)
   const agentPlans = hasAgy ? { ...plans, antigravity: { ...agy, ...(online ? { signIn: () => setLoginOpen(true) } : {}) } } : missingAgy ? { ...plans, antigravity: { needsCli: true, error: MISSING_AGY_MSG } } : plans
   const load = useCallback(async (refresh: boolean) => {
     if (refresh) setRevision(c => c + 1)
@@ -174,7 +177,7 @@ function UsageWorkspace({ snap }: { snap: Snapshot }): ReactElement {
     {view === 'Overview' && <>
       {!binding && activeProfile && <ul className="usage-plans"><ProfileCard profile={activeProfile} now={now} /></ul>}
       <AgentOverview binding={binding} usage={task?.acp} plans={agentPlans} now={now} />
-      {(!binding || !!task?.models.length) && <TaskModelsView task={task} hybrid={snap.runMode?.mode === 'hybrid'} />}
+      {(!binding || !!task?.models.length) && <TaskModelsView task={task} hybrid={snap.runMode?.mode === 'hybrid'} cloudLeads={cloudLeads(snap)} />}
       {!binding && !activeProfile && !task && !ids && <p className="usage__empty">{loading ? 'Checking usage…' : 'Choose an account or agent to see usage.'}</p>}
     </>}
     {view === 'Accounts' && <section className="usage__section" aria-label="Xerxes accounts">

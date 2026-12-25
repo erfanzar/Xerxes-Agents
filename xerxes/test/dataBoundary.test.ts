@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { afterEach, expect, test } from 'bun:test'
 
 import { ValidationError } from '../src/core/errors.js'
+import { HYBRID_BOUNDARY, HYBRID_BOUNDARY_DEFAULTS } from '../src/daemon/runMode.js'
 import { DataBoundaryError, type OutboundRequestSummary } from '../src/security/boundaryTypes.js'
 import { DataBoundary, boundaryPermissionPort, deriveDataTrust, parseDataBoundaryConfig } from '../src/security/dataBoundary.js'
 import { DisclosureLog } from '../src/security/disclosureLog.js'
@@ -199,4 +200,37 @@ test('outbound gate off sends without logging; approval errors are logged and pr
   expect(await off.check(summary())).toEqual({ allow: true, decision: 'sent' }); expect(log.read()).toEqual([])
   await expect(boundary(root).outboundGate({ approve: async () => { throw new Error('aborted') }, log }).check(summary())).rejects.toThrow('aborted')
   expect(log.read()[0]?.decision).toBe('denied')
+})
+
+test('one local agent can send a cloud lead only a few short replies, and reading one again costs nothing', () => {
+  const b = new DataBoundary(parseDataBoundaryConfig({ data_boundary: 'hybrid', boundary: { private_paths: ['**'], cloud_results: 'summary', summary_max_bytes: 1000 } }, {}), '/tmp/x')
+  const send = (id: string, text: string) => { b.markTainted(id, 'read a file'); return b.filterSubagentResult(text, { childAgentId: id, childTrust: 'local', parentTrust: 'cloud' }) }
+  // Polled while it is still being written, then again when it is done.
+  expect(send('a', 'x'.repeat(400)).forwardedBytes).toBe(400)
+  expect(send('a', 'x'.repeat(5000)).forwardedBytes).toBe(1000)
+  expect(send('a', 'x'.repeat(5000)).forwardedBytes).toBe(1000)
+  expect(send('a', 'y'.repeat(5000)).forwardedBytes).toBe(1000)
+  expect(send('a', 'z'.repeat(5000)).forwardedBytes).toBe(1000)
+  const last = send('a', 'w'.repeat(5000))
+  expect(last.forwardedBytes).toBe(0); expect(last.text).toContain('has sent all it may'); expect(last.text).not.toContain('ww')
+  expect(send('b', 'v'.repeat(10)).forwardedBytes).toBe(10)
+})
+
+test('Hybrid saved by an earlier build follows today\'s rules, and a boundary written by hand is left alone', () => {
+  const saved = { private_paths: ['**'], cloud_results: 'summary', approve_outbound: 'off' }
+  const read = (boundary: Record<string, unknown>, data_boundary = 'hybrid') => parseDataBoundaryConfig({ data_boundary, boundary }, {})
+  expect(read(saved)).toMatchObject({ readOnlyInputs: false, outputDir: '.', summaryMaxBytes: 3000, cloudResults: 'summary' })
+  expect(read({ ...saved, cloud_results: 'withhold' })).toMatchObject({ readOnlyInputs: false, cloudResults: 'withhold' })
+  expect(new DataBoundary(read(saved), '/tmp/x').toolDisposition({ function: { name: 'WriteFile', arguments: { file_path: 'sales.csv', content: 'x' } } }, { trust: 'local', agentId: 'w' })).toBeUndefined()
+  for (const own of [{ ...saved, read_only_inputs: true }, { ...saved, summary_max_bytes: 8000, output_dir: 'out', read_only_inputs: true }, { ...saved, private_paths: ['data/**'] }, { ...saved, approve_outbound: 'every' }])
+    expect(read(own)).toMatchObject({ readOnlyInputs: true, outputDir: 'out', summaryMaxBytes: 8000 })
+  expect(read(saved, 'cloud')).toMatchObject({ readOnlyInputs: true })
+})
+
+test('in Hybrid a local agent creates and edits files in the chat folder, and the cloud lead touches none', () => {
+  const b = new DataBoundary(parseDataBoundaryConfig({ data_boundary: 'hybrid', boundary: { ...HYBRID_BOUNDARY_DEFAULTS, ...HYBRID_BOUNDARY } }, {}), '/tmp/x')
+  const write = (trust: 'local' | 'cloud') => b.toolDisposition({ function: { name: 'WriteFile', arguments: { file_path: 'report.md', content: 'x' } } }, { trust, agentId: 'worker' })
+  expect(write('local')).toBeUndefined(); expect(write('cloud')).toBe('deny')
+  expect(b.toolDisposition({ function: { name: 'ReadFile', arguments: { file_path: 'invoice.pdf' } } }, { trust: 'cloud' })).toBe('deny')
+  expect(b.leadInstruction('cloud')).toContain('in the folder of the chat'); expect(b.leadInstruction('cloud')).not.toContain('inputs are read-only')
 })

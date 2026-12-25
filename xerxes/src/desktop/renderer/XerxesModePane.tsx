@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 /**
- * The Xerxes agent's own choices in the model menu: Private, Hybrid or Cloud,
+ * The Xerxes agent's own choices in the model menu: Local, Hybrid or Cloud,
  * who leads Hybrid, and which model each role runs. An external agent (Claude
  * Code, Codex, Antigravity) has no modes: its pane lists its own models. The
  * mode applies to new tasks across the app, as in Settings, so the pane says
@@ -17,7 +17,7 @@ import { store, type Snapshot } from './store.js'
 import type { HybridLeadName, RunModeName } from './types.js'
 
 const MODES: ReadonlyArray<{ readonly mode: RunModeName; readonly label: string; readonly detail: string }> = [
-  { mode: 'private', label: 'Private', detail: 'The local model does everything; nothing leaves' },
+  { mode: 'private', label: 'Local', detail: 'The local model does everything; nothing leaves' },
   { mode: 'hybrid', label: 'Hybrid', detail: 'Local and cloud models together' },
   { mode: 'cloud', label: 'Cloud', detail: 'A cloud model does the work' },
 ]
@@ -40,7 +40,7 @@ export function XerxesModePane({ snap, localName, cloudName }: {
   if (!view) return null
   const busy = snap.runModeSaving || snap.turnActive
   const machine = localMachineLabel()
-  const lead: HybridLeadName = view.lead ?? 'local'
+  const lead: HybridLeadName = view.lead ?? 'cloud'
   const cloud = cloudName || 'the cloud model'
 
   // A mode that still needs a step (setting up the local model, choosing a cloud model) goes to Settings.
@@ -50,7 +50,7 @@ export function XerxesModePane({ snap, localName, cloudName }: {
     })
   }
 
-  const appliesWhen = 'Applies to new tasks; Xerxes restarts once it is idle.'
+  const appliesWhen = 'Applies to all chats, once no work is running.'
   return (
     <div className="t3-mpop__xerxes" data-xerxes-modes="true">
       <div className="t3-mpop__col-head">

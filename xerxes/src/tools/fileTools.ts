@@ -14,7 +14,8 @@ import type { FileToolContext } from './fileState.js'
 import { fileStateTracker, guardedCreateAsync, guardedWriteAsync, recordedAppendAsync, recordFileRead, withStaleNotice } from './fileState.js'
 import { GitignoreMatcher } from './gitignore.js'
 import { optionalBoolean, optionalInteger, optionalNullableInteger, optionalString, requireRange, requiredString, requiredText } from './inputs.js'
-import { BINARY_SNIFF_BYTES, binaryFileHint, extractOfficeText, looksBinary, officeTextKind, type OfficeTextKind } from './officeText.js'
+import { BINARY_SNIFF_BYTES, binaryFileHint, documentTextKind, extractOfficeText, looksBinary, type DocumentTextKind } from './officeText.js'
+import { PdfTextError, pdfTextView, readPdfText } from './pdfText.js'
 import { isDirectory, isEnoent, pathExists, WorkspacePathError, WorkspacePathResolver } from './pathSafety.js'
 import { sBool, sEnum, sInt, sStr, toolDef } from './schemaKit.js'
 import { discoverRelatedTests } from './testDiscovery.js'
@@ -46,7 +47,7 @@ export function readSizeRefusal(size: number, wholeFile: boolean, names: { reado
 
 export const READ_FILE_DEFINITION: ToolDefinition = toolDef(
   'ReadFile',
-  `Read text lines from a workspace file. Supports UTF-8 and extracted .docx or .pptx text. Other binary files are refused with a hint. file_path is workspace-relative; an absolute path inside the workspace also resolves, anything outside it is refused. Default output is the file text verbatim with no line-number prefix, so it can be pasted straight back into FileEditTool old_string. Defaults to ${DEFAULT_READ_LINE_LIMIT} lines from offset 0 and reports the offset to continue from; limit=-1 means a deliberate whole-file read. One call returns at most ${MAX_READ_WINDOW_CHARS} characters; a whole-file read (limit=-1) of a file over ${DEFAULT_MAX_READ_FILE_BYTES} bytes is refused, so read a large file in windows (any size up to ${MAX_WINDOWED_READ_FILE_BYTES} bytes). Both are errors, not truncation. A file with very long lines (minified bundles, single-line JSON, lockfiles) can exceed the character ceiling even at limit=1 because it is one line: locate what you need with GrepTool, or set max_chars to cap the return. A missing file is a normal recoverable outcome — confirm the path with GlobTool instead of retrying the same read. A directory is not readable here; use ListDir.`,
+  `Read text lines from a workspace file. Supports UTF-8 and extracted .pdf, .docx or .pptx text. Other binary files are refused with a hint. file_path is workspace-relative; an absolute path inside the workspace also resolves, anything outside it is refused. Default output is the file text verbatim with no line-number prefix, so it can be pasted straight back into FileEditTool old_string. Defaults to ${DEFAULT_READ_LINE_LIMIT} lines from offset 0 and reports the offset to continue from; limit=-1 means a deliberate whole-file read. One call returns at most ${MAX_READ_WINDOW_CHARS} characters; a whole-file read (limit=-1) of a file over ${DEFAULT_MAX_READ_FILE_BYTES} bytes is refused, so read a large file in windows (any size up to ${MAX_WINDOWED_READ_FILE_BYTES} bytes). Both are errors, not truncation. A file with very long lines (minified bundles, single-line JSON, lockfiles) can exceed the character ceiling even at limit=1 because it is one line: locate what you need with GrepTool, or set max_chars to cap the return. A missing file is a normal recoverable outcome — confirm the path with GlobTool instead of retrying the same read. A directory is not readable here; use ListDir.`,
   {
     file_path: sStr('Workspace-relative file path.'),
     offset: sInt('Zero-based line offset.', { default: 0 }),
@@ -178,9 +179,10 @@ export async function readFile(inputs: JsonObject, paths: WorkspacePathResolver,
   const target = await paths.resolveReadable(filePath)
   const fileInfo = await requireRegularFileStats(target, filePath)
   const anchors = optionalBoolean(inputs, 'anchors', false)
-  const tooLarge = readSizeRefusal(fileInfo.size, anchors || limit === -1, { tool: 'ReadFile', window: 'offset and limit' })
+  const documentKind = documentTextKind(target)
+  // A document's size says little about its text, which has its own ceiling.
+  const tooLarge = readSizeRefusal(fileInfo.size, anchors || (limit === -1 && documentKind !== 'pdf'), { tool: 'ReadFile', window: 'offset and limit' })
   if (tooLarge) throw new ValidationError('file_path', tooLarge, filePath)
-  const documentKind = officeTextKind(target)
   if (anchors && (offset !== 0 || documentKind !== undefined || fileInfo.size > 4 * MAX_READ_WINDOW_CHARS)) {
     throw new ValidationError('anchors', 'requires a complete small UTF-8 text file at offset=0; otherwise use ordinary reads', true)
   }
@@ -226,20 +228,29 @@ export async function readFile(inputs: JsonObject, paths: WorkspacePathResolver,
   return selected + notice
 }
 
+/** The last PDF read, so that paging through a long one does not extract it again for every window. */
+let lastPdf: { readonly key: string; readonly view: { readonly text: string; readonly note: string } } | undefined
+async function pdfDocument(target: string): Promise<{ readonly text: string; readonly note: string }> {
+  const info = await stat(target), key = JSON.stringify([target, info.mtimeMs, info.size])
+  if (lastPdf?.key !== key) lastPdf = { key, view: pdfTextView(await readPdfText(target)) }
+  return lastPdf.view
+}
+
 async function readOfficeDocument(
   target: string,
   filePath: string,
-  kind: OfficeTextKind,
+  kind: DocumentTextKind,
   offset: number,
   limit: number,
   maxChars: number,
 ): Promise<string> {
-  let text: string
-  try { text = extractOfficeText(new Uint8Array(await Bun.file(target).arrayBuffer()), kind) } catch (error) {
+  let text: string, note = ''
+  try { ({ text, note } = kind === 'pdf' ? await pdfDocument(target) : { text: extractOfficeText(new Uint8Array(await Bun.file(target).arrayBuffer()), kind), note: '' }) } catch (error) {
+    if (error instanceof PdfTextError) throw new ValidationError('file_path', error.message, filePath)
     if (error instanceof OfficePackageError) throw new ValidationError('file_path', `is not a readable .${kind} document: ${error.message}`, filePath)
     throw error
   }
-  const header = `[ReadFile] Text extracted from a .${kind} document; formatting, images and comments are left out, and this view cannot be edited with FileEditTool.\n\n`
+  const header = `[ReadFile] Text extracted from a .${kind} document; formatting, images and comments are left out, and this view cannot be edited with FileEditTool.${note ? ` ${note}` : ''}\n\n`
   const effectiveMaxChars = maxChars === -1 ? -1 : Math.min(maxChars, MAX_READ_WINDOW_CHARS)
   const lines = splitLines(text)
   if (offset >= lines.length && lines.length > 0) return `[ReadFile] Offset ${offset} is past end of the extracted text (${lines.length} lines).`

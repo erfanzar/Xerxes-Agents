@@ -25,6 +25,7 @@ import { xerxesHome } from '../daemon/paths.js'
 import { isSshTarget, sshDestination } from '../daemon/sshTarget.js'
 import { sshFailure } from '../security/sshDiagnostics.js'
 import { IMAGE_DATA_CHANNEL, OPEN_EXTERNAL_CHANNEL, PROJECT_ICON_CHANNEL, chatImageRequestOf, externalUrlOf } from './chatMediaShared.js'
+import { ATTACH_FILES_CHANNEL, attachFileRequestOf } from './attachFilesShared.js'
 import { FILE_ACTION_CHANNEL, fileActionRequestOf } from './fileActionShared.js'
 import { HUB_HEALTH_STATE_EVENT } from './hubHealthShared.js'
 import { MAC_PERMISSIONS_STATE_EVENT } from './macPermissionsShared.js'
@@ -36,6 +37,7 @@ import { BrowserTab } from './main/browserTab.js'
 import { readLocalChatImage, readRemoteChatImage } from './main/chatMedia.js'
 import { cleanFolder, contextKey, contextLabel, contextScope, contextSessions, latestSessionIn, sameRemote, sessionsFor, type WorkspaceContext } from './main/contextNavigation.js'
 import { DaemonRpc } from './main/daemon.js'
+import { attachFile } from './main/attachFiles.js'
 import { performFileAction } from './main/fileActions.js'
 import { GlobalProviderAccounts } from './main/globalProviderAccounts.js'
 import { createCliRunner } from './main/hubCli.js'
@@ -56,7 +58,7 @@ import { createMacPermissions, registerMacPermissionsIpc } from './main/macPermi
 import { electronMacPermissionsPort, startCuaDriverSetup } from './main/macPermissionsPort.js'
 import { installPermissionSetup } from './main/permissionSetupWindow.js'
 import { autoInstallDisabled } from '../runtime/companionInstall.js'
-import { autoSetupCuaDriver, CUA_DRIVER_AUTO_INSTALL_ENV, resolveCuaDriverPath } from '../runtime/cuaDriverConfig.js'
+import { autoSetupCuaDriver, CUA_DRIVER_AUTO_INSTALL_ENV, resolveCuaDriverPath, screenControlOn } from '../runtime/cuaDriverConfig.js'
 import { notificationDedupKey, shouldNotify, unwrapAttentionEvent, type NotifyDecision, type NotifyTarget } from './main/notify.js'
 import { applyChromiumPerformanceSwitches, createIdleCacheTrimmer, pickEvictableBackgroundViews, planStartupSurfaces, setBoundedMapEntry } from './main/perfHygiene.js'
 import { localActiveProfile } from './main/profileSync.js'
@@ -83,9 +85,10 @@ import { windowRecovery } from './main/windowRecovery.js'
 import { WindowRoutes } from './main/windowRoutes.js'
 import { loadWindowLayout, saveWindowLayout, visibleWindowBounds, WindowLayoutRecorder, type SavedWindow } from './main/windowState.js'
 import { activateWorkspaceView, freshWorkspaceTarget } from './main/workspaceNavigation.js'
+import { isPreviewFrameUrl } from './main/previewFrames.js'
 import { packagedBuildId, shouldQuitForUpdate, writeDesktopHealth } from './main/appUpdateQuit.js'
 import { parseFreshDraft, type FreshDraft } from './freshTask.js'
-import { loadDesktopWorkspace, localDesktopWorkspaces, rememberDesktopWorkspace, removeDesktopWorkspace, saveDesktopWorkspace } from './main/workspaceSettings.js'
+import { localDesktopWorkspaces, openDesktopWorkspace, rememberDesktopWorkspace, removeDesktopWorkspace, saveDesktopWorkspace } from './main/workspaceSettings.js'
 
 sanitizeTmpdirEnv()
 sanitizeDesktopInheritedEnv()
@@ -173,7 +176,7 @@ async function speechModelAction(action: string): Promise<SpeechModelState> {
   else if (action !== 'model-state') throw new Error('Unknown speech model action')
   return speechModel.state()
 }
-const loadWorkspace = (): string | null => loadDesktopWorkspace(workspaceFile())
+const loadWorkspace = (): string | null => openDesktopWorkspace(workspaceFile())
 const fetchSessionLists = async (rpc: DaemonRpc) => {
   const [savedRows, liveRows] = await Promise.all([
     rpc.call<Record<string, unknown>>('session.list', { kind: 'main', scope: 'global', limit: 60 }),
@@ -310,9 +313,10 @@ function lockDownContents(contents: Electron.WebContents): void {
   contents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: 'deny' } })
   contents.on('will-navigate', event => event.preventDefault())
   // Sandboxed previews may run scripts, but cannot leave the offline frame
-  // through links, a meta refresh or an assignment to window.location.
+  // through links, a meta refresh or an assignment to window.location. Chromium's
+  // own PDF viewer is the one exception: it loads each page into a frame of its own.
   contents.on('will-frame-navigate', event => {
-    if (!event.isMainFrame && !/^(?:blob:|about:(?:blank|srcdoc)$)/i.test(event.url)) event.preventDefault()
+    if (!event.isMainFrame && !isPreviewFrameUrl(event.url)) event.preventDefault()
   })
 }
 function createWindow(saved?: SavedWindow): BrowserWindow {
@@ -568,6 +572,8 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
   let hubShare: HubShareHandle | null = null, hubShareRefresher: (() => void) | null = null
   let providerForwarding: DesktopProviderForwarding | null = null, localProviderDaemon: DaemonRpc | null = null
   let accountDirectory: ProviderAccountDirectory | null = null, globalAccounts: GlobalProviderAccounts | null = null
+  /** Sign-ins waiting on the browser, by the id the page gave them. */
+  const accountLogins = new Map<string, AbortController>()
   let globalAccountsTarget: string | undefined, remoteNetwork: RemoteNetwork | null = null, browserTab: BrowserTab | null = null
   let selectedWorkspace: string | null = null, voiceRequest: AbortController | null = null
   let offlineTurnClearTimer: ReturnType<typeof setTimeout> | undefined
@@ -604,12 +610,12 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       globalAccounts = new GlobalProviderAccounts(
         new ProviderAccountRegistry(), remoteMachine ?? undefined,
         (method, args) => { if (!daemon) throw new Error('The workspace is not connected'); return daemon.call(method, args) },
-        async (_method, args, onAuthorizationUrl) => {
+        async (_method, args, onAuthorizationUrl, signal) => {
           const accountId = args?.account_id
           if (typeof accountId !== 'string' || !accountId) throw new Error('An account id is required')
           // Login is a standalone Bun helper: an app relaunch may leave an older
           // daemon running which does not know provider_account.login yet.
-          await runBunProviderAccountLogin(accountId, { onAuthorizationUrl })
+          await runBunProviderAccountLogin(accountId, { onAuthorizationUrl, ...(signal === undefined ? {} : { signal }) })
           return { ok: true }
         },
       )
@@ -1139,9 +1145,21 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       if (action === 'login' || action === 'relogin') {
         const loginId = String(params.loginId ?? '')
         if (!/^[a-f0-9-]{36}$/.test(loginId)) throw new Error('A login id is required')
-        if (action === 'relogin') return accounts.relogin(String(params.accountId ?? ''), sendAuth(loginId))
-        if (params.kind !== 'claude' && params.kind !== 'codex') throw new Error('Choose Claude or Codex')
-        return accounts.login(params.kind, String(params.label ?? ''), sendAuth(loginId))
+        const { kind } = params
+        if (action === 'login' && kind !== 'claude' && kind !== 'codex') throw new Error('Choose a Claude or ChatGPT account')
+        const stop = new AbortController()
+        accountLogins.set(loginId, stop)
+        try {
+          if (action === 'relogin') return await accounts.relogin(String(params.accountId ?? ''), sendAuth(loginId), stop.signal)
+          // A Claude account runs through Anthropic's own command-line tool, installed when it is first needed.
+          if (kind === 'claude') await ensureLocalProviderClis({ only: ['claude'], onProgress: m => console.log(m) })
+          return await accounts.login(kind as 'claude' | 'codex', String(params.label ?? ''), sendAuth(loginId), stop.signal)
+        } finally { accountLogins.delete(loginId) }
+      }
+      if (action === 'cancel-login') {
+        const stop = accountLogins.get(String(params.loginId ?? ''))
+        stop?.abort()
+        return { ok: true, cancelled: stop !== undefined }
       }
       if (action === 'copy-login-link') {
         const url = String(params.url ?? '')
@@ -1187,6 +1205,12 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
     [PROJECT_ICON_CHANNEL]: async (_e, cwd) => {
       if (!isValidDir(cwd) || /\x7f/.test(cwd)) return null
       return resolveProjectIconDataUrl(cwd, bytes => { const img = nativeImage.createFromBuffer(bytes); return img.isEmpty() ? null : img.resize({ width: 64, quality: 'good' }).toPNG() })
+    },
+    [ATTACH_FILES_CHANNEL]: async (_e, value) => {
+      const request = attachFileRequestOf(value)
+      if ('error' in request) return { ok: false, error: `Could not attach the file: ${request.error}.` }
+      if (remoteMachine) return { ok: false, error: 'This chat works on another computer over SSH, so files here cannot be attached to it yet.' }
+      return attachFile(request)
     },
     [FILE_ACTION_CHANNEL]: async (_e, value) => {
       const request = fileActionRequestOf(value)
@@ -1324,9 +1348,6 @@ void app.whenReady().then(async () => {
   protocol.handle('xerxes-voice', callModels.serve)
   app.once('before-quit', () => { void callModels.close() })
   app.setAboutPanelOptions({ applicationName: APP_NAME })
-  void ensureLocalProviderClis({ includeAgy: false, onProgress: m => console.log(m) })
-    .then(s => console.log(`Provider CLIs ready: claude=${s.claude} codex=${s.codex} agy=${s.agy}`))
-    .catch(e => console.warn('Provider CLI setup failed:', errorMessage(e)))
   const appUpdates = startAppUpdates({ settingsDirectory: xerxesHome(), version: app.getVersion(), shouldRunBackgroundCheck: isAppInteractive, targets: workspaceWebContents })
   const hubCockpit = createHubCockpit({
     runner: createCliRunner(process.env, homedir()), http: nodeHubHttp, connect: (t, h) => connectHubSocket(t, h),
@@ -1418,9 +1439,10 @@ void app.whenReady().then(async () => {
     }
     if (plans.length > 0 && plans.every(({ primary }) => Boolean(primary.remote))) void savedLocalContexts.refresh()
   } else createWorkspaceWindow(loadWorkspace())
-  // A runtime that was already running does not ask again, so the app checks at launch too.
+  // Only once the user has turned screen control on: a first launch asks for no macOS permission. A runtime that was
+  // already running does not ask again, so the app checks at launch too.
   try {
-    if (permissionSetup && autoSetupCuaDriver(driverSettings, process.env) && !autoInstallDisabled(process.env, CUA_DRIVER_AUTO_INSTALL_ENV)) {
+    if (permissionSetup && screenControlOn(xerxesHome()) && autoSetupCuaDriver(driverSettings, process.env) && !autoInstallDisabled(process.env, CUA_DRIVER_AUTO_INSTALL_ENV)) {
       void permissionSetup.request('startup').catch(error => console.error('Could not open screen-control setup:', error))
     }
   } catch (error) { console.error('Could not check the automatic screen-control setup settings:', error) }

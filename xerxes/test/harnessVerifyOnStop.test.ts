@@ -127,6 +127,42 @@ describe('verify-on-stop', () => {
     expect(unverifiedCodeEdits([exec('gone.ts')], { exists })).toEqual(['gone.ts'])
   })
 
+  const write = (file_path: string) => ({ name: 'WriteFile', inputs: { file_path }, permitted: true, result: 'ok' })
+  const shell = (inputs: Record<string, unknown>, result: unknown = { exitCode: 0 }) => ({ name: 'exec_command', inputs, permitted: true, result: JSON.stringify(result) })
+  /** What still needs a check after an edit and a command, in the folder /ws. */
+  const after = (file: string, inputs: Record<string, unknown>, result?: unknown) => unverifiedCodeEdits([write(file), shell(inputs, result)], { root: '/ws' })
+
+  test('a script that was run and worked needs no further check', () => {
+    expect(after('make_deck.py', { cmd: 'python3', args: ['make_deck.py', 'out.pptx'] })).toEqual([])
+    expect(after('make_deck.py', { cmd: 'python3 make_deck.py 2>&1 && ls' })).toEqual([])
+    expect(after('build/deck.mjs', { cmd: 'node', args: ['deck.mjs'], workdir: 'build' })).toEqual([])
+    expect(after('/ws/build/deck.mjs', { cmd: 'cd /ws/build && node deck.mjs' })).toEqual([])
+    expect(after('/ws/my files/deck.py', { cmd: 'bash', args: ['-lc', 'cd "/ws/my files" && python3 deck.py'] })).toEqual([])
+    expect(after('a.ts', { cmd: 'bun', args: ['run', 'a.ts'] })).toEqual([])
+    expect(after('run.sh', { cmd: './run.sh' })).toEqual([])
+  })
+
+  test('a command that only changes, prints or names a source file does not count as running it', () => {
+    for (const cmd of ["perl -pi -e 's/a/b/' src/app.ts", 'npx prettier --write src/app.ts', 'uvx black src/app.ts', 'python3 -m black src/app.ts', "bash -c 'cat src/app.ts'", 'sh -c "wc -l src/app.ts"',
+      'cat src/app.ts', 'node other.js src/app.ts', 'python3 src/app.ts | tail', 'python3 src/app.ts || true', 'python3 src/app.ts; echo done', 'cd "$DIR" && node src/app.ts', 'cd /elsewhere && node src/app.ts'])
+      expect(after('src/app.ts', { cmd })).toEqual(['src/app.ts'])
+    // Another file of the same name, a failed run, and an edit after the run.
+    expect(after('src/auth/index.js', { cmd: 'node index.js' })).toEqual(['src/auth/index.js'])
+    expect(after('a.py', { cmd: 'python3 a.py' }, { exitCode: 1 })).toEqual(['a.py'])
+    expect(unverifiedCodeEdits([write('a.py'), shell({ cmd: 'python3 a.py' }), write('a.py')], { root: '/ws' })).toEqual(['a.py'])
+  })
+
+  test('a page or a table is a document, except in a code project', () => {
+    for (const page of ['report.html', 'totals.csv', 'charts/sales.svg']) {
+      expect(unverifiedCodeEdits([write(page)], { root: '/ws', exists: p => p === '/ws/' + page })).toEqual([])
+      expect(unverifiedCodeEdits([write(page)], { root: '/ws', exists: p => p === '/ws/' + page || p === '/ws/package.json' })).toEqual([page])
+    }
+    // The chat may be in a folder inside the project, or the project inside the chat's folder.
+    expect(unverifiedCodeEdits([write('base.html')], { root: '/repo/templates', exists: p => p === '/repo/templates/base.html' || p === '/repo/manage.py' })).toEqual(['base.html'])
+    expect(unverifiedCodeEdits([write('site/index.html')], { root: '/ws', exists: p => p === '/ws/site/index.html' || p === '/ws/site/package.json' })).toEqual(['site/index.html'])
+    expect(unverifiedCodeEdits([write('page.html')])).toEqual(['page.html'])
+  })
+
   test('unverifiedCodeEdits ignores failed edits and reads patch paths', () => {
     expect(unverifiedCodeEdits([{ name: 'WriteFile', inputs: { file_path: 'a.ts' }, permitted: true, result: 'Tool execution failed: nope' }])).toEqual([])
     expect(unverifiedCodeEdits([{ name: 'ApplyPatchTool', inputs: { patch: '*** Begin Patch\n*** Update File: src/x.ts\n@@\n-a\n+b\n*** End Patch' }, permitted: true, result: 'ok' }])).toEqual(['src/x.ts'])

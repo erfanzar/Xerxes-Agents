@@ -33,9 +33,12 @@ import { voiceChatTarget } from './voiceSession.js'
 import { Dictation, voiceHint, type DictationControl, type VoicePhase } from './Dictation.js'
 import { RefineDraft } from './RefineDraft.js'
 import { ComposerAttachment, ComposerSend } from './ComposerSend.js'
+import { chatLocalSource, chatModelName } from './modeChoice.js'
+import { localMachineLabel } from './runModeView.js'
 import { profileAvailable } from './profileClient.js'
 import { insertSpeech as commitSpeech } from './promptSpeech.js'
-import { draftKey, readDraft, readDraftImages, updateDraftImages, transitionDraft, writeDraft, acceptedDraft, queueDraft, flushDraft } from './drafts.js'
+import { MAX_ATTACHED_FILES, withAttachedFiles, type AttachedFile } from '../attachFilesShared.js'
+import { draftKey, readDraft, readDraftFiles, readDraftImages, updateDraftFiles, updateDraftImages, transitionDraft, writeDraft, acceptedDraft, queueDraft, flushDraft } from './drafts.js'
 import type { TaskTemplate } from '../freshTask.js'
 import { CHAT_MIN_WIDTH, PANEL_SIZES, REVIEW_LIST_SIZE, PanelDivider, panelWidthOf, usePanelLayout, vibesPanelLayout } from './layout.js'
 import { handleDialogEscape, useDialogFocus } from './dialogFocus.js'
@@ -75,7 +78,9 @@ import { ErrorBoundary } from './ErrorBoundary.js'
 import { FindBar } from './FindBar.js'
 import { ElapsedClock } from './ElapsedClock.js'
 import { Shortcuts } from './Shortcuts.js'
-import { FirstRunSetup } from './Setup.js'
+import { LocalSetupStrip } from './LocalSetupStrip.js'
+import { SimpleModelMenu, useSimpleMenu } from './SimpleModelMenu.js'
+import { Welcome } from './Welcome.js'
 import { ModelSplitChip } from './TaskModels.js'
 import { RemoteWorkspaceGate } from './RemoteWorkspaceGate.js'
 import { DesktopNavigation, DesktopSheet, DesktopPage, DesktopRail, desktopPageTitle, RAIL_PANELS, useDesktopNavigation, useVibesStyle, workspaceFilePath, type DesktopPageName, type DesktopPanel, type RailPanel } from './DesktopPanels.js'
@@ -142,7 +147,7 @@ const announcerMessageOf = (snap: Snapshot): string =>
   : snap.turnActive ? 'Working'
   : snap.submissionPending ? 'Starting'
   : snap.failed ? `Turn failed: ${snap.failed.error}`
-  : snap.connection === 'offline' ? 'Disconnected from the workspace runtime'
+  : snap.connection === 'offline' ? 'Reconnecting to Xerxes'
   : snap.turnCount > 0 ? 'Finished' : ''
 
 function Announcer({ snap }: { snap: Snapshot }): ReactElement {
@@ -355,7 +360,8 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   const vibesStyle = useVibesStyle()
   const layout = vibesStyle ? vibesPanelLayout(storedLayout) : storedLayout
   const inbox = useThreadInbox()
-  const [inlineDetailsHidden, setInlineDetailsHidden] = useState(false)
+  // Until someone chooses, the details card shows for a repository and stays out of the way in a plain folder.
+  const [inlineDetailsChoice, setInlineDetailsChoice] = useState<boolean | null>(null), inlineDetailsHidden = inlineDetailsChoice === null ? !snap.branch : !inlineDetailsChoice
   const [detailsPopoverOpen, setDetailsPopoverOpen] = useState(false)
   const [terminalDrawerOpen, setTerminalDrawerOpen] = useState(false)
   const [terminalDrawerHeight, setTerminalDrawerHeight] = useState<number>(loadTerminalDrawerHeight)
@@ -433,7 +439,7 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   const toggleTerminalDrawer = () => setTerminalDrawerOpen(v => !v)
   const toggleDetails = () => {
     if (!canShowDetails) return
-    if (detailsMode === 'inline') setInlineDetailsHidden(v => !v)
+    if (detailsMode === 'inline') setInlineDetailsChoice(inlineDetailsHidden)
     else setDetailsPopoverOpen(v => !v)
   }
   const toggleSidebar = () => narrow ? setNarrowNavigation(v => !v) : setLayout({ sidebarHidden: !focused })
@@ -530,7 +536,7 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   return (
     <DesktopNavigation.Provider value={navigate}><WidgetSessionContext.Provider value={snap.sessionKey}><WidgetOpenArtifactContext.Provider value={openWidgetArtifact}><ActivityVisible.Provider value={rail === 'activity'}><WindowChrome.Provider value={chrome}>
     <div className={`app atelier${trafficLights ? '' : ' app--no-traffic-lights'}${focused ? ' atelier--focus' : ''}${narrow ? ' app--narrow' : ''}`} style={{ '--sidebar-width': `${layout.sidebarWidth}px`, '--inspector-width': `${panelWidth}px` } as React.CSSProperties}>
-      <FirstRunSetup snap={snap} />
+      <Welcome snap={snap} />
       <LiveVoiceHost requests={<VoiceRequests snap={snap} />}>
       <div className="app__body" data-context-full={contextFull || undefined} data-review={(rail === 'review' && contextFull) || undefined}>
         <Sidebar snap={snap} page={page} />
@@ -634,7 +640,7 @@ function RuntimeStatus({ snap, compact = false, iconOnly = false }: { snap: Pick
   const [expanded, setExpanded] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null)
   const busy = snap.runtimeUpdate === 'checking' || snap.runtimeUpdate === 'restarting'
-  const label = snap.noWorkspace ? snap.storageScope?.startsWith('ssh:') ? 'SSH connection' : 'Choose workspace' : busy ? 'Updating runtime…' : snap.runtimeUpdate === 'waiting' ? snap.runtimeUpdateMessage?.includes('goal round') ? 'Update after this goal round' : 'Update waiting for idle' : snap.connection === 'offline' ? connectionFailureKind(snap.error) === 'transport' ? 'Runtime offline' : 'Workspace needs attention' : snap.connection === 'connecting' ? 'Connecting…' : snap.daemonWarning ? 'Runtime update available' : 'Connected'
+  const label = snap.noWorkspace ? snap.storageScope?.startsWith('ssh:') ? 'SSH connection' : 'Choose workspace' : busy ? snap.runtimeUpdateMessage === 'Switching…' ? 'Switching…' : 'Updating…' : snap.runtimeUpdate === 'waiting' && snap.runtimeUpdateMessage?.startsWith('Saved.') ? 'Switching modes soon' : snap.runtimeUpdate === 'waiting' ? snap.runtimeUpdateMessage?.includes('goal round') ? 'Update after this goal round' : 'Update waiting for idle' : snap.connection === 'offline' ? connectionFailureKind(snap.error) === 'transport' ? 'Reconnecting…' : 'Folder needs attention' : snap.connection === 'connecting' ? 'Connecting…' : snap.daemonWarning ? 'Update ready' : 'Connected'
   useLayoutEffect(() => {
     if (!expanded) return
     const place = () => {
@@ -680,7 +686,7 @@ function RuntimeStatus({ snap, compact = false, iconOnly = false }: { snap: Pick
 function WorkspaceTrigger({ snap, className, children, newThread = false, showCaret = true }: { snap: Snapshot; className: string; children: React.ReactNode; newThread?: boolean; showCaret?: boolean }): ReactElement {
   const name = workspaceLabel(snap.cwd) || 'No workspace'
   return <button type="button" className={className} data-workspace-trigger="" aria-expanded={snap.wsMenuOpen} aria-label={`Switch workspace, ${name}`} aria-haspopup="dialog"
-    title={newThread ? 'Choose a workspace for this new thread' : snap.cwd ? `${snap.cwd} (switch workspace)` : 'Choose workspace'} disabled={snap.workspaceBusy}
+    title={newThread ? 'Choose a folder for this new chat' : snap.cwd ? `${snap.cwd} (switch workspace)` : 'Choose workspace'} disabled={snap.workspaceBusy}
     onClick={e => { e.currentTarget.focus({ preventScroll: true }); store.openWorkspaceMenu(newThread ? 'new-thread' : 'switch') }}>
     {children}{showCaret && <Icon name="caretDown" size={10} />}
   </button>
@@ -717,7 +723,7 @@ function WorkspaceMenu({ snap }: { snap: Snapshot }): ReactElement {
   const matches = choices.filter(item => `${item.host} ${item.cwd}`.toLowerCase().includes(needle))
   return <>
     <div className="backdrop backdrop--clear" onClick={() => store.closeWorkspaceMenu()} />
-    <div className="wsmenu" ref={menu} role="dialog" aria-label={newThread ? 'Choose workspace for new thread' : 'Switch workspace'} aria-modal="true" onKeyDown={e => {
+    <div className="wsmenu" ref={menu} role="dialog" aria-label={newThread ? 'Choose a folder for the new chat' : 'Switch workspace'} aria-modal="true" onKeyDown={e => {
       if (e.nativeEvent.isComposing) return
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); store.closeWorkspaceMenu(); return }
       if (e.key === 'Enter' && e.target === input.current) { e.preventDefault(); menu.current?.querySelector<HTMLButtonElement>('.wsmenu__list button.wsrow')?.click(); return }
@@ -733,7 +739,7 @@ function WorkspaceMenu({ snap }: { snap: Snapshot }): ReactElement {
         {matches.length > 0 && <div className="cap wsmenu__cap">Recent workspaces</div>}
         {matches.map(choice => {
           const { cwd, host } = choice
-          return <button key={`${host}\0${cwd}`} type="button" className="wsrow" title={`${newThread ? 'New thread in' : 'Switch to'} ${cwd} · ${host}`} onClick={() => void store.selectWorkspace(choice)}>
+          return <button key={`${host}\0${cwd}`} type="button" className="wsrow" title={`${newThread ? 'New chat in' : 'Switch to'} ${cwd} · ${host}`} onClick={() => void store.selectWorkspace(choice)}>
             <Icon name="folder" size={15} /><span className="wsrow__main"><span className="wsrow__t">{workspaceLabel(cwd) || cwd}</span><span className="wsrow__s">{host} · {cwd}</span></span>
           </button>
         })}
@@ -959,7 +965,7 @@ const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
   const activeProvider = activeExternal ? activeExternal.provider : ('xerxes' as const)
   const currentHost = snap.contextHost ?? hostOfScope(snap.storageScope) ?? THIS_MAC
   const currentRow: Snapshot['live'][number] | null = snap.currentId ? {
-    id: snap.currentId, key: snap.sessionKey || snap.currentId, title: snap.currentTitle || 'New task',
+    id: snap.currentId, key: snap.sessionKey || snap.currentId, title: snap.currentTitle || 'New chat',
     status: snap.approval || (snap.question && snap.question.replyState !== 'reviewing') ? 'waiting' : snap.turnActive ? 'working' : snap.turnFailed ? 'failed' : 'idle',
     age: snap.turnActive ? elapsedOf(snap.turnSeconds, true) : '',
     ...(snap.turnActive && snap.turnStartedAt != null ? { turnStartedAt: snap.turnStartedAt } : {}),
@@ -1177,7 +1183,7 @@ function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap
   const fleet = useMemo(() => activityFleetRows(snap.fleet, snap.blocks), [snap.fleet, snap.blocks])
   const agentRow = agent ? fleet.find(r => r.id === agent || r.agentDetails?.requestKey === agent) : undefined
   const working = useMemo(() => fleet.filter(r => agentState(r.status).priority < 2).length, [fleet])
-  const taskTitle = snap.currentTitle || (snap.connection === 'online' ? 'New thread' : 'Not connected')
+  const taskTitle = snap.currentTitle || (snap.connection === 'online' ? 'New chat' : 'Not connected')
   const projectLabel = workspaceLabel(snap.cwd)
   const [renamingTitle, setRenamingTitle] = useState(false), [titleDraft, setTitleDraft] = useState(taskTitle)
   useEffect(() => { setRenamingTitle(false); setTitleDraft(taskTitle) }, [snap.currentId, taskTitle])
@@ -1225,9 +1231,9 @@ function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap
             <nav className="t3-breadcrumb" aria-label="Workspace breadcrumb">
               {projectCrumb}
               {renamingTitle ? (
-                <input className="t3-breadcrumb__rename" autoFocus spellCheck={false} aria-label="Rename thread" value={titleDraft} onChange={e => setTitleDraft(e.target.value)} onBlur={commitTitleRename} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); commitTitleRename() } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setRenamingTitle(false); setTitleDraft(taskTitle) } }} />
+                <input className="t3-breadcrumb__rename" autoFocus spellCheck={false} aria-label="Rename chat" value={titleDraft} onChange={e => setTitleDraft(e.target.value)} onBlur={commitTitleRename} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); commitTitleRename() } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setRenamingTitle(false); setTitleDraft(taskTitle) } }} />
               ) : <>
-                <button type="button" className="chat__title t3-breadcrumb__thread" title={snap.currentId ? 'Double-click to rename thread' : undefined} onDoubleClick={() => { if (snap.currentId) { setTitleDraft(taskTitle); setRenamingTitle(true) } }} onContextMenu={e => { if (!snap.currentId) return; e.preventDefault(); store.openSessionMenu({ id: snap.currentId, key: snap.sessionKey || snap.currentId, title: taskTitle }, e.clientX, e.clientY) }}><span className="t3-breadcrumb__thread-text">{taskTitle}</span></button>
+                <button type="button" className="chat__title t3-breadcrumb__thread" title={snap.currentId ? 'Double-click to rename chat' : undefined} onDoubleClick={() => { if (snap.currentId) { setTitleDraft(taskTitle); setRenamingTitle(true) } }} onContextMenu={e => { if (!snap.currentId) return; e.preventDefault(); store.openSessionMenu({ id: snap.currentId, key: snap.sessionKey || snap.currentId, title: taskTitle }, e.clientX, e.clientY) }}><span className="t3-breadcrumb__thread-text">{taskTitle}</span></button>
                 {snap.currentId && <button type="button" className="t3-icon-btn t3-breadcrumb__actions" aria-label="Thread actions" aria-haspopup="menu" title="Thread actions" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); store.openSessionMenu({ id: snap.currentId, key: snap.sessionKey || snap.currentId, title: taskTitle }, r.left, r.bottom + 4) }}><T3Icon name="chevronDown" size={12} /></button>}
               </>}
             </nav>
@@ -1518,7 +1524,8 @@ function CompactWelcome({ snap }: { snap: Snapshot }): ReactElement {
 function DesktopWelcomeIntro({ snap }: { snap: Snapshot }): ReactElement {
   const notices = snap.blocks.filter(b => b.kind === 'notice'), project = snap.cwd ? workspaceLabel(snap.cwd) : ''
   return <div className="welcome__desk">
-    <h1 className="welcome__wordmark">{project
+    {/* The folder a first launch makes carries the app's own name, which says nothing about the work. */}
+    <h1 className="welcome__wordmark">{project === 'Xerxes' ? 'What should we work on?' : project
       ? <>What should we work on in <WorkspaceTrigger snap={snap} newThread showCaret={false} className="welcome__project">{project}</WorkspaceTrigger>?</>
       : 'What are we working on?'}</h1>
     {!project && <p className="welcome__hint">Choose a project or start a task below</p>}
@@ -1526,7 +1533,16 @@ function DesktopWelcomeIntro({ snap }: { snap: Snapshot }): ReactElement {
   </div>
 }
 
+/** Work that needs nothing but a document, or nothing at all. `file` asks for the document first. */
+interface ExampleTask { readonly label: string; readonly prompt: string; readonly file: boolean }
+const EXAMPLE_TASKS: readonly ExampleTask[] = [
+  { label: 'Summarize a document…', prompt: 'Summarize this document. Start with the main point, then list what matters most and anything that needs a decision.', file: true },
+  { label: 'Turn a spreadsheet into a report…', prompt: 'Read this spreadsheet and write a one-page report as a PDF: the main numbers, what changed, and one chart.', file: true },
+  { label: 'Write a one-page brief', prompt: 'Write a one-page brief as a Word document about ', file: false },
+]
+
 function WelcomeTasks({ snap }: { snap: Snapshot }): ReactElement {
+  const simple = useSimpleMenu(snap)
   const resumable = workspaceTasks(snap).map(row => ({ row, state: agentState(row.status) })).filter(({ state }) => state.priority < 2).sort((a, b) => b.state.priority - a.state.priority).slice(0, 4)
   return <div className="welcome--dispatch welcome__next">
     <div className="welcome__context" role="group" aria-label="Where this task runs">
@@ -1536,6 +1552,7 @@ function WelcomeTasks({ snap }: { snap: Snapshot }): ReactElement {
         {snap.permissionMode && !isExternalAcpBinding(snap.acpBinding) && <button type="button" className="welcome__ctx welcome__ctx--btn" title="Approval policy · open settings" onClick={() => store.openSettings('permissions')}><Icon name="shield" size={13} />{permissionLabel(snap.permissionMode)}</button>}
       </span>
     </div>
+    {resumable.length === 0 && simple && <div className="welcome__ideas" role="group" aria-label="Ideas to start with">{EXAMPLE_TASKS.map(task => <button key={task.label} type="button" onClick={() => window.dispatchEvent(new CustomEvent('xerxes:example-task', { detail: task }))}><Icon name={task.file ? 'file' : 'note'} size={13} /><span>{task.label}</span></button>)}</div>}
     {resumable.length > 0 && <section className="welcome__resume" aria-label="In progress">
       <h2>In progress</h2>
       {resumable.map(({ row, state }) => <button type="button" className="resumerow" key={row.id} title={row.age} onClick={() => void store.openSession(row.id)}><span className="resumerow__dot" data-state={state.tone} aria-hidden="true" /><span className="resumerow__name">{row.title}</span><span className="resumerow__age">{state.label}</span><Icon name="chevron" size={12} /></button>)}
@@ -1551,11 +1568,11 @@ function Offline({ cwd, error }: { cwd: string; error: string | null }): ReactEl
   const kind = connectionFailureKind(error)
   return <div className="offline">
     <div className="offline__mark"><AgentOrb size={32} state={kind === 'transport' ? 'connecting' : 'breathing'} live={kind === 'transport'} /></div>
-    <h1>{kind === 'transport' ? 'Connecting to the shared daemon' : kind === 'session' ? 'Session belongs to another workspace' : 'Could not open this workspace'}</h1>
+    <h1>{kind === 'transport' ? 'Reconnecting…' : kind === 'session' ? 'This chat belongs to another folder' : 'Could not open this folder'}</h1>
     {error && <p className="connection-error" role="alert">{error}</p>}
-    <p>{kind === 'transport' ? 'Xerxes will reconnect automatically when the shared runtime is available.' : kind === 'session' ? 'Open the workspace that owns this conversation, or retry if you’ve just switched folders.' : 'Check that you can access the folder, then retry.'}</p>
-    <button type="button" className="btn" onClick={() => store.retryConnection()}><Icon name="retry" size={13} /> Retry now</button>
-    {cwd && <div className="cmd">Workspace: {cwd}</div>}
+    <p>{kind === 'transport' ? 'This usually takes a few seconds.' : kind === 'session' ? 'Open the folder it was started in, or try again if you’ve just switched folders.' : 'Check that you can access the folder, then retry.'}</p>
+    <button type="button" className="btn" onClick={() => store.retryConnection()}><Icon name="retry" size={13} /> Try again</button>
+    {cwd && <div className="cmd">Folder: {cwd}</div>}
   </div>
 }
 
@@ -2277,11 +2294,25 @@ export async function composerImages(files: Iterable<File>): Promise<ComposerIma
 export const IMAGE_ONLY_MESSAGE = 'See the attached image.'
 
 function composerSendBlock(snap: Snapshot, sending: boolean): string | undefined {
-  if (snap.connection !== 'online') return 'Waiting for workspace runtime…'
+  if (snap.connection !== 'online') return 'Connecting…'
   if (snap.compacting) return snap.compacting
   if (snap.steeringPending) return 'Steering… waiting for the current step to hand over.'
   if (snap.submissionPending || sending) return 'Sending the previous message…'
   return undefined
+}
+
+/** No model to answer: none was chosen, and none is on its way. */
+export const needsModel = (snap: Pick<Snapshot, 'runMode' | 'localSetup' | 'model' | 'acpBinding' | 'savedAcpBinding'>): boolean =>
+  snap.runMode !== null && snap.runMode.mode === null && !snap.runMode.worker && !snap.acpBinding && !snap.savedAcpBinding && !(snap.localSetup.job?.state === 'running' && snap.localSetup.then?.mode === 'private')
+
+/** Hybrid led by a cloud model, whose lead sees the pictures in a message. A chat kept on the local model has no such lead. */
+export const sendsPicturesToCloud = (snap: Pick<Snapshot, 'runMode' | 'acpBinding' | 'providers' | 'model' | 'modelLocal'>): boolean =>
+  snap.runMode?.mode === 'hybrid' && snap.runMode.lead === 'cloud' && !snap.acpBinding && !(snap.modelLocal ?? chatLocalSource(snap) !== null)
+
+/** A picture as a file, to keep it on this computer and only name it in the message. */
+const pictureFile = (img: ComposerImage): File => {
+  const type = img.mediaType || 'image/png', name = img.name && /\.\w+$/.test(img.name) ? img.name : `${img.name || 'Picture'}.${type.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'}`
+  return new File([Uint8Array.from(atob(img.data), c => c.charCodeAt(0))], name, { type })
 }
 
 function Composer({ snap }: { snap: Snapshot }): ReactElement {
@@ -2293,7 +2324,30 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
     const updated = updateDraftImages(key, update)
     if (latestDraft.current.identity.key === key) showImages(updated)
   }
-  const attach = (files: Iterable<File>) => { void composerImages(files).then(added => { if (added.length) setImages(c => [...c, ...added]) }) }
+  /** The pictures someone agreed to send to Hybrid's cloud model, or is being asked about. */
+  const [askPictures, setAskPictures] = useState(false), picturesAllowed = useRef<ReadonlySet<string>>(new Set())
+  const [files, showFiles] = useState(() => readDraftFiles(key)), [attachError, setAttachError] = useState(''), filePicker = useRef<HTMLInputElement>(null)
+  const liveFiles = useRef(files); useLayoutEffect(() => { liveFiles.current = files }, [files])
+  const setFiles = (update: (prev: AttachedFile[]) => AttachedFile[]) => {
+    const updated = updateDraftFiles(key, update)
+    if (latestDraft.current.identity.key === key) showFiles(updated)
+  }
+  const takesFiles = !isVscodeHost() && Boolean(snap.cwd) && typeof window !== 'undefined' && typeof window.xerxes?.attachFile === 'function'
+  /** Images go to the model as pictures; every other file is put in this chat's folder and named in the message. */
+  const attach = (chosen: Iterable<File>) => {
+    const all = Array.from(chosen), pictures = all.filter(f => acpSupportsImages && f.type.startsWith('image/')), others = all.filter(f => !pictures.includes(f))
+    setAttachError('')
+    if (pictures.length) void composerImages(pictures).then(added => { if (added.length) setImages(c => [...c, ...added]) })
+    if (others.length && takesFiles) attachFiles(others)
+  }
+  const attachFiles = (chosen: readonly File[]) => {
+    const others = chosen.slice(0, MAX_ATTACHED_FILES), left = chosen.length - others.length
+    void Promise.all(others.map(file => window.xerxes.attachFile!(file, snap.cwd))).then(results => {
+      const added = results.flatMap(r => r.ok ? [r.file] : []), failed = results.flatMap(r => r.ok ? [] : [r.error])
+      if (added.length) setFiles(c => [...c, ...added.filter(f => !c.some(existing => existing.path === f.path))])
+      if (latestDraft.current.identity.key === key) { setAttachError([...failed, ...(left ? [`Only the first ${MAX_ATTACHED_FILES} files were attached; ${left} ${left === 1 ? 'was' : 'were'} left out.`] : [])].join(' ')); ref.current?.focus() }
+    })
+  }
   const ref = useRef<HTMLTextAreaElement>(null), hintSeq = useRef(0), sendingDraft = useRef(false), dictation = useRef<DictationControl>(null)
   const [sending, setSending] = useState(false)
   const latestDraft = useRef({ identity: { key, workspace, sessionId: snap.currentId }, text: initialDraft, hasText, hintQuery })
@@ -2325,7 +2379,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
   useLayoutEffect(() => {
     const cur = latestDraft.current, next = { key, workspace, sessionId: snap.currentId }, prev = cur.identity; cur.identity = next
     if (prev.key === key) return
-    showImages(readDraftImages(key))
+    showImages(readDraftImages(key)); showFiles(readDraftFiles(key)); setAttachError(''); setAskPictures(false)
     hintSeq.current += 1; setHints(null); setDraft(transitionDraft(prev, next, cur.text), false); ref.current?.focus()
   }, [key, workspace, snap.currentId, setDraft])
   useLayoutEffect(() => { const flush = () => flushDraft(key); window.addEventListener('pagehide', flush); return () => { window.removeEventListener('pagehide', flush); flush() } }, [key])
@@ -2339,25 +2393,35 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
         if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { const el = ref.current; if (el) { el.focus(); el.setSelectionRange(d.length, d.length) } })
       }
     }
-    window.addEventListener('xerxes:add-context', add); window.addEventListener('xerxes:insert-command', insert); window.addEventListener('xerxes:prefill-prompt', prefill)
-    return () => { window.removeEventListener('xerxes:add-context', add); window.removeEventListener('xerxes:insert-command', insert); window.removeEventListener('xerxes:prefill-prompt', prefill) }
+    const example = (e: Event) => {
+      const task = (e as CustomEvent<ExampleTask>).detail
+      setDraft(cur => cur.trim() ? cur : task.prompt); setHints(null)
+      const el = ref.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length) }
+      if (task.file) filePicker.current?.click()
+    }
+    window.addEventListener('xerxes:example-task', example); window.addEventListener('xerxes:add-context', add); window.addEventListener('xerxes:insert-command', insert); window.addEventListener('xerxes:prefill-prompt', prefill)
+    return () => { window.removeEventListener('xerxes:example-task', example); window.removeEventListener('xerxes:add-context', add); window.removeEventListener('xerxes:insert-command', insert); window.removeEventListener('xerxes:prefill-prompt', prefill) }
   }, [])
   const send = async (mode: 'default' | 'steer' = 'default', dictated = false): Promise<void> => {
-    const live = store.getSnapshot(), draft = latestDraft.current.text, attached = liveImages.current
+    const live = store.getSnapshot(), draft = latestDraft.current.text, attached = liveImages.current, documents = liveFiles.current
     if (live.sessionKey !== snap.sessionKey || live.currentId !== snap.currentId || latestDraft.current.identity.key !== key || composerSendBlock(live, sendingDraft.current)) return
     if (mode === 'steer' && (!live.turnActive || (!dictated && speechPending))) return
     if (!dictated && dictation.current?.finishAndSend(prev => { if (prev === draft && latestDraft.current.identity.key === key && images === liveImages.current) void send(mode, true) })) return
     if (mode === 'default' && !dictated && hints && hints.items.length > 0 && wantsHints(draft)) { const item = hints.items[hints.index]; if (item) { pickHint(item); return } }
-    if (!draft.trim() && !attached.length) return
-    open(null)
+    if (!draft.trim() && !attached.length && !documents.length) return
+    // Nothing can answer yet: ask for a model and keep the message in the box.
+    if (simple && needsModel(live)) { store.openPicker(); return }
+    // Hybrid keeps files on this computer, but a picture in a message goes to the model that leads. Say so first.
+    if (sendsPicturesToCloud(live) && attached.some(img => !picturesAllowed.current.has(img.id))) { setAskPictures(true); return }
+    setAskPictures(false); open(null)
     const origin = latestDraft.current.identity, sent = draft
     writeDraft(origin.key, sent); sendingDraft.current = true; setSending(true)
     try {
-      const payload = sent.trim() || IMAGE_ONLY_MESSAGE
-      const inputOrigin = sent.trim() && !live.turnActive && profileAvailable(live) ? 'composer' : undefined
+      const payload = withAttachedFiles(sent.trim(), documents) || IMAGE_ONLY_MESSAGE
+      const inputOrigin = sent.trim() && !documents.length && !live.turnActive && profileAvailable(live) ? 'composer' : undefined
       const delivered = mode === 'steer' ? await store.steerNow(payload, attached) : await store.submit(payload, undefined, attached, inputOrigin)
       if (delivered) {
-        setImages(c => c.filter(img => !attached.includes(img)))
+        setImages(c => c.filter(img => !attached.includes(img))); setFiles(c => c.filter(f => !documents.includes(f)))
         const cur = latestDraft.current, next = acceptedDraft(origin, cur.identity, sent, cur.text)
         if (next !== cur.text) setDraft(next, false)
       }
@@ -2383,16 +2447,18 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
   const sendBlock = composerSendBlock(snap, sending)
   const steerBlock = sendBlock ?? (speechPending ? 'Waiting for dictation to finish…' : undefined)
   const liveAntigravitySteer = Boolean(snap.acpBinding?.connected && snap.acpBinding.provider === 'antigravity')
-  const placeholder = snap.connection !== 'online' ? 'Waiting for workspace runtime…' : snap.compacting ? 'Compacting the conversation. You can send when it finishes.' : snap.turnActive ? (liveAntigravitySteer ? 'Send a live follow-up…' : 'Add a follow-up…') : inPlanMode ? 'Planning · describe the outcome, or /plan <msg> to steer' : 'Describe what you need'
-  const vscode = isVscodeHost(), vibes = useVibesStyle()
+  const placeholder = snap.connection !== 'online' ? 'Connecting…' : snap.compacting ? 'Compacting the conversation. You can send when it finishes.' : snap.turnActive ? (liveAntigravitySteer ? 'Send a live follow-up…' : 'Add a follow-up…') : inPlanMode ? 'Planning · describe the outcome, or /plan <msg> to steer' : 'Describe what you need'
+  const vscode = isVscodeHost(), vibes = useVibesStyle(), simple = useSimpleMenu(snap)
   const mic = !vscode && !snap.settingsOpen && <>
     <Dictation key={key} compact control={dictation} input={ref} onPhase={setVoicePhase} onText={insertSpeech} onSettings={() => store.openSettings('voice')} />
     {hasText && !sendBlock && !hasExternalAcpSession && voicePhase === 'idle' && snap.currentId && snap.sessionKey && snap.model &&
       <RefineDraft key={JSON.stringify([key, snap.sessionKey, snap.model])} input={ref} write={setDraft} target={{ key: snap.sessionKey, id: snap.currentId, model: snap.model }} />}
     <LiveVoiceButton disabled={voicePhase !== 'idle'} />
   </>
-  const attachTitle = acpSupportsImages ? 'Add files or folders as context' : `Add files or folders as context · ${snap.acpBinding!.name} does not support image attachments`
-  const steerBtn = snap.turnActive && (hasText || images.length > 0) ? <button type="button" className="cchip composer__text composer__steer" disabled={Boolean(steerBlock)} title={steerBlock ?? (liveAntigravitySteer ? 'Send a live follow-up now when supported (⌘⏎)' : 'Stop the running step and send this message now (⌘⏎)')} onClick={() => void send('steer')}>Steer now</button> : null
+  const accepts = (type: string): boolean => takesFiles || (acpSupportsImages && type.startsWith('image/'))
+  const attachFrom = (): void => { if (takesFiles) filePicker.current?.click(); else open('files') }
+  const attachTitle = takesFiles ? 'Attach files. You can also drop them here.' : acpSupportsImages ? 'Add files or folders as context' : `Add files or folders as context · ${snap.acpBinding!.name} does not support image attachments`
+  const steerBtn = snap.turnActive && (hasText || images.length > 0 || files.length > 0) ? <button type="button" className="cchip composer__text composer__steer" disabled={Boolean(steerBlock)} title={steerBlock ?? (liveAntigravitySteer ? 'Send a live follow-up now when supported (⌘⏎)' : 'Stop the running step and send this message now (⌘⏎)')} onClick={() => void send('steer')}>Steer now</button> : null
 
   return (
     <div className="composer-wrap" data-working={snap.turnActive || snap.compacting || snap.submissionPending || snap.steeringPending || sending ? '' : undefined} onMouseDown={e => { if (!(e.target as HTMLElement).closest('button,a,input,textarea,select,[role="menu"],[role="dialog"],.hints,.composer__images')) { e.preventDefault(); ref.current?.focus() } }}>
@@ -2416,8 +2482,15 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
       <ComposerTaskSummary snap={snap} />
       {!vscode && !vibes && <RepoBar snap={snap} />}
       <AcpActiveBanner snap={snap} />
-      <div className="composer-dock"><div className="composer" onDragOver={e => { if (acpSupportsImages && Array.from(e.dataTransfer.items).some(i => i.type.startsWith('image/'))) e.preventDefault() }} onDrop={e => { if (!acpSupportsImages) return; const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/')); if (files.length) { e.preventDefault(); attach(files) } }}>
-        {images.length > 0 && <div className="composer__images" aria-label="Attached images">{images.map(img => <ComposerAttachment key={img.id} name={img.name} src={`data:${img.mediaType};base64,${img.data}`} remove={() => setImages(c => c.filter(i => i.id !== img.id))} />)}</div>}
+      {simple && <LocalSetupStrip snap={snap} held={store.heldHere()} onEditHeld={held => { setDraft(cur => cur.trim() ? `${held.text}\n\n${cur}` : held.text); if (held.images.length) setImages(c => [...held.images, ...c]); ref.current?.focus() }} />}
+      <div className="composer-dock"><div className="composer" onDragOver={e => { if (Array.from(e.dataTransfer.items).some(i => i.kind === 'file' && accepts(i.type))) e.preventDefault() }} onDrop={e => { const dropped = Array.from(e.dataTransfer.files).filter(f => accepts(f.type)); if (dropped.length) { e.preventDefault(); attach(dropped) } }}>
+        {askPictures && images.length > 0 && <div className="composer__ask" role="alertdialog" aria-label="Send pictures to the cloud?">
+          <p>{images.length === 1 ? 'This picture goes' : 'These pictures go'} to {chatModelName(snap)} in the cloud, because the model on {localMachineLabel()} cannot see pictures.{takesFiles ? ' Kept here, it is saved in this chat’s folder and no model looks at it.' : ''}</p>
+          <button type="button" className="btn btn--solid" onClick={() => { picturesAllowed.current = new Set([...picturesAllowed.current, ...images.map(i => i.id)]); void send() }}>{images.length === 1 ? 'Send the picture' : 'Send the pictures'}</button>
+          {takesFiles ? <button type="button" className="btn" title="Saved in this chat's folder and named in the message. No model can look at it there." onClick={() => { const kept = images; setAskPictures(false); setImages(c => c.filter(i => !kept.includes(i))); attachFiles(kept.map(pictureFile)) }}>Keep on {localMachineLabel()}</button>
+            : <button type="button" className="btn" onClick={() => { setAskPictures(false); setImages(() => []) }}>Remove</button>}
+        </div>}
+        {(images.length > 0 || files.length > 0) && <div className="composer__images" aria-label="Attached files">{files.map(f => <ComposerAttachment key={f.path} name={f.name} remove={() => setFiles(c => c.filter(other => other.path !== f.path))} />)}{images.map(img => <ComposerAttachment key={img.id} name={img.name} src={`data:${img.mediaType};base64,${img.data}`} remove={() => setImages(c => c.filter(i => i.id !== img.id))} />)}</div>}
         <textarea
           ref={ref} className="composer__input" role="combobox" aria-autocomplete="list" aria-expanded={Boolean(hints)}
           {...(hints ? { 'aria-controls': 'composer-hints-list' } : {})}
@@ -2427,11 +2500,11 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
           onChange={e => { dictation.current?.edited(); setDraft(e.currentTarget.value) }}
           onBlur={() => flushDraft(key)}
           onPaste={e => {
-            if (!acpSupportsImages) return
-            const files = Array.from(e.clipboardData.files).filter(f => f.type.startsWith('image/'))
-            if (!files.length) return
-            if (!e.clipboardData.getData('text/plain')) e.preventDefault()
-            attach(files)
+            const pasted = Array.from(e.clipboardData.files).filter(f => accepts(f.type)), named = pasted.some(f => !f.type.startsWith('image/'))
+            if (!pasted.length) return
+            // A file copied in Finder also carries its name as text; the file is what was meant.
+            if (named || !e.clipboardData.getData('text/plain')) e.preventDefault()
+            attach(pasted)
           }}
           onKeyDown={e => {
             if (e.nativeEvent.isComposing) return
@@ -2443,37 +2516,39 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
             else if (e.key === 'Escape' && hints) { e.preventDefault(); e.stopPropagation(); hintSeq.current += 1; setHints(null) }
           }}
         />
-        <ComposerSend vibes={vibes} active={snap.turnActive || Boolean(snap.submissionPending)} ready={!sendBlock} hasContent={hasText || images.length > 0} voice={voicePhase} onStop={() => store.cancel()} onSend={() => void send('default')} />
+        <ComposerSend vibes={vibes} active={snap.turnActive || Boolean(snap.submissionPending)} ready={!sendBlock} hasContent={hasText || images.length > 0 || files.length > 0} voice={voicePhase} onStop={() => store.cancel()} onSend={() => void send('default')} />
       </div></div>
+      {attachError && <p className="composer__attach-error" role="alert">{attachError}</p>}
+      {takesFiles && <input ref={filePicker} type="file" multiple hidden tabIndex={-1} aria-hidden="true" onChange={e => { const chosen = Array.from(e.currentTarget.files ?? []); e.currentTarget.value = ''; attach(chosen) }} />}
       {vibes ? (
         <div className="composer__toolbar t3-composer-toolbar">
-          <button type="button" className="cchip composer__icon t3-attach-btn" data-images-supported={acpSupportsImages ? 'true' : 'false'} title={attachTitle} aria-label="Add context" onClick={() => open('files')}><T3Icon name="paperclip" size={16} /></button>
+          <button type="button" className="cchip composer__icon t3-attach-btn" data-images-supported={acpSupportsImages ? 'true' : 'false'} title={attachTitle} aria-label={takesFiles ? 'Attach files' : 'Add context'} onClick={attachFrom}><T3Icon name="paperclip" size={16} /></button>
           {vscode ? <button type="button" className={`cchip composer__icon composer__aside-icon${snap.sideQuestionOpen || snap.sideQuestionStreaming ? ' is-on' : ''}`} disabled={snap.connection !== 'online'} title="Ask an ephemeral side question without interrupting or polluting this chat (⌘; or /btw)" aria-label="Ask side question" onClick={() => open('btw')}><Icon name="chat" size={14} /></button>
             : snap.sideQuestionStreaming ? <button type="button" className="cchip composer__text composer__aside is-on" title="Open side question (⌘;)" onClick={() => open('btw')}>Ask aside</button> : null}
           <span className="composer__flex" />{steerBtn}
           {!hasExternalAcpSession && snap.providerRelay && <RelayBadge relay={snap.providerRelay} />}
-          <T3ModelPicker snap={snap} />
+          {simple ? <SimpleModelMenu snap={snap} /> : <T3ModelPicker snap={snap} />}
           {/* The classic toolbar's local/cloud split and context ring, which this layout had dropped. */}
           {!externalAcp && <ModelSplitChip snap={snap} onOpen={() => open('usage')} />}
           <ContextRing snap={snap} onOpen={() => open('usage')} />{mic}
         </div>
       ) : (
         <div className="composer__toolbar">
-          <button type="button" className="cchip composer__icon" data-images-supported={acpSupportsImages ? 'true' : 'false'} title={attachTitle} aria-label="Add context" onClick={() => open('files')}><Icon name="plus" size={16} /></button>
+          <button type="button" className="cchip composer__icon" data-images-supported={acpSupportsImages ? 'true' : 'false'} title={attachTitle} aria-label={takesFiles ? 'Attach files' : 'Add context'} onClick={attachFrom}><Icon name="plus" size={16} /></button>
           {steerBtn}{mic}
           {!externalAcp && <>
             <button type="button" className="cchip composer__text composer__perm" title={`Approval policy for this task: ${snap.permissionMode || 'not configured'} · open settings`} onClick={() => store.openSettings('permissions')}>{permissionLabel(snap.permissionMode)}</button>
-            <button type="button" className={`cchip composer__text composer__plan${snap.planMode ? ' is-on' : ''}`} aria-pressed={snap.planMode} title={snap.planMode ? 'Planning first. Switch to work directly.' : 'Plan before making changes.'} onClick={() => store.togglePlanMode()}>{snap.planMode ? 'Plan first' : 'Plan'}</button>
+            {!simple && <><button type="button" className={`cchip composer__text composer__plan${snap.planMode ? ' is-on' : ''}`} aria-pressed={snap.planMode} title={snap.planMode ? 'Planning first. Switch to work directly.' : 'Plan before making changes.'} onClick={() => store.togglePlanMode()}>{snap.planMode ? 'Plan first' : 'Plan'}</button>
             <div className="chipanchor">
               <button type="button" className={`cchip composer__text delegation-chip${snap.delegationMode === 'auto' ? '' : ' is-on'}`} aria-haspopup="dialog" aria-expanded={snap.delegationMenuOpen} title="Choose how eagerly this task uses agents and workflows" onClick={() => store.toggleDelegationMenu()}>{!vibes && <Icon name="agents" size={14} />}Agents · {snap.delegationMode === 'off' ? 'Off' : snap.delegationMode === 'eager' ? 'Eager' : 'Auto'}</button>
               <PickerLayer>{snap.delegationMenuOpen && <DelegationMenu snap={snap} onClose={() => store.closeDelegationMenu()} />}</PickerLayer>
-            </div>
+            </div></>}
           </>}
-          <button type="button" className={`cchip composer__text composer__aside${snap.sideQuestionStreaming ? ' is-on' : ''}`} disabled={snap.connection !== 'online'} title="Ask an ephemeral side question without interrupting or polluting this chat (⌘; or /btw)" onClick={() => open('btw')}>{!vibes && <Icon name="chat" size={14} />}Ask aside</button>
+          {!simple && <button type="button" className={`cchip composer__text composer__aside${snap.sideQuestionStreaming ? ' is-on' : ''}`} disabled={snap.connection !== 'online'} title="Ask an ephemeral side question without interrupting or polluting this chat (⌘; or /btw)" onClick={() => open('btw')}>{!vibes && <Icon name="chat" size={14} />}Ask aside</button>}
           <span className="composer__flex" />
           {!hasExternalAcpSession && snap.providerRelay && <RelayBadge relay={snap.providerRelay} />}
-          <AcpRuntimePicker snap={snap} compact={vscode} />
-          {externalAcp ? <><AcpModelPicker snap={snap} compact={vscode} /><AcpThinkingPicker snap={snap} compact={vscode} /><AcpModePicker snap={snap} compact={vscode} /><AcpExtraConfigPickers snap={snap} compact={vscode} /></> : <>
+          {!simple && <AcpRuntimePicker snap={snap} compact={vscode} />}
+          {simple ? <><SimpleModelMenu snap={snap} /><ModelSplitChip snap={snap} onOpen={() => open('usage')} /></> : externalAcp ? <><AcpModelPicker snap={snap} compact={vscode} /><AcpThinkingPicker snap={snap} compact={vscode} /><AcpModePicker snap={snap} compact={vscode} /><AcpExtraConfigPickers snap={snap} compact={vscode} /></> : <>
             <div className="chipanchor composer__model">
               <button type="button" data-artemis-guide="model" className={`cchip composer__text${snap.model ? '' : ' is-custom'}`} title="Choose model" onClick={() => store.toggleModelMenu()}>{modelChipName(snap.model, snap.models)}</button>
               <PickerLayer>{snap.modelMenuOpen && <ModelMenu snap={snap} onClose={() => store.closeModelMenu()} />}{snap.pickerOpen && <ModelPicker snap={snap} onClose={() => store.closePicker()} />}{snap.reasoningPickerOpen && <ReasoningPicker snap={snap} onClose={() => store.closeReasoningPicker()} />}</PickerLayer>

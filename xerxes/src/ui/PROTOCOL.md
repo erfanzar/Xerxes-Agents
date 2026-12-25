@@ -305,8 +305,8 @@ params fall back to per-connection defaults.
 | `provider_model_override`            | `{ profile_name, model, context_limit?, max_output_tokens? }` | `{ ok, model }`                          | Positive safe integers set per-model user overrides; `null` clears a field. Precedence: user override → provider metadata → generated Pi catalog → unknown. Explicit runtime/profile `max_tokens` still wins for requests. |
 | `provider_list`                      | `{}`                                           | `{ ok, profiles }`                                             |                                                                                   |
 | `provider.import`                    | `{ profiles: [{ name, provider, base_url, api_key, model, responses_api?, sampling? }], active? }` | `{ ok, imported, updated, skipped, selected? }` + emits `InitDone` when anything changed | Used by the desktop on SSH connect. Adds key-based profiles the host does not have; a same-named profile on the same endpoint takes a rotated key (`updated`) and keeps its model and limits, one on another endpoint is kept. A host that never chose a provider selects `active` (the sender's active profile) or else the first usable copied profile, reported as `selected`; a host choice is never changed. |
-| `provider_save`                      | `{ name, base_url, api_key, model?, provider, responses_api? }` | `{ ok, profile }` + emits `InitDone`                           | `model` is optional: an edit keeps the saved model; a new profile without one discovers the models its key can use and starts on the first, or fails with the provider's reason (and nothing is saved). `responses_api` (boolean) routes OpenAI-compatible requests to `/responses` instead of `/chat/completions` for this profile. |
-| `provider_select`                    | `{ name }`                                     | `{ ok }` + emits `InitDone`                                    |                                                                                   |
+| `provider_save`                      | `{ name, base_url, api_key, model?, provider, responses_api?, activate? }` | `{ ok, profile, models? }` + emits `InitDone` unless `activate` is `false`                         | `model` is optional: an edit keeps the saved model; a new profile without one discovers the models its key can use and starts on the first, or fails with the provider's reason (and nothing is saved). `activate: false` saves the source without switching to it, for a following `run_mode.set` with `worker_profile` and `worker_model`: the key and URL are always checked first by listing the models they can use, returned as `models`; a source that cannot be used is `source_not_ready` with a plain `error` and `problem` (`bad_key`, `no_list`, `unreachable` or `failed`), and leaves what was saved before; `model` names one for an endpoint that lists none (`no_list`), and does not excuse the other problems. `responses_api` (boolean) routes OpenAI-compatible requests to `/responses` instead of `/chat/completions` for this profile. |
+| `provider_select`                    | `{ name, keep_chat? }` (the open chat keeps its own model) | `{ ok }` + emits `InitDone`                                    |                                                                                   |
 | `provider_delete`                    | `{ name }`                                     | `{ ok }` + emits `InitDone`                                    |                                                                                   |
 | `shutdown`                           | `{}`                                           | `{ ok }`                                                       | Stops the daemon.                                                                 |
 
@@ -361,6 +361,7 @@ params fall back to per-connection defaults.
 | `set_harness_mode`     | `{ session_key, harness_mode: 'lean' \| 'full' }` | `{ ok: true, harness_mode }` or error          | Native chat only. Emits a `status_update` scoped by `session_id`. |
 | `set_reasoning`        | `{ reasoning_effort \| effort }`                  | `{ ok, ... }`                                 | Missing effort is an explicit error. Re-emits `StatusUpdate`.                                                            |
 | `provider_types`       | `{}`                                             | `{ ok, types }`                               | Adapter registry: names, default endpoints and the environment variable each type falls back to. Keys never cross.       |
+| `model.featured`       | `{}`                                             | `{ ok, makers }`                              | The newest cloud models by maker, `[{ id, name, models: [{ id, name, family, released }] }]`, to choose from before any source is connected: from models.dev once it has loaded, else the list this version shipped with. Nothing is fetched by the call. |
 | `skill_suggestions`    | `{ session_key? }`                               | `{ ok, suggestions }`                         | Skills the session observed as relevant but has not loaded.                                                              |
 | `creator_trace`        | `{ session_key? }`                               | `{ ok, trace }`                               | Authoring actions (`forge.*`, skill/preset writes) recorded against the session.                                         |
 | `runtime.update_status`| `{ ... }`                                        | `{ ok, ... }`                                 | Managed-runtime update progress for the desktop shell.                                                                   |
@@ -2144,7 +2145,10 @@ The local update helper supplies `app_update_pid` to `runtime.restart_if_idle`.
 This additional restriction refuses a different process, force, or update blockers including armed goals.
 `runtime.restart_if_idle` returns `{ok:false,busy:true}` while sessions, queued
 session operations, subagents, scheduled runs, shells, monitors, or configured
-channels keep the runtime in use. When idle it closes request admission, stops
+channels keep the runtime in use. With `mode_change: true`, sent for a change of
+mode, a channel that is only connected does not; a message it is answering still
+does. Together with `force: true` it also leaves the turns and goals it stops
+stopped, where a forced update continues them in the fresh runtime. When idle it closes request admission, stops
 scheduled dispatch, acknowledges `{ok:true}`, and gracefully shuts down. A local
 desktop transport reconnects using its bundled runtime and resumes the same
 session. Remote transports require an update on the remote host. Older daemons
@@ -2407,6 +2411,11 @@ closes the entire group; partially failed preparation revokes all grants already
 created. Persisted selections confer no authority after restart. Existing private
 request/reply frames and single-provider calls retain their format.
 
+`fetch_models` accepts `person_asked: true` when someone is choosing a cloud model or
+connecting its source. It is the one request fully local mode lets out, together with
+the check in `provider_save`, and only to that source's own address; with
+`XERXES_LOCAL_ONLY` set in the environment it stays refused.
+
 `provider_list` and `fetch_models` accept `for_model_selection: true` to project
 approved local choices for a locally bound task. Ordinary provider management
 still addresses remote configuration. `list_available_models` projects the same
@@ -2602,6 +2611,8 @@ snapshots and native `set_model` results include the effective `harness_mode`
 (`lean` or `full`). Before a pin, this previews the configured model and
 provider using the normal profile, environment, runtime and automatic defaults;
 a turn routed elsewhere uses its actual route. Reading it never pins it.
+Beside it, `model_local` says whether the source this chat uses runs on the
+daemon's computer; it is left out when no saved source matches the chat.
 `set_harness_mode` requires the exact chat key and a lowercase value. It
 rejects unknown chats and external ACP bindings. A selection overrides those
 defaults for this chat starting at the next native prompt build, survives
@@ -3151,7 +3162,7 @@ add no new runtime state. A daemon started without the host ports answers each
 with `{ ok: false, code: "unsupported" }`.
 
 - `run_mode.get` `{}` → `{ ok, mode, worker, lead, advisor, privacy, local_only,
-  restart_pending, locked_by }`. `mode` is `private` (local main profile, fully
+  restart_pending, running_mode, locked_by }`. `mode` is `private` (local main profile, fully
   local mode on), `hybrid` or `cloud` (cloud main profile), and null until a main
   profile is chosen or when the settings match no mode. Hybrid has a `lead`:
   `local` (local main profile with a cloud `runtime.advisor`, which it asks only
@@ -3165,41 +3176,61 @@ with `{ ok: false, code: "unsupported" }`.
   finished) is saved in Hybrid's boundary while the cloud leads. `worker` is the main
   profile `{ profile, model, local }`.
   `restart_pending` says the saved settings differ from the ones the daemon started
-  with; `locked_by` lists environment variables that override them.
-- `run_mode.set` `{ mode, worker_profile?, lead?, privacy? }` → the same fields plus
-  `restart_required`. `lead` (`local`, the default, or `cloud`) applies to Hybrid
-  only. In Hybrid `worker_profile` names its cloud model: the advisor when the lead
+  with, and `running_mode` is then the mode still at work (else the same as `mode`): a
+  client holds new messages until the restart; `locked_by` lists environment variables that override them.
+- `run_mode.set` `{ mode, worker_profile?, worker_model?, lead?, privacy?, move_chat? }` → the same
+  fields plus `restart_required`. The open chat moves to the model that now does the work or
+  leads. One that already has messages and ran on this machine does not follow to a cloud
+  model, since its history would go there too: the answer has `chat_kept: true` and the
+  client starts a new chat. `move_chat: true` takes it along. `lead` (`cloud` or `local`) applies to Hybrid only;
+  without it Hybrid keeps its current lead, and starts led from the cloud.
+  In Hybrid `worker_profile` names its cloud model: the advisor when the lead
   is local (the main profile is then `bonsai-local`; a profile without a saved model
-  advises with the first one it reports), the lead when it is cloud. Without it
+  advises with the first one it reports), the lead when it is cloud. `worker_model`
+  picks the model within that cloud profile (the current one without
+  `worker_profile`) and becomes its saved model when it does the work or leads, so
+  mode, source and model change in one call; a sign-in that does not offer it is
+  `worker_not_selected`. In Private, `worker_profile` may name a server of the
+  person's own on this machine (Ollama, LM Studio) instead of `bonsai-local`, with
+  `worker_model` its model; `worker_model` alone is `invalid_request` there. Without `worker_profile`
   Hybrid keeps the current advisor or cloud main profile, so switching `lead` moves
   the same cloud model between advising and leading. Elsewhere, without
   `worker_profile` it keeps the current main profile when it fits the mode, else
-  uses `bonsai-local` for Private; Cloud needs a cloud profile. Private and Hybrid
-  need `bonsai-local`. `privacy` (`{ ask_scope?, cloud_results? }`) changes either
+  uses `bonsai-local` for Private; Cloud needs a cloud profile. Hybrid, and Private
+  without such a server, need `bonsai-local`. `privacy` (`{ ask_scope?, cloud_results? }`) changes either
   choice and leaves the other as saved; an unknown value is `invalid_request`.
   Refusals carry a
   `code`: `needs_local_setup`, `needs_cloud_profile`, `wrong_location`,
   `unknown_profile`, `invalid_request` or `worker_not_selected`. The main profile is
   selected as by `provider_select` (emitting `InitDone`); the settings are written to
   the `runtime` section of `daemon/config.json`, and the Agent intelligence tiers
-  are saved as `agent.settings.save` would (all on local-model in Private and in Hybrid
+  are saved as `agent.settings.save` would (all on the local model in use in Private and in Hybrid
   led locally; light and balanced on local-model with `reasoning_effort: off` in both,
   and smart on the lead in Hybrid led from the cloud; none in Cloud).
-- `local.status` `{}` → `{ ok, status, job }`: `xerxes local doctor --json` as one
+- `local.status` `{}` → `{ ok, status, job, then }`: `xerxes local doctor --json` as one
   shape, `status: { ready, engine: { name, label, found, version, new_enough },
   model: { id, label, bytes, downloaded }, server: { running, port, context_length },
-  memory_bytes, blocker }`, and the current or last setup job.
-- `local.setup` `{ then_mode?, then_worker_profile?, then_lead? }` → `{ ok, job }` at
-  once; the setup itself runs `xerxes local setup --json` in the daemon. `then_mode`
+  memory_bytes, blocker }`, and the current or last setup job. `blocker` is why setup
+  cannot work here (too little memory or disk, no engine it can install itself), else
+  null. `then` is the mode waiting for the running setup, `{ mode, lead?,
+  worker_profile?, worker_model? }`, or null.
+- `local.setup` `{ then_mode?, then_worker_profile?, then_worker_model?, then_lead? }` →
+  `{ ok, job }` at once; the setup itself runs `xerxes local setup --json` in the daemon. `then_mode`
   (`private` or `hybrid`) is applied as `run_mode.set` when it succeeds.
-  `then_worker_profile` and `then_lead`, with `then_mode: "hybrid"` only, are the cloud
-  model (advisor or lead) and the lead picked before local-model existed; they are
-  applied as that `run_mode.set`'s `worker_profile` and `lead`. An unknown profile returns
+  `then_worker_profile`, `then_worker_model` (which needs the profile) and `then_lead`,
+  with `then_mode: "hybrid"` only, are the cloud source and model (advisor or lead) and
+  the lead picked before local-model existed; they are applied as that
+  `run_mode.set`'s `worker_profile`, `worker_model` and `lead`. An unknown profile returns
   `unknown_profile`, a local one `wrong_location`. A second request while one runs
-  returns `{ ok: false, code: "busy", job }`.
+  joins it: with a `then_mode` its mode takes the place of the waiting one and the same
+  `job` is returned; without one it is `{ ok: false, code: "busy", job }`. The answer has
+  `then`, the mode now waiting. Any later `run_mode.set` replaces the
+  waiting mode; one that only names another cloud model while Cloud stays the mode
+  keeps Hybrid waiting, with that model. A restart is refused as busy while it runs.
 - `local.setup.cancel` `{}` → `{ ok, cancelled }`.
 
-`local_setup` (event, broadcast) `{ job }` reports every change to the job:
+`local_setup` (event, broadcast) `{ job, then }` reports every change to the job or to
+the mode waiting for it:
 `{ id, state, step, started_at }` with `percent` while `running`, and
 `finished_at` once `done` (with `result`), `failed` (with `error: { code,
 message }`) or `cancelled`.

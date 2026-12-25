@@ -79,6 +79,8 @@ export interface DaemonCompanionClisResult { readonly claude: DaemonCompanionCli
 export interface EnsureDaemonCompanionClisHost {
   readonly environment?: Readonly<Record<string, string | undefined>>; readonly bunExecutable?: string; readonly home?: string
   readonly find?: (name: 'claude' | 'codex' | 'agy') => string | undefined; readonly run?: CapturedRunner; readonly autoInstall?: boolean; readonly signal?: AbortSignal
+  /** Only these are installed; the others are left for when something needs them. */
+  readonly only?: readonly ('claude' | 'codex')[]
 }
 
 const INSTALL_TIMEOUT_MS = 5 * 60_000
@@ -307,9 +309,10 @@ export async function ensureDaemonCompanionClis(host: EnsureDaemonCompanionClisH
     ...(host.run ? { run: host.run } : {}), ...(host.autoInstall !== undefined ? { autoInstall: host.autoInstall } : {}),
     ...(host.signal ? { signal: host.signal } : {}),
   }
+  const unused: DaemonCompanionCliOutcome = { status: 'skipped', reason: 'Nothing chosen in Xerxes uses it yet.' }
   const [claude, codex] = await Promise.all([
-    runOne(() => ensureClaudeCode({ ...shared, find: () => find('claude') })),
-    runOne(() => ensureCodexCli({ ...shared, find: () => find('codex') })),
+    host.only && !host.only.includes('claude') ? unused : runOne(() => ensureClaudeCode({ ...shared, find: () => find('claude') })),
+    host.only && !host.only.includes('codex') ? unused : runOne(() => ensureCodexCli({ ...shared, find: () => find('codex') })),
   ])
   return { claude, codex, agy }
 }

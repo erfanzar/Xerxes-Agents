@@ -13,6 +13,7 @@ import type { CockpitProgress, HubSocketEvent } from '../hubShared.js'
 import type { MacPermissionAction, MacPermissionsState } from '../macPermissionsShared.js'
 import type { HubHealthAction, HubHealthState } from '../hubHealthShared.js'
 import type { ChatImageRequestWire, ChatImageResult } from '../chatMediaShared.js'
+import type { AttachFileResult } from '../attachFilesShared.js'
 import type { FileAction, FileActionResult } from '../fileActionShared.js'
 import type { VscodeAppearance, VscodeAppearancePatch } from '../vscodeAppearanceShared.js'
 import type { ToolContentBlock } from '../../client/toolFormat.js'
@@ -49,7 +50,7 @@ export interface XerxesBridge {
   voice?(action: string, params?: Record<string, unknown>): Promise<unknown>
   onVoiceView?(handler: (view: VoiceView | null | 'end' | 'show' | 'hands-free' | 'reset-wake') => void): () => void
   remote?(action: string, params?: Record<string, unknown>): Promise<unknown>
-  accounts?(action: 'list' | 'login' | 'relogin' | 'create-gemini' | 'copy-login-link' | 'activate' | 'usage' | 'sync-review' | 'sync' | 'remove' | 'agy-status' | 'agy-sync-review' | 'agy-sync', params?: Record<string, unknown>): Promise<unknown>
+  accounts?(action: 'list' | 'login' | 'relogin' | 'create-gemini' | 'cancel-login' | 'copy-login-link' | 'activate' | 'usage' | 'sync-review' | 'sync' | 'remove' | 'agy-status' | 'agy-sync-review' | 'agy-sync', params?: Record<string, unknown>): Promise<unknown>
   onAccountLogin?(handler: (event: { type: 'authorization_url'; login_id: string; url: string }) => void): () => void
   browser?(action: 'state' | 'open' | 'back' | 'forward' | 'reload' | 'stop' | 'bounds' | 'external' | 'reset' | 'ports' | 'port-forward' | 'unforward', params?: Record<string, unknown>): Promise<unknown>
   onBrowserState?(handler: (state: unknown) => void): () => void
@@ -105,6 +106,8 @@ export interface XerxesBridge {
   imageData?(request: ChatImageRequestWire): Promise<ChatImageResult>
   projectIcon?(cwd: string): Promise<string | null>
   fileAction?(action: FileAction, path: string, cwd: string): Promise<FileActionResult>
+  /** Desktop only: puts a dropped, pasted or chosen file where this chat can read it. */
+  attachFile?(file: File, cwd: string): Promise<AttachFileResult>
 }
 
 declare global {
@@ -240,6 +243,8 @@ export interface ModelChoice {
   readonly id: string; readonly provider: string; readonly label?: string; readonly hint?: string
   /** The model an alias stands for, by the provider's own name (Claude Code's `default` is "Opus 5.5"); set only when the provider says. */
   readonly resolvedName?: string
+  /** The id of that model, when the provider says. */
+  readonly resolvedId?: string
 }
 
 export interface CachedModel {
@@ -281,6 +286,8 @@ export interface RunModeView {
   readonly advisor: { readonly profile: string; readonly model: string } | null
   readonly privacy: RunModePrivacyView
   readonly restartPending: boolean; readonly lockedBy: readonly string[]
+  /** The mode still at work while `restartPending`; otherwise the same as `mode`. */
+  readonly runningMode: RunModeName | null
 }
 
 export interface LocalStatusView {
@@ -293,13 +300,35 @@ export interface LocalStatusView {
 
 export interface LocalSetupJobView {
   readonly id: string; readonly state: 'running' | 'done' | 'failed' | 'cancelled'
-  readonly step: string; readonly percent: number | null; readonly error: string | null
+  readonly step: string; readonly percent: number | null; readonly error: string | null; readonly code: string
+}
+
+/** What a running setup switches to when it ends, or null when it only installs the model. */
+export interface LocalSetupThenView {
+  readonly mode: 'private' | 'hybrid'; readonly lead: HybridLeadName | null
+  readonly profile: string | null; readonly model: string | null
 }
 
 export interface LocalSetupView {
   readonly status: LocalStatusView | null; readonly job: LocalSetupJobView | null
-  readonly error: string; readonly loading: boolean
+  /** `last` keeps what the latest setup was for, so a failed one can be tried again as it was. */
+  readonly then: LocalSetupThenView | null; readonly last: LocalSetupThenView | null; readonly error: string; readonly loading: boolean
 }
+
+/** A message written before there is a model to answer it, sent once the local model is ready. */
+export interface HeldMessage {
+  readonly id: string; readonly text: string; readonly images: number
+  /** The mode it was written for: only that one gets it without another click. */
+  readonly mode: RunModeName
+  readonly workspace: string; readonly sessionId: string
+  /** Whether its chat already had messages. */
+  readonly started: boolean
+}
+
+/** What connecting a source came to: its profile and models, or why it cannot be used. */
+export type SourceConnection =
+  | { readonly ok: true; readonly profile: string; readonly models: readonly ModelChoice[] }
+  | { readonly ok: false; readonly problem: 'bad_key' | 'no_list' | 'unreachable' | 'failed'; readonly error: string }
 
 export interface ProviderTypeRow { readonly name: string; readonly baseUrl: string; readonly apiKeyEnv: string }
 

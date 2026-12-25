@@ -13,16 +13,18 @@ function withSavedVoice(saved: unknown, run: () => void): void {
   }
 }
 
-test('every hands-free switch defaults on; old saved off defaults turn on once, later choices stick', () => {
-  const allOn = { wake: true, backgroundWake: true, screenLook: true, overlayCaptions: true }
-  expect(readVoicePreferences()).toMatchObject(allOn)
-  withSavedVoice({ wake: true, backgroundWake: false, screenLook: false, overlayCaptions: false }, () => expect(readVoicePreferences()).toMatchObject(allOn))
-  withSavedVoice({ defaultsVersion: 2, wake: true, backgroundWake: false, screenLook: false, overlayCaptions: true }, () => {
-    expect(readVoicePreferences()).toMatchObject({ wake: true, backgroundWake: false, screenLook: false, overlayCaptions: true, defaultsVersion: 2 })
+test('nothing listens or looks until someone turns it on, and what they chose sticks', () => {
+  expect(readVoicePreferences()).toMatchObject({ wake: false, backgroundWake: false, screenLook: false, overlayCaptions: true })
+  withSavedVoice({ defaultsVersion: 3 }, () => expect(readVoicePreferences()).toMatchObject({ wake: false, backgroundWake: false, screenLook: false }))
+  withSavedVoice({ defaultsVersion: 3, wake: true, backgroundWake: true, screenLook: true }, () => expect(readVoicePreferences()).toMatchObject({ wake: true, backgroundWake: true, screenLook: true }))
+  withSavedVoice({ defaultsVersion: 3, wake: true, backgroundWake: false, screenLook: false, overlayCaptions: true }, () => {
+    expect(readVoicePreferences()).toMatchObject({ wake: true, backgroundWake: false, screenLook: false, overlayCaptions: true, defaultsVersion: 3 })
   })
+  // An earlier version saved its own "on" as if someone had chosen it: that starts off once.
+  withSavedVoice({ defaultsVersion: 2, wake: true, backgroundWake: true, screenLook: true, language: 'fr-FR' }, () => expect(readVoicePreferences()).toMatchObject({ wake: false, backgroundWake: false, screenLook: false, language: 'fr-FR' }))
   // Wake off silences background wake, but its own setting survives turning wake back on.
-  withSavedVoice({ defaultsVersion: 2, wake: false, backgroundWake: true }, () => expect(readVoicePreferences()).toMatchObject({ wake: false, backgroundWake: false }))
-  withSavedVoice({ defaultsVersion: 2, wake: true }, () => expect(readVoicePreferences()).toMatchObject(allOn))
+  withSavedVoice({ defaultsVersion: 3, wake: false, backgroundWake: true }, () => expect(readVoicePreferences()).toMatchObject({ wake: false, backgroundWake: false }))
+  withSavedVoice({ defaultsVersion: 3, wake: true }, () => expect(readVoicePreferences()).toMatchObject({ wake: true, backgroundWake: false, screenLook: false }))
 })
 
 test('wake word accepts only the entire final utterance', () => {

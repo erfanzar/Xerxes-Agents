@@ -1,6 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 import { ConfigurationError, ValidationError } from '../core/errors.js'
 import { isLoopbackBaseUrl } from '../llms/providerRegistry.js'
 
@@ -32,8 +34,23 @@ export function parseLocalOnlyConfig(runtime: Readonly<Record<string, unknown>>,
 export const localOnlyActive = (): boolean => active
 export const localOnlyRefusal = (what: string): ConfigurationError =>
   new ConfigurationError('local_only', `fully local mode refuses ${what}; only this machine is reachable. Turn it off with runtime.local_only: false or ${LOCAL_ONLY_ENV}=0.`)
-export const assertNotLocalOnly = (what: string): void => { if (active) throw localOnlyRefusal(what) }
+export const assertNotLocalOnly = (what: string): void => { if (active && connecting.getStore() === undefined) throw localOnlyRefusal(what) }
 export const isLocalUrl = (url: string | URL): boolean => isLoopbackBaseUrl(String(url))
+
+/** Origins one request of the person's own may reach. */
+const connecting = new AsyncLocalStorage<ReadonlySet<string>>()
+/** Set in the environment, by the person or whoever runs this computer: nothing in the app opens it. */
+const lockedLocal = (): boolean => TRUE_WORDS.has(overwritten?.[LOCAL_ONLY_ENV]?.trim().toLowerCase() ?? '')
+
+/**
+ * Run `work` for someone connecting a cloud source, or choosing a model from one, while fully local mode is on. Only
+ * the addresses of that source can be reached, and only by this call: chats, tools and agents stay on this machine.
+ */
+export function whileConnecting<T>(urls: readonly string[], work: () => Promise<T>): Promise<T> {
+  if (!active || lockedLocal()) return work()
+  return connecting.run(new Set(urls.flatMap(url => URL.canParse(url) ? [new URL(url).origin] : [])), work)
+}
+const reachable = (url: string): boolean => isLocalUrl(url) || (URL.canParse(url) && connecting.getStore()?.has(new URL(url).origin) === true)
 
 const requestUrl = (input: unknown): string =>
   typeof input === 'string' ? input : input instanceof URL ? input.href : input instanceof Request ? input.url : String(input)
@@ -49,7 +66,7 @@ export function enableLocalOnly(env: Record<string, string | undefined> = proces
   const origFetch = globalThis.fetch
   const guardedFetch = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> => {
     const url = requestUrl(input)
-    return isLocalUrl(url) ? origFetch(input, init) : Promise.reject(localOnlyRefusal(`a request to ${safeOrigin(url)}`))
+    return reachable(url) ? origFetch(input, init) : Promise.reject(localOnlyRefusal(`a request to ${safeOrigin(url)}`))
   }
   globalThis.fetch = Object.assign(guardedFetch, origFetch) as typeof fetch
 

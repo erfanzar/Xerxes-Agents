@@ -181,7 +181,7 @@ async function setupConnectedStore(
 
 const sampleSnapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
   ...new Store().getSnapshot(),
-  connection: 'online', noWorkspace: false, cwd: '/workspace/xerxes', branch: 'main',
+  connection: 'online', runModeKnown: true, noWorkspace: false, cwd: '/workspace/xerxes', branch: 'main',
   currentId: 'sess-acp-1', currentTitle: 'Runtime & Side Question', sessionKey: 'desktop-test', model: 'claude-opus-4-6',
   models: [
     { id: 'claude-opus-4-6', provider: 'Anthropic', label: 'Claude Opus 4.6' },

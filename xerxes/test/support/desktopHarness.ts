@@ -238,3 +238,13 @@ export function expectMarkupContainsAll(html: string, fragments: readonly string
     expect(html).toContain(fragment)
   }
 }
+
+/** Run with the agent controls turned on, as Settings › Models › Advanced does. */
+export function withAgentControls<T>(run: () => T): T {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { localStorage: { getItem: (key: string) => key === 'xerxes.desktop.showAgents.v1' ? 'on' : null } } })
+  try { return run() } finally {
+    if (original) Object.defineProperty(globalThis, 'window', original)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+}

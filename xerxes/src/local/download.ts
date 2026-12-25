@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { randomBytes } from 'node:crypto'
-import { mkdir, open, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 
 import { XerxesError } from '../core/errors.js'
@@ -22,7 +22,7 @@ export class DownloadError extends XerxesError {
   }
 }
 
-export type FetchPort = (url: string, init: { readonly signal?: AbortSignal; readonly redirect: 'manual' }) => Promise<Response>
+export type FetchPort = (url: string, init: { readonly signal?: AbortSignal; readonly redirect: 'manual'; readonly headers?: Readonly<Record<string, string>> }) => Promise<Response>
 export interface DownloadProgress { readonly receivedBytes: number; readonly totalBytes?: number }
 export interface EnsureModelOptions {
   readonly destDir: string; readonly fileName: string; readonly source: ModelSource; readonly fetch: FetchPort
@@ -67,12 +67,31 @@ export async function verifyModelFile(path: string, source: ModelSource): Promis
   return { present: true, verified: true, bytes: info.size }
 }
 
-async function openResponse(options: EnsureModelOptions): Promise<Response> {
+/**
+ * Partial downloads are named for the process writing them. One left by a cancel, a lost connection or a crash is taken
+ * over by renaming it, so two processes never write to the same file.
+ */
+async function claimPartial(dest: string, mine: string): Promise<number> {
+  const prefix = `${basename(dest)}.part-`, folder = dirname(dest)
+  let best: { path: string; size: number } | undefined
+  for (const name of await readdir(folder)) {
+    if (!name.startsWith(prefix)) continue
+    const owner = Number(/^(\d+)-/.exec(name.slice(prefix.length))?.[1] ?? 0)
+    if (owner > 0 && isAlive(owner)) continue
+    const path = join(folder, name), size = (await stat(path).catch(() => undefined))?.size ?? 0
+    if (best === undefined || size > best.size) { if (best) await rm(best.path, { force: true }); best = { path, size } } else await rm(path, { force: true })
+  }
+  if (best === undefined || best.size === 0) { if (best) await rm(best.path, { force: true }); return 0 }
+  try { await rename(best.path, mine); return best.size } catch { return 0 }
+}
+const isAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM' } }
+
+async function openResponse(options: EnsureModelOptions, from = 0): Promise<Response> {
   const max = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS
   let url = assertHttps(options.source.url).toString()
   for (let hop = 0; hop <= max; hop += 1) {
     let res: Response
-    try { res = await options.fetch(url, { redirect: 'manual', ...(options.signal === undefined ? {} : { signal: options.signal }) }) }
+    try { res = await options.fetch(url, { redirect: 'manual', ...(from > 0 ? { headers: { range: `bytes=${from}-` } } : {}), ...(options.signal === undefined ? {} : { signal: options.signal }) }) }
     catch (error) {
       if (options.signal?.aborted) throw new DownloadError('ABORTED', 'Model download was cancelled.', {}, error)
       const host = new URL(url).host
@@ -84,7 +103,7 @@ async function openResponse(options: EnsureModelOptions): Promise<Response> {
       if (loc === null) throw new DownloadError('HTTP_STATUS', `Redirect (${res.status}) from ${new URL(url).host} had no Location header.`)
       url = assertHttps(new URL(loc, url).toString()).toString(); continue
     }
-    if (res.status !== 200) {
+    if (res.status !== 200 && !(from > 0 && (res.status === 206 || res.status === 416))) {
       await res.body?.cancel()
       throw new DownloadError('HTTP_STATUS', `Model server ${new URL(url).host} answered HTTP ${res.status}. Check local.models.<id>.url in your config.`, { status: res.status })
     }
@@ -103,23 +122,42 @@ export async function ensureModelFile(options: EnsureModelOptions): Promise<Mode
   const existing = await verifyModelFile(dest, source)
   if (existing.verified && existing.bytes !== undefined) return { path: dest, bytes: existing.bytes, sha256: expected, reused: true }
 
-  const res = await openResponse(options)
-  const declared = Number(res.headers.get('content-length') ?? ''), totalBytes = Number.isFinite(declared) && declared > 0 ? declared : source.bytes
+  const tmp = `${dest}.part-${process.pid}-${randomBytes(4).toString('hex')}`
+  let from = await claimPartial(dest, tmp)
+  // Kept under a name no live process owns, so the next setup continues it.
+  const keep = () => rename(tmp, `${dest}.part-0-${randomBytes(4).toString('hex')}`).catch(() => undefined)
+  let res: Response
+  try {
+    res = await openResponse(options, from)
+    const start = Number(/^bytes (\d+)-/.exec(res.headers.get('content-range') ?? '')?.[1] ?? Number.NaN)
+    if (from > 0 && (res.status !== 206 || start !== from)) {
+      // The server sent the whole file, or cannot continue this one: start again.
+      await rm(tmp, { force: true }); from = 0
+      if (res.status !== 200) { await res.body?.cancel(); res = await openResponse(options) }
+    }
+  } catch (error) { if (from > 0) await keep(); throw error }
+  const remaining = Number(res.headers.get('content-length') ?? ''), declared = remaining + from
+  const totalBytes = Number.isFinite(remaining) && remaining > 0 ? declared : source.bytes
   if (source.bytes !== undefined && Number.isFinite(declared) && declared > source.bytes) {
     await res.body?.cancel()
     throw new DownloadError('TOO_LARGE', `Model server announced ${declared} bytes but the expected size is ${source.bytes}; refusing to download.`, { declared, expected: source.bytes })
   }
   if (res.body === null) throw new DownloadError('NETWORK', 'Model server returned an empty response body.')
 
-  const tmp = `${dest}.part-${process.pid}-${randomBytes(4).toString('hex')}`, handle = await open(tmp, 'wx', 0o600)
+  const handle = await open(tmp, from > 0 ? 'a' : 'wx', 0o600)
   const hash = new Bun.CryptoHasher('sha256'), reader = res.body.getReader()
-  let received = 0
+  let received = from
   try {
+    if (from > 0) {
+      const have = Bun.file(tmp).stream().getReader()
+      try { for (;;) { const { done, value } = await have.read(); if (done) break; hash.update(value) } } finally { have.releaseLock() }
+      options.onProgress?.({ receivedBytes: received, ...(totalBytes === undefined ? {} : { totalBytes }) })
+    }
     for (;;) {
       if (options.signal?.aborted) { await reader.cancel(); throw new DownloadError('ABORTED', 'Model download was cancelled.') }
       let step: Awaited<ReturnType<typeof reader.read>>
       try { step = await reader.read() }
-      catch (e) { throw new DownloadError('NETWORK', `Download interrupted after ${received} bytes: ${errorMessage(e)}. Retry to start again.`, { received }, e) }
+      catch (e) { throw new DownloadError('NETWORK', `Download interrupted after ${received} bytes: ${errorMessage(e)}. Try again to continue from there.`, { received }, e) }
       if (step.done) break
       received += step.value.byteLength
       if (source.bytes !== undefined && received > source.bytes) {
@@ -136,7 +174,11 @@ export async function ensureModelFile(options: EnsureModelOptions): Promise<Mode
     await rename(tmp, dest); await writeSidecar(dest, actual)
     return { path: dest, bytes: received, sha256: actual, reused: false }
   } catch (error) {
-    await handle.close().catch(() => undefined); await rm(tmp, { force: true }); throw error
+    await handle.close().catch(() => undefined)
+    // A cancel or a lost connection keeps what arrived; anything else means the bytes are wrong.
+    if (received > 0 && error instanceof DownloadError && (error.code === 'ABORTED' || error.code === 'NETWORK')) await keep()
+    else await rm(tmp, { force: true })
+    throw error
   }
 }
 

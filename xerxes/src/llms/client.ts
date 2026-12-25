@@ -41,7 +41,7 @@ import { assertOutputTokenLimit, type OutputTokenBound } from './outputTokenLimi
 import { DEFAULT_MAX_OUTPUT_TOKENS, isOpenAiOutputTokenProvider, resolveMaxOutputTokens } from './outputTokens.js'
 import { PiMessagesClient } from './piMessages.js'
 import {
-  ambientApiKeyWithheldHint, bareModel, getApiKey, getProviderConfig, isLoopbackBaseUrl,
+  ambientApiKeyWithheldHint, bareModel, connectTimeoutFor, getApiKey, getProviderConfig, isLoopbackBaseUrl,
   isProviderName, parseProviderNetworkConfig, providerDefaultHeaders, providerModel, resolveProvider,
   type ProviderConfig, type ProviderName, type ProviderOverrides,
 } from './providerRegistry.js'
@@ -781,7 +781,7 @@ export function createLlmClient(model: string, overrides: ProviderOverrides = {}
     throw localOnlyRefusal(`the model ${model} (provider ${providerName}), which is not served on this machine`)
   }
   const subscriptionAuth = subscriptionAuthApplies(providerConfig.baseUrl, configuredApiKey, configuredBaseUrl)
-  const connectTimeoutMs = resolveConnectTimeoutMs(options.connectTimeoutMs, overrides.connect_timeout_ms)
+  const connectTimeoutMs = connectTimeoutFor(resolveConnectTimeoutMs(options.connectTimeoutMs, overrides.connect_timeout_ms), configuredBaseUrl ?? providerConfig.baseUrl)
   options = { ...options, connectTimeoutMs, fetchImplementation: withConnectTimeout(options.fetchImplementation ?? fetch, connectTimeoutMs) }
   const fetchOpt = options.fetchImplementation ? { fetchImplementation: options.fetchImplementation } : {}
   const keyOpt = configuredApiKey ? { apiKey: configuredApiKey } : {}

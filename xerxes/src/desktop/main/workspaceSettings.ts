@@ -1,8 +1,9 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { existsSync, realpathSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { existsSync, mkdirSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
 
 import { readCachedSync, writeAtomicSync } from './jsonStore.js'
 
@@ -46,6 +47,30 @@ function writeRecord(file: string, workspace: string | null, directories: readon
 
 export function loadDesktopWorkspace(file: string): string | null {
   return readRecord(file).data?.workspace ?? null
+}
+
+/** The folder a first launch opens by itself. In the home folder: macOS asks before an app reads Documents or Desktop. */
+export function defaultWorkspaceDirectory(env: Readonly<Record<string, string | undefined>> = process.env, home: string = homedir()): string {
+  const configured = env.XERXES_DEFAULT_WORKSPACE?.trim()
+  return configured && isValidDir(configured) ? configured : join(home, 'Xerxes')
+}
+
+/**
+ * The saved folder, or the default one, created and saved, so nobody has to pick a folder before their first message.
+ * Null when the saved list cannot be read or the folder cannot be created: the window then asks for one.
+ */
+export function openDesktopWorkspace(file: string, fallback: string = defaultWorkspaceDirectory()): string | null {
+  const { data } = readRecord(file)
+  if (!data) return null
+  if (data.workspace) return data.workspace
+  try {
+    mkdirSync(fallback, { recursive: true })
+    saveDesktopWorkspace(file, fallback)
+  } catch (error) {
+    console.error(`Could not open the default folder ${fallback}:`, error)
+    return null
+  }
+  return loadDesktopWorkspace(file)
 }
 
 /** Recent-workspace list, or empty when the file cannot be read (startup-safe). */

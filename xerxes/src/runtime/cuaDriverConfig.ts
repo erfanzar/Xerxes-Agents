@@ -1,7 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { isAbsolute } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import { ConfigurationError } from '../core/errors.js'
 import { isRecord } from '../core/parse.js'
 import { parseLocalOnlyConfig } from './localOnly.js'
@@ -19,6 +20,12 @@ type Environment = Readonly<Record<string, string | undefined>>
 export const computerUseFlag = (environment: Environment): string => environment.XERXES_COMPUTER_USE?.trim().toLowerCase() ?? ''
 export const computerUseDisabled = (settings: Settings, environment: Environment = process.env): boolean =>
   settings.computer_use_enabled === false || ['0', 'false', 'no', 'off'].includes(computerUseFlag(environment))
+
+export const SCREEN_CONTROL_FILE = 'superagent-computer-use.json'
+/** Whether the owner has turned screen control on. Until then nothing about it is installed or asked for at start. */
+export function screenControlOn(home: string): boolean {
+  try { const saved: unknown = JSON.parse(readFileSync(join(home, SCREEN_CONTROL_FILE), 'utf8')); return isRecord(saved) && saved.enabled === true } catch { return false }
+}
 
 /** Desktop runs outside the daemon, so it must also honor the saved local-only setting itself. */
 export const autoSetupCuaDriver = (settings: Settings, environment: Environment): boolean =>

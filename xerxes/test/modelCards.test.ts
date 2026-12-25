@@ -42,14 +42,14 @@ test('each Bonsai id resolves to one card, and every consumer reads that card', 
 
 test('model cards display local-model labels while keeping model and download identities', () => {
   expect(MODEL_CARDS.map(c => c.label)).toEqual([
-    'Ternary local-model 2.5 27B', 'Ternary local-model 2 27B', 'local-model 2 9B', 'local-model 2 4B', 'local-model 2 2B', 'local-model (no published card)',
+    'Ternary Bonsai 2.5 27B', 'Ternary Bonsai 2 27B', 'Bonsai 2 9B', 'Bonsai 2 4B', 'Bonsai 2 2B', 'Bonsai (no published card)',
   ])
   const card = modelCard('prism-ml/Ternary-Bonsai-2-27B-mlx-2bit')
   expect(card.id).toBe('ternary-bonsai-2-27b')
   expect(card.llamaServer?.fileName).toBe('Ternary-Bonsai-2-27B-Q2_0.gguf')
   expect(card.mlx?.repo).toBe('prism-ml/Ternary-Bonsai-2-27B-mlx-2bit')
   expect(formatModelCardReport(modelCardReport({ model: card.id, runtime: {}, env: {} })))
-    .toStartWith('Model card for `ternary-bonsai-2-27b`: Ternary local-model 2 27B')
+    .toStartWith('Model card for `ternary-bonsai-2-27b`: Ternary Bonsai 2 27B')
 })
 
 test('a model without a card is unchanged: no sampling, no output cap, the window decides the prompt', () => {
@@ -135,7 +135,7 @@ test('xerxes local-model and its legacy bonsai alias print the card without a da
       expect(help.stderr).toContain('Usage: xerxes local-model [model]')
       const card = await runCli([cmd, 'bonsai-2-4b'])
       expect(card.code).toBe(0)
-      expect(card.stdout).toContain('Model card for `bonsai-2-4b`: local-model 2 4B (`bonsai-2-4b`)')
+      expect(card.stdout).toContain('Model card for `bonsai-2-4b`: Bonsai 2 4B (`bonsai-2-4b`)')
       expect(card.stdout).toContain('| Sampling | temperature 1, top_p 0.95, top_k 20, min_p 0, presence_penalty 1')
       expect(card.stdout).toContain('use /local-model there.')
       const usage = await runCli([cmd, 'a', 'b'])

@@ -13,7 +13,7 @@ import { LOCAL_PROFILE_NAME, LOCAL_USAGE, NO_ENGINE_HELP, runLocalCommand as run
 import type { GgufAttention } from '../src/local/ggufMetadata.js'
 import type { HardwareProfile } from '../src/local/hardware.js'
 import type { LmStudioEngine, LmStudioStartOptions } from '../src/local/lmstudio.js'
-import type { LocalServer, ServerStatus, StartOptions } from '../src/local/server.js'
+import { ServerError, type LocalServer, type ServerStatus, type StartOptions } from '../src/local/server.js'
 import { ErrorKind, classifyError } from '../src/runtime/errorClassifier.js'
 import { makeTempDir, withTempDir } from './support/tempWorkspace.js'
 
@@ -55,6 +55,76 @@ const writeModel = async (name = 'mine.gguf', sub?: string) => {
   if (sub) await mkdir(join(dir, sub), { recursive: true })
   await writeFile(target, ggufStub); return target
 }
+
+describe('a port another program uses', () => {
+  const busy = (h: Harness, taken: readonly number[]) => {
+    const start = h.ports.server.start
+    Object.assign(h.ports.server, { start: async (o: StartOptions) => { if (taken.includes(o.port)) throw new ServerError('PORT_IN_USE', `Port ${o.port} is already in use.`); return start(o) } })
+  }
+
+  test('setup and start use the next free port, and the saved profile follows it', async () => {
+    const h = harness(hw16), file = await writeModel()
+    busy(h, [11581, 11582])
+    expect(await run(['setup', '--model-file', file, '--json'], h.ports)).toBe(0)
+    expect(json(h)).toMatchObject({ port: 11583, base_url: 'http://127.0.0.1:11583/v1' })
+    expect(h.profiles.at(-1)?.baseUrl).toBe('http://127.0.0.1:11583/v1')
+    // Later the usual port is free again: start takes it and corrects the profile.
+    const later = harness(hw16)
+    expect(await run(['start', '--model-file', file, '--json'], later.ports)).toBe(0)
+    expect(later.profiles.at(-1)?.baseUrl).toBe('http://127.0.0.1:11581/v1')
+  })
+
+  test('a port set by hand is kept: the clash is reported instead', async () => {
+    const h = harness(hw16, { local: { port: 9000 } }), file = await writeModel()
+    busy(h, [9000])
+    expect(await run(['setup', '--model-file', file, '--json'], h.ports)).toBe(1)
+    expect(json(h)).toMatchObject({ ok: false, error: { code: 'PORT_IN_USE' } }); expect(h.starts).toEqual([])
+  })
+})
+
+describe('a Mac with nothing installed', () => {
+  const mac = (gb: number): HardwareProfile => ({ platform: 'darwin', arch: 'arm64', totalMemBytes: gb * GIB, appleSilicon: true, gpu: { vendor: 'apple' } })
+  const install = (h: Harness, options: { free?: number } = {}) => {
+    const installs: string[] = []
+    Object.assign(h.ports, {
+      engineInstaller: { available: (hw: HardwareProfile) => hw.platform === 'darwin', install: async (hw: HardwareProfile) => { installs.push(hw.arch); h.binary = '/xerxes/llama-server'; h.version = 'version: 1.0.0 (build 12359, commit x)'; return h.binary } },
+      ...(options.free === undefined ? {} : { diskFreeBytes: async () => options.free }),
+    })
+    return installs
+  }
+  const doctor = async (h: Harness) => { expect(await run(['doctor', '--json'], h.ports)).toBe(1); return json(h) }
+
+  test('setup installs the engine when there is none, or one too old for the model, and leaves a good one alone', async () => {
+    for (const [binary, version, expected] of [[undefined, undefined, 1], ['/opt/homebrew/bin/llama-server', 'version: 9000 (abc)', 1], ['/opt/homebrew/bin/llama-server', 'version: 1.0.0 (build 12359, commit x)', 0]] as const) {
+      const h = harness(mac(24)), file = await writeModel()
+      h.binary = binary; h.version = version
+      const installs = install(h)
+      expect(await run(['setup', '--model-file', file, '--json'], h.ports)).toBe(0)
+      expect(installs).toHaveLength(expected); expect(h.starts).toHaveLength(1)
+    }
+  })
+
+  test('the check says it can be installed, and that 24 GB is enough', async () => {
+    const h = harness(mac(24)); h.binary = undefined; install(h, { free: 100e9 })
+    const result = await doctor(h)
+    expect(result).toMatchObject({ llama_server: { found: false, installable: true }, disk: { free_bytes: 100e9 } })
+    expect(result.unavailable).toBeUndefined(); expect((result.disk as Record<string, unknown>).reason).toBeUndefined()
+  })
+
+  test('a 16 GB Mac is told so in one sentence, not offered a model nobody published', async () => {
+    const h = harness(mac(16)); install(h)
+    expect((await doctor(h)).unavailable).toBe('The local model needs 24 GB of memory. This Mac has 16 GB.')
+  })
+
+  test('a disk too full to hold the model stops setup before anything is downloaded', async () => {
+    const h = harness(mac(24)); install(h, { free: 4e9 })
+    const reason = 'The local model needs 9.7 GB of free disk space. This Mac has 4 GB free.'
+    expect((await doctor(h)).disk).toMatchObject({ reason })
+    h.out.length = 0
+    expect(await run(['setup', '--json'], h.ports)).toBe(1)
+    expect(json(h)).toMatchObject({ ok: false, error: { code: 'INSUFFICIENT_DISK', message: reason } }); expect(h.fetched).toEqual([])
+  })
+})
 
 describe('runLocalCommand', () => {
   test('no arguments prints usage', async () => {

@@ -15,7 +15,7 @@ import { addPluginToolsToBuiltinAgents } from '../agents/toolPatterns.js'
 import { JSONLSinkCollector } from '../audit/collector.js'
 import { AuditEmitter } from '../audit/emitter.js'
 import { profileSessionOptions } from '../auth/profileSessionOptions.js'
-import { canonicalProfileName, ProfileStore, resolvedProfileContextLimit, resolvedProfileMaxOutputTokens, type ProviderProfile } from '../bridge/profiles.js'
+import { canonicalProfileName, claudeAccountInUse, ProfileStore, resolvedProfileContextLimit, resolvedProfileMaxOutputTokens, type ProviderProfile } from '../bridge/profiles.js'
 import { FetchDiscordApplicationRestPort } from '../channels/discordApplications.js'
 import { BunDiscordGatewayWebSocketPort, FetchDiscordGatewayRestPort } from '../channels/discordGateway.js'
 import { recordCompaction } from '../context/compactionHistory.js'
@@ -94,7 +94,7 @@ import { PtySessionManager } from '../operators/pty.js'
 import { parseFailoverSettings } from '../runtime/accountFailover.js'
 import { bootstrap, bootstrapSubagentsForAgent } from '../runtime/bootstrap.js'
 import { ensureDaemonCompanionClis } from '../runtime/companionInstall.js'
-import { autoSetupCuaDriver } from '../runtime/cuaDriverConfig.js'
+import { autoSetupCuaDriver, SCREEN_CONTROL_FILE, screenControlOn } from '../runtime/cuaDriverConfig.js'
 import { CUA_DRIVER_AUTO_INSTALL_ENV, setUpCuaDriver } from '../runtime/cuaDriverInstall.js'
 import { EditFeedback } from '../runtime/editFeedback.js'
 import { defaultEscalationMode } from '../runtime/escalationPolicy.js'
@@ -283,7 +283,7 @@ export function prepareDaemonRuntimeState(
   }
   const subagentHosts = new Map<string, ReturnType<typeof createNativeSubagentHost>>(), boundaryRegistry = new BoundaryRegistry()
   const promptSnapshots = new SessionPromptSnapshots(), computerUseHost = new MacOSComputerUseHost()
-  const screenConsent = new ComputerUseConsentStore(join(home, 'superagent-computer-use.json'))
+  const screenConsent = new ComputerUseConsentStore(join(home, SCREEN_CONTROL_FILE))
   const computerUseGate = new ComputerUseGate(() => screenConsent.read())
   runtimeComputerUseHost = computerUseHost
   let activeToolCount = 0
@@ -377,6 +377,9 @@ export function prepareDaemonRuntimeState(
     const fallbackModel = process.env.XERXES_FALLBACK_MODEL?.trim() || (typeof mergedRuntime.fallback_model === 'string' ? mergedRuntime.fallback_model.trim() : '') || undefined
     const hasGlobalOverride = Boolean(config.runtime.provider || config.runtime.base_url || config.runtime.api_key)
     const sessionDataTrust = (s: DaemonSession) => deriveDataTrust(((s.metadata.provider_profile || !hasGlobalOverride) ? sessionProvider(profileStore, s, s.model || connection.model) : undefined) ?? (connection.baseUrl ? { base_url: connection.baseUrl } : undefined))
+    // A chat on a local model while a cloud model leads, or advises, was promised to stay here: no helper of it runs in the cloud.
+    const staysLocal = (s: DaemonSession): boolean => sessionDataTrust(s) === 'local'
+      && (advisorRegistered || deriveDataTrust((hasGlobalOverride ? undefined : profileStore.active()) ?? (connection.baseUrl ? { base_url: connection.baseUrl } : undefined)) === 'cloud')
     const requireSource = (id: string) => { const s = findSession(id); if (!s) throw new Error('Subagent source session is unavailable; reopen the parent chat'); return s }
     const subagentOptions: NativeSubagentHostOptions = {
       ...(computerUseTool && interactions ? { childComputerBroker: (parent, child) => interactions.childComputerBroker(parent, child, computerUseGate) } : {}),
@@ -386,7 +389,7 @@ export function prepareDaemonRuntimeState(
       resolveSourceProvider: (id, m) => { const s = requireSource(id); return !s.metadata.provider_profile && hasGlobalOverride ? undefined : agentProvider(profileStore, s, m)?.name },
       resolveSourceWorkspace: id => requireSource(id).cwd, dataBoundaryFor: r => boundaryRegistry.boundaryFor(r, mergedRuntime),
       trustOfProfile: p => deriveDataTrust((p ? profileStore.get(p) : undefined) ?? (connection.baseUrl ? { base_url: connection.baseUrl } : undefined)),
-      sourceTrust: id => { const s = findSession(id); return s ? sessionDataTrust(s) : 'cloud' }, runSafetyFor: (id, f) => runSafetyRegistry.forSession(id, f),
+      sourceTrust: id => { const s = findSession(id); return s ? sessionDataTrust(s) : 'cloud' }, staysLocal: id => { const s = findSession(id); return s !== undefined && staysLocal(s) }, runSafetyFor: (id, f) => runSafetyRegistry.forSession(id, f),
       restoreModelCallScopes: snap => restoreRecoveredModelCallScopes(snap.modelCallBindings, snap.sourceAgentId, { readSession: findSession, ledger: host.goalTokenLedger, ownerId: host.goalTokenOwner }),
       worktreeForWorkspace: nativeSubagentWorktrees,
       validateInheritedSelection: nativeConnection ? inheritedSelectionValidator(connection) : async () => { throw new Error('Configure a remote provider or authorize a local provider connection before delegating work') },
@@ -483,7 +486,7 @@ export function prepareDaemonRuntimeState(
       maxTokensProvider: (m, s) => { const v = (hooks.getRuntime()?.settings() ?? settings).max_tokens ?? (s.metadata.provider_profile ? sessionProvider(profileStore, s, m) : profileStore.active())?.sampling.max_tokens; return typeof v === 'number' ? v : undefined },
       maxOutputTokens, model: connection.model, permissionMode: connection.permissionMode,
       ...(connection.reasoningEffort === undefined ? {} : { reasoningEffort: connection.reasoningEffort }), subagentCoordinator: subagentHost.turnCoordinator,
-      delegationModels: s => renderDelegationModels(localOnlyActive() ? profileStore.list().filter(p => isLocalUrl(p.base_url ?? '')) : profileStore.list(), typeof s.metadata.provider_profile === 'string' ? canonicalProfileName(s.metadata.provider_profile) : profileStore.active()?.name),
+      delegationModels: s => renderDelegationModels(localOnlyActive() || staysLocal(s) ? profileStore.list().filter(p => isLocalUrl(p.base_url ?? '')) : profileStore.list(), typeof s.metadata.provider_profile === 'string' ? canonicalProfileName(s.metadata.provider_profile) : profileStore.active()?.name),
       subagentEvents, ...samplingParams(connection),
       ...(connection.thinking === undefined ? {} : { thinking: connection.thinking }), ...(connection.thinkingBudget === undefined ? {} : { thinkingBudget: connection.thinkingBudget }),
       tools: tools.definitions(), toolExecutor: tools, toolRegistry: tools, toolCapabilities: (n, a, args) => tools.capabilities(n, a, args), toolResultDirectory: join(home, 'tool-results'),
@@ -718,8 +721,10 @@ export async function runDaemonProcess(
         memoryGuard.start()
       }
       void modelsDev.load(false, bgController.signal)
-      // Ensure automatic companion CLIs (Claude Code and Codex) are installed (Google Antigravity is strictly opt-in).
-      void ensureDaemonCompanionClis({ environment: process.env, bunExecutable: process.execPath, signal: bgController.signal }).then(outcomes => {
+      // A Claude account runs through Anthropic's own command-line tool, so it is installed once one is in use. Every
+      // other external agent installs what it needs when it is started; nothing is downloaded before that.
+      const usesClaude = claudeAccountInUse(profileStore)
+      void ensureDaemonCompanionClis({ environment: process.env, bunExecutable: process.execPath, only: usesClaude ? ['claude'] : [], signal: bgController.signal }).then(outcomes => {
         if (bgController.signal.aborted) return
         for (const [name, o] of Object.entries(outcomes)) {
           if (o.status === 'installed') console.error(`Companion CLI installed (${name}): ${o.path}`)
@@ -727,9 +732,10 @@ export async function runDaemonProcess(
         }
       })
       // Every surface (terminal, Desktop, VS Code) shares this daemon, so the screen-control driver is set up here:
-      // installed if needed, then its permission setup opens at every start until the user has turned both switches on.
-      // A running Desktop app shows it in its own window; otherwise CuaDriver's guide opens.
-      if (process.platform === 'darwin' && autoSetupCuaDriver(config.runtime, process.env)) {
+      // once the user has turned screen control on, it is installed if needed and its permission setup opens at every
+      // start until both macOS switches are on. A running Desktop app shows it in its own window; otherwise CuaDriver's
+      // guide opens. Before that nothing is downloaded and no permission is asked for.
+      if (process.platform === 'darwin' && screenControlOn(home) && autoSetupCuaDriver(config.runtime, process.env)) {
         void setUpCuaDriver({ environment: process.env, signal: bgController.signal }).then(outcome => {
           if (outcome.warning) console.error(`CuaDriver: ${outcome.warning}`)
           if (bgController.signal.aborted) return
@@ -741,7 +747,7 @@ export async function runDaemonProcess(
           if (!bgController.signal.aborted && !message.includes(CUA_DRIVER_AUTO_INSTALL_ENV)) console.error(`CuaDriver setup failed: ${message}`)
         })
       }
-      void maintainClaudeCode({ inUse: profileStore.list().some(p => p.provider === 'claude-code'), signal: bgController.signal }).then(o => {
+      void maintainClaudeCode({ inUse: usesClaude, signal: bgController.signal }).then(o => {
         if (bgController.signal.aborted) return
         if (o.action === 'failed') console.error(`Claude Code update failed: ${o.error}`)
         else if (o.action === 'updated' || o.action === 'installed') console.error(`Claude Code ${o.action}: ${o.output}`)

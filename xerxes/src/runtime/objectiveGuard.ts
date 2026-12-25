@@ -1,6 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+
 import { isRecord, optionalString, stringArray } from '../core/parse.js'
 import { isReadOnlyInvocation, isReadOnlyShellCommand } from '../security/shellAnalysis.js'
 import { normalizeInteractionMode } from './interactionModes.js'
@@ -90,11 +92,18 @@ const CODE_EDIT_TOOL_NAMES = new Set([
 ])
 const EDIT_PATH_KEYS = ['file_path', 'path', 'notebook_path', 'filePath', 'filename'] as const
 const DOC_EXTENSIONS = /\.(?:md|markdown|mdx|txt|text|rst|adoc|asciidoc|org|rtf)$/i
+/** Something a person asked to have made, unless it sits in a code project, where it is a template or test data. */
+const PAGE_EXTENSIONS = /\.(?:csv|tsv|html?|svg)$/i
+const PROJECT_FILES = ['.git', 'package.json', 'tsconfig.json', 'deno.json', 'pyproject.toml', 'setup.py', 'requirements.txt', 'manage.py', 'Cargo.toml', 'go.mod', 'Gemfile', 'composer.json', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'CMakeLists.txt', 'Makefile'] as const
+/** Programs that run the file they are given first. What else a command does with a file does not check it. */
+const SCRIPT_RUNNERS = /^(?:python[\d.]*|node|bun|deno|tsx|uv|ruby|perl|php|lua|rscript|swift|osascript|bash|sh|zsh)$/i
+const SHELLS = /^(?:bash|sh|zsh)$/i
 const PATCH_PATH_LINE = /^(?:\*\*\* (?:Update|Add|Delete) File: |\*\*\* Move to: |\+\+\+ (?:b\/)?)(.+)$/
 
 /**
  * Verify-on-stop: the code files successfully edited this turn after the last verification command
- * (test, build, typecheck, lint) ran. Empty when nothing needs checking, including docs-only edits.
+ * (test, build, typecheck, lint) ran. Empty when nothing needs checking, including docs-only edits and
+ * a script that was run and succeeded, such as one that builds a slide deck.
  * Unknown edit targets count as code so a patch whose paths cannot be read still asks for a check.
  */
 export interface UnverifiedEditOptions {
@@ -123,11 +132,14 @@ export function unverifiedCodeEdits(executions: readonly ObjectiveToolExecutionE
     if (outcome === 'success') {
       const removed = new Set(removedPaths(exec).map(normalizeEditPath))
       if (removed.size) edited = edited.filter(p => !removed.has(normalizeEditPath(p)))
+      const ran = new Set(ranScripts(exec, options.root))
+      if (ran.size) edited = edited.filter(p => !ran.has(editedFile(p, options)))
     }
   }
   const remaining = edited.filter(p => stillExists(p, options))
-  const code = remaining.filter(p => !DOC_EXTENSIONS.test(p))
-  if (code.length) return code.concat(remaining.filter(p => DOC_EXTENSIONS.test(p)))
+  const isDoc = (p: string): boolean => DOC_EXTENSIONS.test(p) || (PAGE_EXTENSIONS.test(p) && !inCodeProject(p, options))
+  const code = remaining.filter(p => !isDoc(p))
+  if (code.length) return code.concat(remaining.filter(isDoc))
   return unknownEdit ? ['(unknown path)'] : []
 }
 
@@ -139,6 +151,53 @@ function stillExists(path: string, options: UnverifiedEditOptions): boolean {
   const absolute = p.startsWith('/') ? p : options.root ? `${options.root.replace(/\/+$/, '')}/${normalizeEditPath(p)}` : undefined
   // Without a root a relative path cannot be checked: keep it, so a real edit is never silently skipped.
   return absolute === undefined ? true : options.exists(absolute)
+}
+
+/** The folder's own project files, or those of a folder above it: then a page in it belongs to the code. */
+function inCodeProject(path: string, options: UnverifiedEditOptions): boolean {
+  if (!options.exists || (!options.root && !isAbsolute(path))) return true
+  for (let dir = dirname(resolve(options.root ?? '/', path)); ; dir = dirname(dir)) {
+    if (PROJECT_FILES.some(name => options.exists!(join(dir, name)))) return true
+    if (dir === dirname(dir)) return false
+  }
+}
+
+const editedFile = (path: string, options: UnverifiedEditOptions): string => resolve(options.root ?? '/', path.trim())
+
+/** Words and operators of a shell line. A quoted word keeps its spaces; an operator is marked. */
+const shellWords = (line: string): { readonly text: string; readonly op: boolean }[] =>
+  [...line.matchAll(/"([^"]*)"|'([^']*)'|(\d*>&\d|&>)|(&&|\|\||[;|&\n])|([^\s"';|&]+)/g)].map(m => ({ text: m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '', op: m[4] !== undefined }))
+
+/**
+ * The scripts a successful shell command ran, in full. Only a script the interpreter was given as its
+ * first argument, or one started by its own path, and only where its failure would have failed the command.
+ */
+function ranScripts(exec: ObjectiveToolExecutionEvidence, root: string | undefined): string[] {
+  if (!isShellExecutorTool(exec.name)) return []
+  const args = Array.isArray(exec.inputs.args) && exec.inputs.args.every((a): a is string => typeof a === 'string') ? exec.inputs.args : []
+  const start = resolve(root ?? '/', trimmed(exec.inputs.workdir) || trimmed(exec.inputs.cwd) || '.')
+  const words = [...shellWords(trimmed(exec.inputs.cmd) || trimmed(exec.inputs.command)), ...args.map(text => ({ text, op: false }))]
+  return scriptsIn(words, start)
+}
+
+function scriptsIn(words: readonly { readonly text: string; readonly op: boolean }[], start: string): string[] {
+  const out: string[] = []
+  // Unknown once a command goes somewhere that cannot be read off the line.
+  let cwd: string | undefined = start, at = 0
+  while (at < words.length) {
+    let end = at
+    while (end < words.length && !words[end]!.op) end++
+    const [program = '', ...given] = words.slice(at, end).map(w => w.text), next = words[end]?.text
+    at = end + 1
+    if (program === 'cd') { cwd = cwd !== undefined && given.length === 1 && !/^[-~]|[$`*]/.test(given[0]!) ? resolve(cwd, given[0]!) : undefined; continue }
+    if (next !== undefined && next !== '&&') continue
+    const name = program.split('/').at(-1) ?? ''
+    if (SHELLS.test(name) && /^-l?c$/.test(given[0] ?? '') && given.length === 2) { if (cwd !== undefined) out.push(...scriptsIn(shellWords(given[1]!), cwd)); continue }
+    const rest = /^(?:bun|deno|uv)$/i.test(name) && given[0] === 'run' ? given.slice(1) : given
+    const script = SCRIPT_RUNNERS.test(name) ? rest[0] : program.includes('/') ? program : undefined
+    if (script && cwd !== undefined && /\.\w+$/.test(script) && !/^[-~]|[$`*]/.test(script)) out.push(resolve(cwd, script))
+  }
+  return out
 }
 
 function removedPaths(exec: ObjectiveToolExecutionEvidence): string[] {

@@ -100,7 +100,7 @@ import {
   localProviderLabel, localProviderRoutePayload, localProviderSelections, looksLikeInternalReplayMessage, looksLikeSessionId,
   mergeSubagentSnapshotRows, messageText, modelCapabilityPayload, modelDisplayMapOfBinding, monitorEvidenceInWorkspace,
   newConnectionKey, normalizeBaseUrlIdentity, normalizeProviderIdentity, nullablePositiveSafeInteger, numberValue, optionalString, parseCronAddArguments, parseNativeSamplingValue,
-  parseSideQuestionArgs, parseToolInputsObject, permissionDecisionName, profileCostBasis, profileOverrides,
+  parseSideQuestionArgs, parseToolInputsObject, permissionDecisionName, isLocalSource, profileCostBasis, profileOverrides,
   findTranscriptImage, profilePayload, profileAcceptsModelSync, projectInitializationPrompt, projectTranscriptForPayload,
   projectedHistoryPage, providerTypePayloads, pruneRewoundToolExecutions, questionAnswersRecord, raceWithTimeout,
   registerLoadedClaudeCodeCatalog, replayPreviewText, requestedSessionKey,
@@ -124,6 +124,7 @@ import type { DaemonWebSocketGatewayOptions, DaemonWebSocketGateway } from "./we
 import type { WorkspaceResources } from "./workspaceResources.js";
 import type { LearningServices } from "./xerxesCommand.js";
 import { WorkflowTrace, type WorkflowDraft } from "../runtime/workflowLearning.js";
+import { whileConnecting } from "../runtime/localOnly.js";
 import { readTurnOutcome } from "../types/turnOutcome.js";
 
 const lazyMod = <T>(load: () => T): (() => T) => { let mod: T | undefined; return () => (mod ??= load()); };
@@ -548,7 +549,9 @@ export class DaemonServer {
   private readonly remoteProviderBindings: RemoteProviderBindings | undefined;
   private readonly providerReadiness: SignInReadinessProbe | undefined;
   private readonly localSetupJobs: LocalSetupJobs | undefined;
-  private localSetupIntent: { readonly connection: DaemonTransportConnection; readonly mode: RunMode; readonly workerProfile?: string; readonly lead?: HybridLead } | undefined;
+  /** Setup has succeeded and only its mode is left to apply. */
+  private applyingLocalSetup = false;
+  private localSetupIntent: { readonly connection: DaemonTransportConnection; readonly mode: RunMode; readonly workerProfile?: string; readonly workerModel?: string; readonly lead?: HybridLead } | undefined;
   private readonly modeSettings: DaemonServerOptions["modeSettings"];
   private agentSettingsStore: AgentSettingsStore | undefined;
   private readonly agentSettingsDefaults: unknown;
@@ -786,14 +789,21 @@ export class DaemonServer {
     this.modeSettings = options.modeSettings;
     this.localSetupJobs = options.localSetup === undefined ? undefined : mD_localSetup().createLocalSetupJobs({
       run: options.localSetup,
-      publish: job => this.broadcast("local_setup", { job: mD_localSetup().localSetupJobPayload(job) }),
+      publish: job => {
+        if (job.state === "failed" || job.state === "cancelled") this.localSetupIntent = undefined;
+        this.broadcast("local_setup", { job: mD_localSetup().localSetupJobPayload(job), then: this.localSetupIntentPayload() });
+      },
       onSucceeded: async () => {
+        this.applyingLocalSetup = true;
         const intent = this.localSetupIntent;
         this.localSetupIntent = undefined;
         if (!intent) return;
+        // Local after setting up the built-in model means that model, not a server of the person's own that was in use before.
+        const workerProfile = intent.workerProfile ?? (intent.mode === "private" ? (await import("../local/command.js")).LOCAL_PROFILE_NAME : undefined);
         const applied = await this.setRunMode(intent.connection, {
           mode: intent.mode,
-          ...(intent.workerProfile === undefined ? {} : { worker_profile: intent.workerProfile }),
+          ...(workerProfile === undefined ? {} : { worker_profile: workerProfile }),
+          ...(intent.workerModel === undefined ? {} : { worker_model: intent.workerModel }),
           ...(intent.lead === undefined ? {} : { lead: intent.lead }),
         });
         if (applied.ok !== true) throw new Error(optionalString(applied.error) ?? "the mode could not be applied");
@@ -2270,9 +2280,10 @@ export class DaemonServer {
     ["local.setup.cancel", (s, c, p, m) => s.rpcLocalSetup(c, m, p)],
     ["provider_list", (s, c, p) => s.rpcProviderList(c, p)],
     ["provider_types", () => ({ ok: true, types: providerTypePayloads() })],
+    ["model.featured", async () => ({ ok: true, makers: (await import("../llms/modelsDev.js")).modelsDev.featured() })],
     ["provider_save", (s, c, p) => s.saveProvider(c, p)],
     ["provider.import", (s, c, p) => s.rpcProviderImport(c, p)],
-    ["provider_select", (s, c, p) => s.selectProvider(c, optionalString(p.name) ?? "")],
+    ["provider_select", (s, c, p) => s.selectProvider(c, optionalString(p.name) ?? "", p.keep_chat === true ? { keepChat: true } : {})],
     ["provider_delete", (s, c, p) => s.deleteProvider(c, optionalString(p.name) ?? "")],
     ["creator_trace", (s, c, p) => s.rpcCreatorTrace(c, p)],
     ["shutdown", (s, _c, p) => s.rpcShutdown(p)],
@@ -2298,17 +2309,18 @@ export class DaemonServer {
     if (params.app_update_pid !== undefined && (params.app_update_pid !== process.pid || params.force === true || this.appUpdateBlockers().length)) {
       return { ok: false, busy: true };
     }
-    const { sessions, goalSessions, otherWork, goalWork, armed, blockers } = this.runtimeWorkState();
+    const { sessions, goalSessions, otherWork, goalWork, armed, blockers } = this.runtimeWorkState(params.mode_change === true);
     const force = params.force === true;
     if (!force && armed.length && !otherWork) this.drainGoalsForRestart();
     if ((otherWork || goalWork) && !force) {
       return { ok: false, busy: true, force_supported: true, blockers, ...(armed.length && !otherWork ? { waiting_for_goal_round: true } : {}) };
     }
-    return this.restartNow(params, force, sessions, goalSessions, armed);
+    // Work stopped for a change of mode stays stopped: it would go on under rules it was not started with.
+    return params.mode_change === true && force ? this.restartNow(params, false, sessions, goalSessions, []) : this.restartNow(params, force, sessions, goalSessions, armed);
   }
 
   /** Read-only view of running work, shared by idle-gated restart and app-update deferral. */
-  private runtimeWorkState() {
+  private runtimeWorkState(modeChange = false) {
     const sessions = this.runtime.listSessions();
     const goalDispatches = new Set<Promise<unknown>>(this.goalWakeDispatches.values());
     const goalSessions = new Set(this.goalWakeDispatches.keys());
@@ -2320,10 +2332,13 @@ export class DaemonServer {
       || subagentSnapshotPanelPayloads(s.metadata).some(a => a.status === "running" || a.status === "queued"),
     );
     const activeSubagents = numberValue(this.runtime.status().active_subagents) > 0;
+    // A channel that is only connected starts again with the runtime; a message it is answering counts as a turn.
+    const channels = !modeChange && this.channelStatusData().configured;
     const otherWork = [...this.inFlightTurns].some(t => !goalDispatches.has(t) && !this.goalTurnsInFlight.has(t))
       || this.activeScheduleRuns.size > 0 || (this.providerRelays?.hasLiveGrants() ?? false)
-      || this.agentPresetSwitches.size > 0 || this.channelStatusData().configured
-      || (activeSubagents && goalSessions.size === 0) || sessions.some(s => !goalSessions.has(s.sessionKey) && inUse(s));
+      || this.agentPresetSwitches.size > 0 || channels
+      || (activeSubagents && goalSessions.size === 0) || sessions.some(s => !goalSessions.has(s.sessionKey) && inUse(s))
+      || this.settingUpLocalModel();
     const goalWork = goalSessions.size > 0 || activeSubagents || sessions.some(s => goalSessions.has(s.sessionKey) && inUse(s));
     const armed = sessions.filter(s => { const g = mRuntimeGoalDomain().getGoal(s.metadata, s.id); return g?.phase === "active" && g.activation === "armed"; });
     const titled = (s: DaemonSession) => `“${stringValue(s.metadata.title) || s.id}”`;
@@ -2333,9 +2348,35 @@ export class DaemonServer {
         ...(activeSubagents ? [`${numberValue(this.runtime.status().active_subagents)} running agent(s)`] : []),
         ...(this.activeScheduleRuns.size > 0 ? ["A scheduled job"] : []),
         ...((this.providerRelays?.hasLiveGrants() ?? false) ? ["Local provider access shared with a remote task"] : []),
-        ...(this.channelStatusData().configured ? ["Messaging channels are connected"] : []),
+        ...(channels ? ["Messaging channels are connected"] : []),
+        ...(this.settingUpLocalModel() ? ["The local model is downloading"] : []),
       ].slice(0, 12);
     return { sessions, goalSessions, inUse, activeSubagents, otherWork, goalWork, armed, blockers };
+  }
+
+  /**
+   * A mode chosen while the local model is still downloading wins over the one waiting for it. Changing only the cloud
+   * model, while Hybrid waits, keeps Hybrid waiting with that model.
+   */
+  private reviseLocalSetupIntent(before: RunMode | null, mode: RunMode, workerProfile: string, workerModel: string | undefined, namedModel: boolean): void {
+    const intent = this.localSetupIntent;
+    if (!intent) return;
+    const sameMode = mode === "cloud" && before === "cloud" && intent.mode === "hybrid" && namedModel;
+    this.localSetupIntent = sameMode ? { ...intent, workerProfile, ...(workerModel ? { workerModel } : {}) } : undefined;
+    this.broadcast("local_setup", { job: mD_localSetup().localSetupJobPayload(this.localSetupJobs?.current() ?? null), then: this.localSetupIntentPayload() });
+  }
+
+  private localSetupIntentPayload(): Record<string, unknown> | null {
+    const intent = this.localSetupIntent;
+    return intent === undefined ? null : {
+      mode: intent.mode, ...(intent.lead === undefined ? {} : { lead: intent.lead }),
+      ...(intent.workerProfile === undefined ? {} : { worker_profile: intent.workerProfile }), ...(intent.workerModel === undefined ? {} : { worker_model: intent.workerModel }),
+    };
+  }
+
+  /** A restart would throw the download away. The job counts as running until its mode is applied, which may restart. */
+  private settingUpLocalModel(): boolean {
+    return this.localSetupJobs?.current()?.state === "running" && !this.applyingLocalSetup;
   }
 
   /** Busy reasons that defer an app update. Armed goals count: an update never interrupts a goal. */
@@ -2368,7 +2409,7 @@ export class DaemonServer {
     }
     if (this.goalDrainTimer) { clearTimeout(this.goalDrainTimer); this.goalDrainTimer = undefined; }
     this.heldGoalKicks.clear();
-    this.noteExit("restart", optionalString(params.requested_by) ?? "a client running another Xerxes build", force ? "forced restart" : undefined);
+    this.noteExit("restart", optionalString(params.requested_by) ?? "a client running another Xerxes build", params.force === true ? "forced restart" : undefined);
     this.desktopRestartPending = true;
     this.stoppingGoalWakes = true;
     this.cronScheduler.stop();
@@ -3517,7 +3558,8 @@ export class DaemonServer {
     if (session && Object.hasOwn(session.metadata, LOCAL_PROVIDER_BINDING) && params.for_model_selection === true) {
       return { ok: true, models: localProviderSelections(session.metadata).filter(r => params.profile_name === undefined || r.profile === params.profile_name).map(r => r.model), source: "approved_local_setup" };
     }
-    const found = await this.fetchModels(params);
+    // Someone looking for a cloud model to use may see what a source offers, in fully local mode as well.
+    const found = params.person_asked === true ? await this.fetchModelsForPerson(params) : await this.fetchModels(params);
     return typeof found.profile === "string" ? { ...found, profile_label: mBridgeProfiles().profileLabel(found.profile) } : found;
   }
 
@@ -3578,7 +3620,7 @@ export class DaemonServer {
     if (!jobs) return { ok: false, code: "unsupported", error: "This runtime cannot set up a local model." };
     if (method === "local.status") {
       const r = await jobs.status();
-      return r.ok ? { ok: true, status: mD_localSetup().localStatusPayload(r.status), job: mD_localSetup().localSetupJobPayload(r.job) } : { ok: false, code: r.code, error: r.error, job: mD_localSetup().localSetupJobPayload(r.job) };
+      return r.ok ? { ok: true, status: mD_localSetup().localStatusPayload(r.status), then: this.localSetupIntentPayload(), job: mD_localSetup().localSetupJobPayload(r.job) } : { ok: false, code: r.code, error: r.error, job: mD_localSetup().localSetupJobPayload(r.job) };
     }
     if (method === "local.setup.cancel") return { ok: true, cancelled: jobs.cancel() };
     const { isLocalProfile, parseHybridLead, parseRunMode } = await import("./runMode.js");
@@ -3599,17 +3641,27 @@ export class DaemonServer {
       if (isLocalProfile(profile)) return { ok: false, code: "wrong_location", error: `${profile.name} runs on this machine; Hybrid's advisor or lead is a cloud provider.` };
       cloud = profile.name;
     }
+    let cloudModel: string | undefined;
+    if (params.then_worker_model !== undefined) {
+      if (cloud === undefined) return { ok: false, code: "invalid_request", error: "then_worker_model needs then_worker_profile." };
+      if (typeof params.then_worker_model !== "string" || !params.then_worker_model.trim()) return { ok: false, code: "invalid_request", error: "then_worker_model must be a model id." };
+      cloudModel = params.then_worker_model.trim();
+    }
     let thenLead: HybridLead | undefined;
     if (params.then_lead !== undefined) {
       if (then !== "hybrid") return { ok: false, code: "invalid_request", error: "then_lead applies to then_mode hybrid only." };
       try { thenLead = parseHybridLead(params.then_lead); } catch (e) { return { ok: false, code: "invalid_request", error: errorMessage(e) }; }
     }
-    const started = jobs.start();
-    if (!started.ok) return { ok: false, code: started.code, error: "A local setup is already running.", job: mD_localSetup().localSetupJobPayload(started.job) };
-    this.localSetupIntent = then === undefined ? undefined : {
-      connection, mode: then, ...(cloud === undefined ? {} : { workerProfile: cloud }), ...(thenLead === undefined ? {} : { lead: thenLead }),
+    const intent = then === undefined ? undefined : {
+      connection, mode: then, ...(cloud === undefined ? {} : { workerProfile: cloud }), ...(cloudModel === undefined ? {} : { workerModel: cloudModel }), ...(thenLead === undefined ? {} : { lead: thenLead }),
     };
-    return { ok: true, job: mD_localSetup().localSetupJobPayload(started.job) };
+    const started = jobs.start();
+    if (started.ok) this.applyingLocalSetup = false;
+    else if (intent === undefined || this.applyingLocalSetup) return { ok: false, code: started.code, error: "The local model is already being set up.", job: mD_localSetup().localSetupJobPayload(started.job) };
+    // One download serves every choice: a mode picked while it runs takes the place of the one that was waiting.
+    this.localSetupIntent = intent;
+    if (!started.ok) this.broadcast("local_setup", { job: mD_localSetup().localSetupJobPayload(started.job), then: this.localSetupIntentPayload() });
+    return { ok: true, job: mD_localSetup().localSetupJobPayload(started.job), then: this.localSetupIntentPayload() };
   }
 
   private async rpcProviderList(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
@@ -4110,7 +4162,9 @@ export class DaemonServer {
     if (this.isExternalAcpSession(session)) return {};
     const config = this.modelCardContext?.(), settings = this.runtimeSettings();
     const base = config?.runtime ?? settings;
-    return { harness_mode: mHarnessMode().nativeHarnessMode(session, {
+    const source = this.sessionProfileName({ ...session, metadata: { ...session.metadata } }), profile = source ? this.profileStore.get(source) : undefined;
+    // Two sources can offer the same model name, so whether this chat's own one runs here is said, not left to guess.
+    return { ...(profile ? { model_local: isLocalSource(profile) } : {}), harness_mode: mHarnessMode().nativeHarnessMode(session, {
       profiles: this.profileStore, defaultModel: stringValue(settings.model),
       hasGlobalOverride: Boolean(base.provider || base.base_url || base.api_key),
       runtime: { ...base, ...settings }, env: config?.env ?? process.env,
@@ -4874,6 +4928,18 @@ export class DaemonServer {
 
   private modelFallbackPayload(profile: ProviderProfile, fallback: readonly string[], warning: string): JsonRpcPayload {
     return { ok: true, models: [...fallback], catalog: fallback.map(m => modelCapabilityPayload(profile, m)), profile: profile.name, source: "profile", warning };
+  }
+
+  /** The addresses a source's model list comes from; a ChatGPT account renews its sign-in at a second one. */
+  private sourceAddresses(profile: ProviderProfile | undefined): string[] {
+    if (!profile) return [];
+    return profile.provider === "openai-codex" ? [profile.base_url || mBridgeProfiles().CODEX_PROFILE_BASE_URL, "https://auth.openai.com"] : [profile.base_url];
+  }
+
+  /** List a source's models for someone connecting it or choosing from it: the one outside request fully local mode lets through. */
+  private async fetchModelsForPerson(params: JsonRpcPayload): Promise<JsonRpcPayload> {
+    const profile = this.profileStore.get(optionalString(params.profile_name) ?? "");
+    return whileConnecting(this.sourceAddresses(profile), () => this.fetchModels(params));
   }
 
   private async fetchModels(params: JsonRpcPayload): Promise<JsonRpcPayload> {
@@ -7714,7 +7780,9 @@ export class DaemonServer {
     const apiKey = (typeof params.api_key === "string" && params.api_key.trim() ? params.api_key : undefined) ?? existing?.api_key ?? "";
     if (params.responses_api !== undefined && typeof params.responses_api !== "boolean") return { ok: false, error: "responses_api must be a boolean" };
     const responsesApi = typeof params.responses_api === "boolean" ? params.responses_api : undefined;
+    if (params.activate !== undefined && typeof params.activate !== "boolean") return { ok: false, error: "activate must be a boolean" };
     let model = optionalString(params.model)?.trim() || existing?.model.trim() || "";
+    if (params.activate === false) return this.connectProvider({ name, baseUrl, apiKey, model, named: Boolean(optionalString(params.model)?.trim()), ...(provider === undefined ? {} : { provider }), ...(responsesApi === undefined ? {} : { responsesApi }) });
     if (!model) {
       this.profileStore.save({ name, baseUrl, apiKey, model: "", setActive: false, ...(provider === undefined ? {} : { provider }), ...(responsesApi === undefined ? {} : { responsesApi }) });
       const found = await this.fetchModels({ profile_name: name, refresh: true });
@@ -7729,6 +7797,52 @@ export class DaemonServer {
     this.runtime.reload(profileOverrides(profile));
     await this.emitProviderInit(connection);
     return { ok: true, profile: profilePayload({ ...profile, active: true }) };
+  }
+
+  /**
+   * Save a model source without switching to it: `run_mode.set` picks its model afterwards. The key and URL are checked
+   * first by listing the models they can use, and a source that does not answer is not kept, so a wrong key fails here
+   * rather than on the first message. An endpoint that lists no models can still be saved with a model name.
+   */
+  private async connectProvider(input: { name: string; baseUrl: string; apiKey: string; model: string; named: boolean; provider?: string; responsesApi?: boolean }): Promise<JsonRpcPayload> {
+    const { named, ...source } = input, previous = this.profileStore.get(input.name);
+    const undo = () => { if (previous) this.profileStore.restore(previous); else this.profileStore.delete(input.name); };
+    this.profileStore.save({ ...source, setActive: false });
+    const { publicCatalogKeyError, sourceProblem } = await import("./modelDiscovery.js");
+    let reason = "", models: string[] = [];
+    const list = async () => {
+      const found = await this.fetchModelsForPerson({ profile_name: input.name, refresh: true });
+      reason = typeof found.error === "string" ? found.error : typeof found.warning === "string" ? found.warning : "";
+      models = !reason && Array.isArray(found.models) ? found.models.map(String) : [];
+    };
+    try {
+      await list();
+      // Ollama, LM Studio and most servers answer under /v1, which people leave off when they copy the address.
+      const root = /^https?:\/\/[^/?#]+\/?$/.test(input.baseUrl) ? `${input.baseUrl.replace(/\/$/, "")}/v1` : undefined;
+      if (root && !models.length && sourceProblem(reason || "reported no models").code === "no_list") {
+        const first = reason;
+        this.profileStore.save({ ...source, baseUrl: root, setActive: false });
+        await list();
+        if (models.length) source.baseUrl = root;
+        else { reason = first; this.profileStore.save({ ...source, setActive: false }); }
+      }
+      if (models.length) {
+        reason = await whileConnecting([input.baseUrl], () => publicCatalogKeyError({ provider: input.provider ?? previous?.provider ?? "", baseUrl: source.baseUrl, apiKey: input.apiKey })) ?? "";
+      }
+    } catch (error) { undo(); throw error; }
+    if (reason || !models.length) {
+      const problem = sourceProblem(reason || "reported no models");
+      // A model typed by hand stands in for a list the server does not have, never for a refused key or a dead address.
+      if (!named || problem.code !== "no_list") {
+        undo();
+        return { ok: false, code: "source_not_ready", problem: problem.code, error: problem.message };
+      }
+    }
+    const model = named || models.includes(input.model) || !models.length ? input.model : models[0]!;
+    const saved = this.profileStore.save({ ...source, model, setActive: false });
+    // A new key for the source in use takes effect at once.
+    if (this.profileStore.chosenActive() === saved.name) this.runtime.reload(profileOverrides(saved));
+    return { ok: true, profile: profilePayload({ ...saved, active: this.profileStore.chosenActive() === saved.name }), models };
   }
 
   private async runModeState(): Promise<RunModeState> {
@@ -7758,11 +7872,13 @@ export class DaemonServer {
     const { applyRunMode, DEFAULT_HYBRID_LEAD, isLocalProfile, parseHybridLead, parseRunMode, runModePayload, runModeTiers } = await import("./runMode.js");
     let mode: RunMode;
     try { mode = parseRunMode(params.mode); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
-    // In Hybrid, `lead` says who leads (local by default) and `worker_profile`
-    // names its cloud model: the advisor when local-model leads, the lead otherwise.
+    const before = await this.runModeState();
+    // In Hybrid, `lead` says who leads (the current lead, else the cloud) and
+    // `worker_profile` with `worker_model` names its cloud model: the lead, or
+    // the advisor when local-model leads.
     let lead: HybridLead | undefined;
     if (mode === "hybrid") {
-      try { lead = params.lead === undefined ? DEFAULT_HYBRID_LEAD : parseHybridLead(params.lead); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
+      try { lead = params.lead === undefined ? before.lead ?? DEFAULT_HYBRID_LEAD : parseHybridLead(params.lead); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
     } else if (params.lead !== undefined) return { ok: false, code: "invalid_request", error: "lead applies to Hybrid only." };
     // Hybrid's privacy choices, saved with the mode; each may be left out to keep its current value.
     let privacy: Partial<RunModePrivacy> = {};
@@ -7780,10 +7896,14 @@ export class DaemonServer {
     const { LOCAL_PROFILE_NAME } = await import("../local/command.js");
     // Private and Hybrid led locally run local-model itself; Hybrid led from the cloud and Cloud are led by a cloud model.
     const mainIsLocal = mode === "private" || lead === "local", local = this.profileStore.get(LOCAL_PROFILE_NAME);
-    if (mode !== "cloud" && !local) return { ok: false, code: "needs_local_setup", error: "Set up local-model on this machine first." };
     const chosen = this.profileStore.chosenActive(), current = chosen === undefined ? undefined : this.profileStore.get(chosen);
-    const before = await this.runModeState();
-    const requested = optionalString(params.worker_profile);
+    const requested = optionalString(params.worker_profile), named = requested === undefined ? undefined : this.profileStore.get(requested);
+    // Local mode also runs on a server of the person's own on this computer (Ollama, LM Studio), named in worker_profile.
+    const ownServer = mode === "private" && named && isLocalProfile(named) ? named : undefined;
+    if (mode !== "cloud" && !local && !ownServer) return { ok: false, code: "needs_local_setup", error: "Set up the local model on this computer first." };
+    if (params.worker_model !== undefined && (typeof params.worker_model !== "string" || !params.worker_model.trim())) return { ok: false, code: "invalid_request", error: "worker_model must be a model id." };
+    const requestedModel = typeof params.worker_model === "string" ? params.worker_model.trim() : undefined;
+    if (requestedModel !== undefined && mode === "private" && !ownServer) return { ok: false, code: "invalid_request", error: "worker_model in Local mode needs worker_profile to name a server on this machine." };
     let workerName: string | undefined;
     let advisor: { readonly profile: string; readonly model: string } | undefined;
     if (lead === "local") {
@@ -7795,9 +7915,10 @@ export class DaemonServer {
       if (!advisorProfile) return { ok: false, code: "unknown_profile", error: `No provider profile named ${advisorName}` };
       if (isLocalProfile(advisorProfile)) return { ok: false, code: "wrong_location", error: `${advisorName} runs on this machine; the advisor is a cloud provider.` };
       // A sign-in profile without a saved model advises with the first one it reports.
-      let model = advisorProfile.model.trim();
+      if (requestedModel !== undefined && !profileAcceptsModelSync(advisorProfile, requestedModel)) return { ok: false, code: "worker_not_selected", error: `${advisorName} does not offer ${requestedModel}.` };
+      let model = requestedModel ?? advisorProfile.model.trim();
       if (!model) {
-        const found = await this.fetchModels({ profile_name: advisorName });
+        const found = await this.fetchModelsForPerson({ profile_name: advisorName });
         model = Array.isArray(found.models) ? String(found.models[0] ?? "").trim() : "";
         if (!model) return { ok: false, code: "worker_not_selected", error: `${advisorName} reports no model to advise with.` };
       }
@@ -7814,26 +7935,47 @@ export class DaemonServer {
     if (!worker) return { ok: false, code: "unknown_profile", error: `No provider profile named ${workerName}` };
     if (isLocalProfile(worker) !== mainIsLocal) {
       return { ok: false, code: "wrong_location", error: mainIsLocal
-        ? `${workerName} is a cloud provider; ${mode === "private" ? "Private mode does the work" : "local-model leads Hybrid"} on this machine.`
-        : `${workerName} runs on this machine; ${mode === "hybrid" ? "Hybrid led from the cloud needs" : "Cloud mode does the work with"} a cloud provider.` };
+        ? `${workerName} is not on this computer, so it cannot be used in Local. Choose Cloud to use it.`
+        : `${workerName} runs on this computer, so it ${mode === "hybrid" ? "cannot lead Hybrid. Choose a cloud model to lead" : "is not a cloud model. Choose Local to use it"}.` };
     }
+    const leadModel = lead === "local" ? undefined : requestedModel;
+    if (leadModel !== undefined && !profileAcceptsModelSync(worker, leadModel)) return { ok: false, code: "worker_not_selected", error: `${workerName} does not offer ${leadModel}.` };
     let next: Record<string, unknown>;
+    // Everything that can be refused is checked before the first change, so a refusal leaves the old mode and model whole.
+    try { runModeTiers(mode, ownServer ?? local, { ...worker, model: leadModel ?? worker.model }); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
     try { next = applyRunMode(settings.file.read(), mode, lead === undefined ? undefined : { lead, ...(advisor === undefined ? {} : { advisor }) }, privacy); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
-    if (workerName !== chosen) {
-      const selected = await this.selectProvider(connection, workerName);
-      if (selected.ok !== true) return { ...selected, code: "worker_not_selected" };
+    // The model is saved before the profile is selected, so the open chat and every new one start on it.
+    const newModel = leadModel !== undefined && leadModel !== worker.model;
+    // A built-in sign-in has no saved profile until something about it is chosen.
+    if (newModel && !this.profileStore.updateConnection(workerName, { model: leadModel })) {
+      this.profileStore.save({ name: workerName, provider: worker.provider, apiKey: worker.api_key, baseUrl: worker.base_url, model: leadModel, setActive: false });
+    }
+    // A chat kept on another source or model moves too: the choice is for the open chat and for new ones.
+    const open = this.runtime.sessionStatus(connection.activeSessionKey), boundTo = optionalString(open?.metadata.provider_profile);
+    const elsewhere = boundTo !== undefined && (boundTo !== workerName || (leadModel !== undefined && open?.model !== leadModel));
+    // What a local model read is in the chat's history, and a cloud model is sent all of it. So a chat that ran here
+    // stays here, and the person starts a new one, unless they asked to take this one along.
+    const openProfile = this.profileStore.get(boundTo ?? chosen ?? "");
+    const chatKept = !mainIsLocal && params.move_chat !== true && open !== undefined && open.messages.length > 0 && openProfile !== undefined && isLocalProfile(openProfile);
+    if (workerName !== chosen || newModel || (elsewhere && !chatKept)) {
+      const selected = await this.selectProvider(connection, workerName, { quiet: true, ...(chatKept ? { keepChat: true } : {}) });
+      if (selected.ok !== true) {
+        if (newModel) this.profileStore.updateConnection(workerName, { model: worker.model });
+        return { ...selected, code: "worker_not_selected" };
+      }
     }
     let tiers;
-    try { tiers = runModeTiers(mode, local, this.profileStore.get(workerName)); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
+    try { tiers = runModeTiers(mode, ownServer ? this.profileStore.get(ownServer.name) : local, this.profileStore.get(workerName)); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
     const settingsStore = await this.ensureAgentSettingsStore();
     settingsStore.save(tiers, settingsStore.read().revision);
     settings.file.write(next);
+    this.reviseLocalSetupIntent(before.mode, mode, workerName, this.profileStore.get(workerName)?.model, requested !== undefined || requestedModel !== undefined);
     this.runtime.reload({});
     const state = await this.runModeState();
-    return { ok: true, ...runModePayload(state), restart_required: state.restartPending };
+    return { ok: true, ...runModePayload(state), restart_required: state.restartPending, ...(chatKept ? { chat_kept: true } : {}) };
   }
 
-  private async selectProvider(connection: DaemonTransportConnection, name: string): Promise<JsonRpcPayload> {
+  private async selectProvider(connection: DaemonTransportConnection, name: string, options: { readonly quiet?: boolean; /** Leave the open chat on the model it has. */ readonly keepChat?: boolean } = {}): Promise<JsonRpcPayload> {
     this.cancelProviderFlow(connection);
     let chosen = this.profileStore.get(name);
     if (!name || !chosen) return { ok: false, error: `No provider profile named ${name}` };
@@ -7855,9 +7997,9 @@ export class DaemonServer {
       const active = this.profileStore.active();
       this.runtime.reload(profileOverrides(active));
       const target = this.runtime.sessionStatus(connection.activeSessionKey);
-      if (target && active) { await this.runtime.setSessionModel?.(connection.activeSessionKey, active.model, active.name); target.metadata.provider_profile = active.name; }
+      if (target && active && options.keepChat !== true) { await this.runtime.setSessionModel?.(connection.activeSessionKey, active.model, active.name); target.metadata.provider_profile = active.name; }
       await this.emitProviderInit(connection);
-      this.emitSlash(connection, `Switched to provider profile \`${name}\`.`);
+      if (options.quiet !== true) this.emitSlash(connection, `Switched to provider profile \`${name}\`.`);
       return { ok: true };
     } catch (error) {
       if (current && hadLocal) { current.metadata[LOCAL_PROVIDER_BINDING] = prevLocalReq; if (prevLocalProf !== undefined) current.metadata.local_provider_profile = prevLocalProf; }

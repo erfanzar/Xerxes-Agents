@@ -333,7 +333,7 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
   const fullModelLabel = displayExt ? activeAcpModelLabel(displayExt) : modelChipName(snap.model, profiles.find(p => p.active)?.models ?? snap.models)
   // Xerxes's mode, shown on the trigger so the chip says how the next task runs.
   const runMode = snap.runMode
-  const modeLabel = !displayExt && runMode?.mode ? { private: 'Private', hybrid: 'Hybrid', cloud: 'Cloud' }[runMode.mode] : ''
+  const modeLabel = !displayExt && runMode?.mode ? { private: 'Local', hybrid: 'Hybrid', cloud: 'Cloud' }[runMode.mode] : ''
   // The names the mode pane shows: the local model, and Hybrid's cloud model (its advisor or its lead).
   const localProfile = snap.providers.find(p => p.local === true)
   const localModelName = runMode?.worker?.local ? modelChipName(snap.model, snap.models) : localProfile?.model ? bareModelName(localProfile.model) : 'The local model'

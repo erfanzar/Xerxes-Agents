@@ -598,30 +598,41 @@ runtime log. Set `XERXES_CLAUDE_CODE_AUTOUPDATE=0` to turn this off. `XERXES_AUT
 stops the install of a missing CLI but still lets an installed one update. The Codex provider needs no
 CLI: Xerxes calls the ChatGPT backend directly and only reads the Codex CLI's saved sign-in.
 
-## Private, Hybrid and Cloud
+## Local, Hybrid and Cloud
 
-How new tasks run. The desktop app sets it under **Models & Providers**, and asks for it on first
-run. Each mode is a combination of settings the runtime already has:
+Where the work is done. The desktop app asks on first run; change it from the model name in the
+message box or under **Settings → Models**. In settings and RPC, Local is called `private`. Each
+mode is a combination of settings the runtime already has:
 
 | Mode | Main agent | Subagents (Agent intelligence tiers) | Settings |
 | --- | --- | --- | --- |
-| Private | local-model on this machine | all on local-model | `runtime.local_only: true` |
-| Hybrid, local lead (the default) | local-model on this machine, with a cloud advisor | all on local-model | `runtime.advisor: { profile, model }` naming the cloud model |
-| Hybrid, cloud lead | a cloud model that plans, splits the work and checks it | light and balanced on local-model with thinking off; smart on the lead | `runtime.data_boundary: hybrid` with `boundary: { private_paths: ["**"], cloud_results: summary, approve_outbound: off }` |
+| Local | local-model on this machine, or a server of your own such as Ollama or LM Studio | all on the same model | `runtime.local_only: true` |
+| Hybrid, local lead | local-model on this machine, with a cloud advisor | all on local-model | `runtime.advisor: { profile, model }` naming the cloud model |
+| Hybrid, cloud lead (the default) | a cloud model that plans, splits the work and checks it | light and balanced on local-model with thinking off; smart on the lead | `runtime.data_boundary: hybrid` with `boundary: { private_paths: ["**"], cloud_results: summary, approve_outbound: off, read_only_inputs: false, output_dir: ".", summary_max_bytes: 3000 }` (the last three only where you have not set them) |
 | Cloud | a cloud model | all on the main model | none |
 
 - **The main agent** is the active provider profile. Nothing runs until one is chosen: the built-in
   Claude Code profile is listed, but it is not used until you pick it.
-- **Who leads Hybrid** is chosen under the mode cards, or in the model menu under Xerxes: **Local
-  model leads** (the default) or **Cloud model leads**. Switching keeps the same cloud model, which
-  advises in one and leads in the other.
+- **Who leads Hybrid** is chosen under **Settings → Models → Advanced**: **Cloud model leads** (the
+  default) or **Local model leads**. Switching keeps the same cloud model, which leads in one and
+  advises in the other.
+- **Sources:** a cloud model is reached through a Claude or ChatGPT account, its maker's API key,
+  OpenRouter or your own endpoint. Connecting one checks it first and changes nothing else. It also
+  works in Local: only the address being connected is reachable, and only for that check, unless
+  `XERXES_LOCAL_ONLY` is set in the environment.
+- **Open chats:** a chat that ran on this machine is not sent to a cloud model by a change of mode.
+  It stays on its local model and new chats use the new mode, unless you choose to send it along
+  (`move_chat: true`). Its helper agents run on the local model too, and in Hybrid what it read before
+  counts as private, so a web search from it asks first.
+- **Pictures** in Hybrid led from the cloud go to the cloud lead, because the local model cannot see
+  them. The app asks first, or keeps the picture in the chat's folder.
 - **Hybrid privacy:** led locally, ask before every cloud request (the default) or once per task
   (`runtime.escalation.ask_scope: task`, kept across modes); led from the cloud, the lead gets local
   agents' replies as short summaries (the default) or only that their work finished
   (`boundary.cloud_results: withhold`, kept while the cloud leads).
 - **External agents** (Claude Code, Codex, Antigravity, a custom `/acp` command) run their own
-  model calls outside Xerxes, so Private and Hybrid refuse them; use Cloud to run one. The model
-  menu shows them in its agent rail with that reason.
+  model calls outside Xerxes, so Local and Hybrid refuse them; use Cloud to run one. The desktop app
+  hides them until **Show agent controls** is on (Settings → Models → Advanced).
 - **Hybrid led locally:** local-model does the work here and reads your files; the cloud model is
   reached only as the advisor, through the escalation card (Send to cloud, Allow for this task,
   Keep it local), which names how much would leave
@@ -632,8 +643,10 @@ run. Each mode is a combination of settings the runtime already has:
   advisor is for; that was not measured.
 - **Hybrid led from the cloud:** the [data boundary](#data-boundary) keeps every workspace file away from
   the cloud lead, so it hands the file work to local-model agents on this machine and gets back their
-  replies cut to 8 KB. In a test on five spreadsheet and document tasks it got 4 right, with no input
-  file lines reaching the cloud except quoted answers; local-model alone got 2, Claude alone 5. A step on
+  replies cut to 3,000 bytes, and at most three times that from one agent. What you type, file names
+  and those extracts do go to the cloud. Local agents create and edit files in the chat's folder. In a test
+  on five spreadsheet and document tasks, with the earlier 8 KB limit, it got 4 right, with no input file lines
+  reaching the cloud except quoted answers; local-model alone got 2, Claude alone 5. A step on
   local-model takes seconds to minutes, so a Hybrid task takes minutes where Cloud takes seconds, and work
   that needs reading free text (invoices in many layouts) can still fail.
 - **Choosing a mode** also sets the Agent intelligence tiers in the table; adjust them afterwards
@@ -641,9 +654,13 @@ run. Each mode is a combination of settings the runtime already has:
   other mode clears them, and keeps the advisor's limits (`max_calls`, `max_usd`).
 - **Setting up local-model from the app** runs the same steps as `xerxes local setup`, in the
   runtime, with live progress. It can be cancelled; a partial download resumes next time.
-  Choosing Private or Hybrid before local-model is set up offers the setup first.
+  Choosing Local or Hybrid before local-model is set up offers the setup first; Hybrid uses the cloud
+  model alone until it is ready. Choosing another mode during the download replaces the waiting one.
+  A missing llama.cpp is installed from its GitHub release, and a taken port is replaced by a free one.
 - **Restart:** fully local mode, the advisor and the data boundary are read when the runtime
-  starts. After a change to any of them, the app restarts the runtime once no work is running.
+  starts. After a change to any of them, the app restarts the runtime once no work is running. Until
+  then it says which mode is still at work and holds new messages; **Stop that work and switch now**
+  does not wait.
 - **Environment:** `XERXES_LOCAL_ONLY` and `XERXES_DATA_BOUNDARY` override the saved settings, and
   the app says so.
 - **Seeing where a task ran:** every provider round is charged to its task: the main agent's,
@@ -651,8 +668,8 @@ run. Each mode is a combination of settings the runtime already has:
   shows the split ("35% on this Mac"), and **Usage** opens with the task model by model: role, on
   this Mac or in the cloud, calls, tokens and cloud cost. The terminal UI's `/usage` prints the
   same lines. Shares are by tokens processed.
-- **RPC:** `run_mode.get` and `run_mode.set` (`mode`; with Hybrid `lead`, `local` by default or
-  `cloud`; optionally `worker_profile`: the main profile, and in Hybrid its cloud model, the
+- **RPC:** `run_mode.get` and `run_mode.set` (`mode`; with Hybrid `lead`, `cloud` by default or
+  `local`; `move_chat` to send an open local chat along; optionally `worker_profile`: the main profile, and in Hybrid its cloud model, the
   advisor or the lead); `local.status`, `local.setup` (optionally `then_mode`: `private` or
   `hybrid`, and with Hybrid `then_worker_profile` and `then_lead`, picked before setup) and
   `local.setup.cancel`, with progress as `local_setup` events.
@@ -666,11 +683,11 @@ or a unix socket, or when its `data_trust` says so; anything else is cloud.
 | `runtime.boundary` key | Default | What it does |
 | --- | --- | --- |
 | `private_paths` | none | Globs relative to the project (the project's `.xerxes/data-policy.yaml` can add more). A cloud model may not read, search or run commands on them; a local agent that does is marked as having read private data. |
-| `read_only_inputs` | on when a mode is set | Existing files may not be changed and private paths may not be written, except under `output_dir`, which stays writable even when it falls under `private_paths`. This covers the file tools, the Excel writers (`XlsxWriter`, and `XlsxConvert`'s `output_path`) and `PdfWriter`. |
-| `output_dir` | `out` | Where results are written. |
+| `read_only_inputs` | on when a boundary is set (off in Hybrid mode) | Existing files may not be changed and private paths may not be written, except under `output_dir`, which stays writable even when it falls under `private_paths`. This covers the file tools, the Excel writers (`XlsxWriter`, and `XlsxConvert`'s `output_path`) and `PdfWriter`. |
+| `output_dir` | `out` (`.` in Hybrid mode) | Where results are written. |
 | `approve_outbound` | `first` in `hybrid`, else `off` | Ask before a cloud model request: `off`, `first` or `every`. |
 | `cloud_results` | `withhold` | What a cloud conversation gets back from a local agent that read private data: nothing, or (`summary`) its reply cut to `summary_max_bytes` and marked as such. |
-| `summary_max_bytes` | `8000` | 256 to 65536. |
+| `summary_max_bytes` | `8000` (`3000` in Hybrid mode) | 256 to 65536, for one reply. One agent sends at most three times this in all. |
 
 - **Subagents** are held to the same rules as the conversation that started them: each one's tool
   calls are judged by where its own model runs, and its reply is filtered before a cloud parent
@@ -680,7 +697,8 @@ or a unix socket, or when its `data_trust` says so; anything else is cloud.
 - **A cloud model as lead:** with `hybrid`, private paths and a cloud model running the
   conversation, the model is told to hand the file work to local agents (a local
   [Agent intelligence](#agent-intelligence-tiers) tier) and to ask them for counts, totals and check
-  results rather than contents. For example, to keep every file in the workspace on this machine:
+  results rather than contents. For example, to keep every file in the workspace on this machine (these three
+  settings alone are Hybrid led from the cloud, and take its other defaults; add any other to set your own):
 
   ```json
   { "runtime": {
@@ -1036,7 +1054,7 @@ explicit host port.
 
 ## Agent intelligence tiers
 
-The tiers sit under the mode: in Private, fully local mode refuses a tier pointed at a cloud
+The tiers sit under the mode: in Local, fully local mode refuses a tier pointed at a cloud
 provider, and the desktop app warns about it; in Hybrid, agents on a cloud tier send their task
 to that provider.
 

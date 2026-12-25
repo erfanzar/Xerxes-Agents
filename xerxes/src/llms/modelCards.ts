@@ -43,7 +43,7 @@ export const MODEL_CARDS: readonly ModelCard[] = Object.freeze([
   Object.freeze({
     ...BONSAI_DEFAULTS,
     id: 'ternary-bonsai-2.5-27b',
-    label: 'Ternary local-model 2.5 27B',
+    label: 'Ternary Bonsai 2.5 27B',
     // Served as Ternary-Bonsai-2.5-27B-*.gguf, ternary-bonsai-2.5-27b or bonsai-2-5-27b.
     match: /bonsai[-_. ]?2[._-]5[-_. ]?27b/i,
     sampling: Object.freeze({
@@ -71,7 +71,7 @@ export const MODEL_CARDS: readonly ModelCard[] = Object.freeze([
     }),
   }),
   Object.freeze({
-    ...BONSAI_DEFAULTS, id: 'ternary-bonsai-2-27b', label: 'Ternary local-model 2 27B', match: /bonsai[-_. ]?2[-_. ]?27b/i,
+    ...BONSAI_DEFAULTS, id: 'ternary-bonsai-2-27b', label: 'Ternary Bonsai 2 27B', match: /bonsai[-_. ]?2[-_. ]?27b/i,
     sampling: Object.freeze({
       source: "Prism's model card",
       thinking: Object.freeze({ temperature: 1, topP: 0.95, topK: 20, minP: 0, presencePenalty: 0, repetitionPenalty: 1 }),
@@ -100,10 +100,10 @@ export const MODEL_CARDS: readonly ModelCard[] = Object.freeze([
     }),
     lmstudio: Object.freeze({ modelKey: 'ternary-bonsai-2-27b-mlx', minMemoryBytes: 16 * GIB }),
   }),
-  Object.freeze({ ...BONSAI_DEFAULTS, id: 'bonsai-9b', label: 'local-model 2 9B', match: /bonsai[-_. ]?2[-_. ]?9b|(?:^|[/:])bonsai-9b(?![0-9a-z])/i, sampling: BONSAI_2_SMALL_SAMPLING, llamaServer: Object.freeze({ fileName: 'bonsai-9b.gguf', minMemoryBytes: 12 * GIB, ctxSize: 32_768 }) }),
-  Object.freeze({ ...BONSAI_DEFAULTS, id: 'bonsai-2-4b', label: 'local-model 2 4B', match: /bonsai[-_. ]?2[-_. ]?4b/i, sampling: BONSAI_2_SMALL_SAMPLING }),
-  Object.freeze({ ...BONSAI_DEFAULTS, id: 'bonsai-2-2b', label: 'local-model 2 2B', match: /bonsai[-_. ]?2[-_. ]?2b/i, sampling: BONSAI_2_SMALL_SAMPLING }),
-  Object.freeze({ ...BONSAI_DEFAULTS, id: 'bonsai', label: 'local-model (no published card)', match: /bonsai/i }),
+  Object.freeze({ ...BONSAI_DEFAULTS, id: 'bonsai-9b', label: 'Bonsai 2 9B', match: /bonsai[-_. ]?2[-_. ]?9b|(?:^|[/:])bonsai-9b(?![0-9a-z])/i, sampling: BONSAI_2_SMALL_SAMPLING, llamaServer: Object.freeze({ fileName: 'bonsai-9b.gguf', minMemoryBytes: 12 * GIB, ctxSize: 32_768 }) }),
+  Object.freeze({ ...BONSAI_DEFAULTS, id: 'bonsai-2-4b', label: 'Bonsai 2 4B', match: /bonsai[-_. ]?2[-_. ]?4b/i, sampling: BONSAI_2_SMALL_SAMPLING }),
+  Object.freeze({ ...BONSAI_DEFAULTS, id: 'bonsai-2-2b', label: 'Bonsai 2 2B', match: /bonsai[-_. ]?2[-_. ]?2b/i, sampling: BONSAI_2_SMALL_SAMPLING }),
+  Object.freeze({ ...BONSAI_DEFAULTS, id: 'bonsai', label: 'Bonsai (no published card)', match: /bonsai/i }),
 ])
 
 export const DEFAULT_CARD: ModelCard = Object.freeze({ id: 'default', label: 'No model card', bonsai: false })

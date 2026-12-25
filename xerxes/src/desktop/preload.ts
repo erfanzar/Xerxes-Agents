@@ -3,6 +3,7 @@
 
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 
+import { ATTACH_FILES_CHANNEL, MAX_PASTED_BYTES } from './attachFilesShared.js'
 import { createBridge } from './bridgeApi.js'
 import { createChannelDispatcher } from './main/preloadDispatcher.js'
 import { ATTACH_CHANNEL, supervisorSelection, type AttachmentListener } from './superagentDrop.js'
@@ -27,6 +28,12 @@ contextBridge.exposeInMainWorld('xerxes', createBridge({
     if (typeof listener !== 'function') throw new TypeError('Expected an attachment listener')
     selectionListeners.add(listener)
     return () => { selectionListeners.delete(listener) }
+  },
+  // Only this isolated script turns a File into a path, so the page can never name one itself.
+  async attachFile(file: File, cwd: string) {
+    const path = webUtils.getPathForFile(file)
+    if (!path && file.size > MAX_PASTED_BYTES) return { ok: false, error: `“${file.name}” is larger than 50 MB. Save it first, then attach it.` }
+    return ipcRenderer.invoke(ATTACH_FILES_CHANNEL, { cwd, name: file.name || 'Pasted file', source: path || new Uint8Array(await file.arrayBuffer()) })
   },
   invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
   on: (channel, listener) => dispatcher.on(channel, listener),

@@ -6,7 +6,7 @@ import { Icon } from './Icon.js'
 import { isMacPlatform } from './runModeView.js'
 
 const GROUPS: readonly { readonly title: string; readonly items: readonly { readonly keys: string; readonly label: string }[] }[] = ([
-  ['Tasks', [['⌘N', 'New task'], ['⌥⌘N', 'New task, choosing preset, worktree and model'], ['⇧⌘N', 'New window'], ['⇧⌘O', 'Open another workspace in a new window'], ['⌘W', 'Close the shown workspace view, or the window'], ['⌘E', 'Export this transcript as Markdown']]],
+  ['Tasks', [['⌘N', 'New chat'], ['⌥⌘N', 'New task, choosing preset, worktree and model'], ['⇧⌘N', 'New window'], ['⇧⌘O', 'Open another workspace in a new window'], ['⌘W', 'Close the shown workspace view, or the window'], ['⌘E', 'Export this transcript as Markdown']]],
   ['Finding things', [['⌘K', 'Command palette'], ['⌘;', 'Open side question'], ['⌘J', 'Toggle bottom terminal drawer (also Ctrl+`)'], ['⌘\\', 'Toggle right panel'], ['⌥S', 'Toggle Immortals Board'], ['⌘Z', 'Undo recent sidebar settle, snooze or pin'], ['⌘F', 'Find in this conversation'], ['⇧⌘F', 'Search the messages of every task'], ['⌘,', 'Settings'], ['⌘/', 'Keyboard shortcuts']]],
   ['While a task runs', [['⏎', 'Send, or queue as steering while the agent acts'], ['⇧⏎', 'Newline'], ['⌘⇧D', 'Dictate into the draft (Esc to discard)'], ['Esc', 'Close what is open'], ['Esc Esc', 'Stop the running task and its agents']]],
   ['When the agent asks', [['1–9', 'Choose the numbered action shown on the request']]],

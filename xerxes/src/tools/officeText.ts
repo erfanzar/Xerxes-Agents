@@ -7,6 +7,8 @@ import { UnsupportedOfficeZipError } from '../skills/powerpoint/errors.js'
 import { readOfficeZip } from '../skills/powerpoint/zip.js'
 
 export type OfficeTextKind = 'docx' | 'pptx'
+/** Documents ReadFile turns into text. */
+export type DocumentTextKind = OfficeTextKind | 'pdf'
 export const BINARY_SNIFF_BYTES = 8000
 
 const UTF8_DECODER = new TextDecoder()
@@ -15,13 +17,14 @@ const EXCEL_HINT = 'is an Excel workbook; read it with XlsxReader, or convert it
 const LEGACY_HINT = 'is a legacy Office binary; convert it to .docx, .pptx or .xlsx first'
 const BINARY_HINTS: Readonly<Record<string, string>> = {
   '.xlsx': EXCEL_HINT, '.xlsm': EXCEL_HINT, '.doc': LEGACY_HINT, '.ppt': LEGACY_HINT, '.xls': LEGACY_HINT,
-  '.pdf': 'is a PDF; ReadFile has no PDF text extraction, so use a PDF tool or skill if one is listed, or say it cannot be read here',
 }
 
 export function officeTextKind(path: string): OfficeTextKind | undefined {
   const ext = extname(path).toLowerCase()
   return ext === '.docx' || ext === '.docm' ? 'docx' : ext === '.pptx' || ext === '.pptm' ? 'pptx' : undefined
 }
+
+export const documentTextKind = (path: string): DocumentTextKind | undefined => extname(path).toLowerCase() === '.pdf' ? 'pdf' : officeTextKind(path)
 
 export const looksBinary = (sample: Uint8Array): boolean => sample.subarray(0, BINARY_SNIFF_BYTES).includes(0)
 export const binaryFileHint = (path: string): string => BINARY_HINTS[extname(path).toLowerCase()] ?? 'is a binary file; ReadFile returns text only'

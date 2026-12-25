@@ -70,13 +70,15 @@ export interface LocalProviderSetupOptions {
   readonly install?: (name: LocalCliName) => Promise<void>
   readonly onProgress?: (message: string) => void
   readonly includeAgy?: boolean
+  /** Only these, for a source that needs one of them. */
+  readonly only?: readonly LocalCliName[]
 }
 
 /** Install missing automatic companions (`claude`, `codex`); `agy` is strictly opt-in (`includeAgy === true`). */
 export async function ensureLocalProviderClis(options: LocalProviderSetupOptions = {}): Promise<LocalProviderCliStatus> {
   const probe = options.probe ?? (() => probeLocalProviderClis()), install = options.install ?? defaultInstall
   const before = await probe(), failures: string[] = []
-  const targets: readonly LocalCliName[] = options.includeAgy === true ? ['claude', 'codex', 'agy'] : ['claude', 'codex']
+  const targets: readonly LocalCliName[] = options.only ?? (options.includeAgy === true ? ['claude', 'codex', 'agy'] : ['claude', 'codex'])
   for (const name of targets) {
     if (before[name]) continue
     options.onProgress?.(`Installing ${LOCAL_CLI_LABELS[name]}…`)

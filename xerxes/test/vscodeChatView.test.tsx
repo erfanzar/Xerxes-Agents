@@ -23,7 +23,8 @@ const snapshot = (o: Partial<Snapshot> = {}): Snapshot => ({
   turnSeconds: 0, blocks: [], error: null, tab: 'activity', turnCount: 0, queue: [], changes: [], plan: null, log: [],
   failed: null, settingsOpen: false, settingsTab: 'general', paletteOpen: false, commands: [], pickerOpen: false,
   wsMenuOpen: false, sessionMenu: null, streamThinking: true, taskModalOpen: false, providers: [], providerModels: {},
-  providerModelLoading: [], providerModelWarnings: {}, providerTypes: [], permissionMode: '', snippets: {}, ...o,
+  providerModelLoading: [], providerModelWarnings: {}, providerTypes: [], permissionMode: '', snippets: {},
+  runMode: null, runModeKnown: true, runModeSaving: false, featuredModels: [], heldMessages: [], unfinishedLocal: null, pickerTab: null, localSetup: { status: null, job: null, then: null, last: null, error: '', loading: false }, ...o,
 })
 const renderChat = (o?: Partial<Snapshot>, extra?: { initialSheet?: 'artifacts' }) =>
   renderToStaticMarkup(createElement(VscodeChat, { snap: snapshot(o), ...extra }))

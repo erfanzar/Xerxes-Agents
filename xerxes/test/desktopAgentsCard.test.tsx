@@ -26,7 +26,16 @@ test('a workflow card is titled by the run and grouped by phase, with live activ
   ]
   const html = renderToStaticMarkup(createElement(AgentsCard, { members }))
   expect(html.indexOf('>Slice<')).toBeLessThan(html.indexOf('>Review<'))
-  expectMarkupContainsAll(html, ['aria-label="Workflow: Review vnext"', '>Review vnext<', '3 agents · 2 phases · opus, sonnet · 9 tool uses · 12.4K tokens', 'Reading kda.py', '9 tool uses · 12.4K tokens', '⎿', '+8 more tool uses', '>Done (10s)<', '272 files into 15 slices', '>Prompt too long</span>', '1 running'])
+  expectMarkupContainsAll(html, ['aria-label="Workflow: Review vnext"', '>Review vnext<', '3 agents · 2 phases · Claude Opus, Claude Sonnet · 9 tool uses · 12.4K tokens', 'Reading kda.py', '9 tool uses · 12.4K tokens', '⎿', '+8 more tool uses', '>Done (10s)<', '272 files into 15 slices', '>Prompt too long</span>', '1 running'])
+})
+
+test('a local agent’s row gives its reply, its model’s name and how much of the reply went to the cloud', () => {
+  const card = (summary: string): string => renderToStaticMarkup(createElement(AgentsCard, { members: [{ key: 'a', runtimeId: 'a', title: 'Read the invoice', status: 'completed', model: 'ternary-bonsai-2.5-27b', providerProfile: 'bonsai-local', reasoningEffort: 'off', summary }] }))
+  const whole = card('[Reply of local agent subagent_8aa, which read private data: 33 bytes go to the cloud model.]\n€ 388.00')
+  expectMarkupContainsAll(whole, ['Ternary Bonsai 2.5 27B', '>€ 388.00<', 'Sent to the cloud: this reply, 33 bytes, and the names of the files it used.'])
+  for (const raw of ['subagent_8aa', 'private data', '[off]', 'bonsai-local']) expect(whole).not.toContain(raw)
+  expect(card('[Reply of local agent s1, which read private data: the first 3000 of 9120 bytes go to the cloud model; the rest stays on this machine.]\nTotals')).toContain('Sent to the cloud: the start of this reply, 3,000 bytes, and')
+  expect(card('[Local agent s1 read private data and has sent all it may to the cloud model; this reply of 90 bytes stays on this machine. Start a new agent for the next step, or have the result written to a file.]\n')).toContain('This reply stayed on this computer.')
 })
 
 test('a phase of thousands draws as a dot grid with rows only for live and failed agents', () => {

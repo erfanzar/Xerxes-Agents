@@ -2,12 +2,14 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { useEffect, useMemo, useState, type ReactElement } from 'react'
+import { showsAgentChoices } from './agentChoices.js'
 import { AgentOrb } from './AgentOrb.js'
 import { agentKindLabel } from './AgentRoster.js'
 import { useDesktopNavigation } from './DesktopPanels.js'
 import { desktopError } from './desktopRpc.js'
 import { elapsedOf } from './duration.js'
 import { Icon } from './Icon.js'
+import { modelName } from './modelSources.js'
 import { pageIsInactive, subscribePerfPaused } from './pageVisibility.js'
 import { store } from './store.js'
 import type { AgentMember } from './types.js'
@@ -36,8 +38,19 @@ function phasesOf(rows: readonly Row[]): Phase[] {
   return [...buckets.entries()].map(([name, list]) => ({ name, rows: list.slice().sort((a, b) => ORDER[a.tone] - ORDER[b.tone]) }))
 }
 
+// The runtime heads a local agent's reply with a note for the cloud model; a person gets the reply and how much of it was sent.
+const SENT_NOTE = /^\[(?:Reply of local agent \S+, which read private data: (?:the first )?(\d+)(?: of (\d+))? bytes go to the cloud model[^\]]*|Local agent \S+ read private data and has sent all it may[^\]]*)\]\n?/
+export function agentReply(summary: string): { readonly text: string; readonly sent: string } {
+  const note = SENT_NOTE.exec(summary)
+  if (!note) return { text: summary, sent: '' }
+  const [, sent, all] = note
+  return { text: summary.slice(note[0].length), sent: sent === undefined ? 'This reply stayed on this computer.' : `Sent to the cloud: ${all === undefined ? 'this reply' : 'the start of this reply'}, ${Number(sent).toLocaleString('en-US')} bytes, and the names of the files it used.` }
+}
+
+const shownModel = (id: string): string => (showsAgentChoices() ? id.split('/').pop() || id : modelName(id))
+
 function AgentBranch({ row: { member: m, tone }, now, open }: { row: Row; now: number; open: (id: string) => void }): ReactElement {
-  const [opened, setOpened] = useState(false), kind = agentKindLabel(m), recent = m.recentTools ?? [], id = m.runtimeId || m.key
+  const [opened, setOpened] = useState(false), kind = showsAgentChoices() ? agentKindLabel(m) : m.model ? modelName(m.model) : '', reply = agentReply(m.summary ?? ''), recent = m.recentTools ?? [], id = m.runtimeId || m.key
   const time = m.startedAt === undefined ? '' : elapsedOf(Math.max(0, ((m.finishedAt ?? now) - m.startedAt) / 1_000))
   const stats = [uses(m.toolUses), tokensLabel(m.tokens), time].filter(Boolean).join(' · ')
   const hidden = Math.max(0, (m.toolUses ?? recent.length) - (opened ? recent.length : 1))
@@ -55,7 +68,8 @@ function AgentBranch({ row: { member: m, tone }, now, open }: { row: Row; now: n
       {opened && hidden > 0 && <button type="button" className="acard__more-tools" onClick={() => open(id)}>{hidden} earlier in its activity</button>}
       {opened && <button type="button" className="acard__more-tools" aria-expanded onClick={() => setOpened(false)}>Hide</button>}
     </div>
-    {tone === 'done' && m.summary && <p className="acard__summary">{m.summary}</p>}
+    {tone === 'done' && reply.text && <p className="acard__summary">{reply.text}</p>}
+    {tone === 'done' && reply.sent && <p className="acard__sent">{reply.sent}</p>}
     {opened && <ol className="acard__tools">{recent.map((line, i) => <li key={i}>{line}</li>)}</ol>}
   </li>
 }
@@ -101,7 +115,7 @@ export function AgentsCard({ members }: { members: readonly AgentMember[] }): Re
   const n = members.length, state: 'working' | 'failed' | 'done' = tally.working ? 'working' : tally.failed ? 'failed' : 'done'
   const sub = [
     label ? plural(n, 'agent') : '', phases.length > 1 ? `${phases.length} phases` : '',
-    models.length > 0 && models.length <= 3 ? models.map(m => m.split('/').pop() || m).join(', ') : models.length > 3 ? `${models.length} models` : '',
+    models.length > 0 && models.length <= 3 ? models.map(shownModel).join(', ') : models.length > 3 ? `${models.length} models` : '',
     uses(members.reduce((s, m) => s + (m.toolUses ?? 0), 0)), tokensLabel(members.reduce((s, m) => s + (m.tokens ?? 0), 0)),
     costed?.costUsd !== undefined ? `${costed.costPartial ? 'at least ' : ''}$${costed.costUsd < 0.01 ? costed.costUsd.toFixed(4) : costed.costUsd.toFixed(2)}` : '',
   ].filter(Boolean).join(' · ')

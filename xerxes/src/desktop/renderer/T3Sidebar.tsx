@@ -4,6 +4,7 @@
 import { moveMenuFocus } from '../../client/menuNavigation.js'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { isExternalAcpBinding } from './AcpRuntimePicker.js'
+import { useShowsAgentChoices } from './agentChoices.js'
 import { copyToClipboard } from './CopyButton.js'
 import { requestWorkspaceSshForm, type DesktopPageName, type DesktopPanel } from './DesktopPanels.js'
 import { elapsedOf } from './duration.js'
@@ -122,9 +123,9 @@ export function T3Sidebar({
 }): ReactElement {
   const online = snap.connection === 'online', needle = filter.trim().toLowerCase()
   const [scopeOpen, setScopeOpen] = useState(false), [addProjectOpen, setAddProjectOpen] = useState(false)
-  const [importOpen, setImportOpen] = useState(false), [importRuntime, setImportRuntime] = useState('all')
+  const agents = useShowsAgentChoices(), [importOpen, setImportOpen] = useState(false), [importRuntime, setImportRuntime] = useState('all')
   const [snoozeMenuId, setSnoozeMenuId] = useState<string | null>(null), [folderMenu, setFolderMenu] = useState<FolderMenuState | null>(null)
-  const [settledLimit, setSettledLimit] = useState(8), [collapsed, setCollapsed] = useState<ReadonlySet<string>>(loadCollapsedSections)
+  const agentPages = useShowsAgentChoices(), [settledLimit, setSettledLimit] = useState(8), [collapsed, setCollapsed] = useState<ReadonlySet<string>>(loadCollapsedSections)
   const [showAll, setShowAll] = useState<ReadonlySet<string>>(() => new Set())
   const searchRef = useRef<HTMLInputElement>(null), scopeRef = useRef<HTMLDivElement>(null), scopePopRef = useRef<HTMLDivElement>(null)
   const addProjectRef = useRef<HTMLDivElement>(null), addProjectPopRef = useRef<HTMLDivElement>(null)
@@ -261,7 +262,7 @@ export function T3Sidebar({
         <button type="button" className={`sess t3-settled-row${r.current ? ' is-current' : ''}`} onClick={() => openRow(r)} onContextMenu={e => { e.preventDefault(); openMenu(r, e.clientX, e.clientY) }} title={`${proj}${showHost ? ` · ${host}` : ''} · ${title}`}>
           <ProjectMonogram name={proj} seed={r.cwd} size={14} /><span className="sess__t t3-settled-row__title">{title}</span><RuntimeBrandIcon provider={r.provider ?? 'xerxes'} size={12} />{r.age && <span className="sess__age t3-thread__age">{r.age}</span>}
         </button>
-        <div className="t3-thread__hover-actions"><button type="button" className="t3-thread__act" title="Pin thread" aria-label={`Pin ${title}`} onClick={e => { e.stopPropagation(); onTogglePin(r.id, title) }}><T3Icon name="pin" size={13} /></button></div>
+        <div className="t3-thread__hover-actions"><button type="button" className="t3-thread__act" title="Pin chat" aria-label={`Pin ${title}`} onClick={e => { e.stopPropagation(); onTogglePin(r.id, title) }}><T3Icon name="pin" size={13} /></button></div>
       </div>
     )
     const tone = statusDotTone(r.status), pinned = pinnedSet.has(r.id), snoozed = isSnoozedActive(inbox.snoozed, r.id, now), wakeAt = inbox.snoozed[r.id], snoozeOpen = snoozeMenuId === r.id
@@ -292,10 +293,10 @@ export function T3Sidebar({
             </div>
           )}
         </button>
-        <div className="t3-thread__hover-actions" aria-label="Thread quick actions">
-          {variant === 'snoozed' ? <button type="button" className="t3-thread__act" title="Wake thread now" aria-label={`Wake ${title}`} onClick={e => { e.stopPropagation(); onSnooze(r.id, title, null) }}><T3Icon name="undo" size={13} /></button> : <>
-            <button type="button" className={`t3-thread__act${pinned ? ' is-active' : ''}`} title={pinned ? 'Unpin thread' : 'Pin thread'} aria-label={pinned ? `Unpin ${title}` : `Pin ${title}`} onClick={e => { e.stopPropagation(); onTogglePin(r.id, title) }}><T3Icon name={pinned ? 'pinOff' : 'pin'} size={13} /></button>
-            <button type="button" className={`t3-thread__act${snoozed || snoozeOpen ? ' is-active' : ''}`} title="Snooze thread" aria-label={`Snooze ${title}`} aria-haspopup="menu" aria-expanded={snoozeOpen} onClick={e => { e.stopPropagation(); snoozeTriggerRef.current = e.currentTarget; setSnoozeMenuId(c => (c === r.id ? null : r.id)) }}><T3Icon name="alarmClock" size={13} /></button>
+        <div className="t3-thread__hover-actions" aria-label="Chat quick actions">
+          {variant === 'snoozed' ? <button type="button" className="t3-thread__act" title="Wake chat now" aria-label={`Wake ${title}`} onClick={e => { e.stopPropagation(); onSnooze(r.id, title, null) }}><T3Icon name="undo" size={13} /></button> : <>
+            <button type="button" className={`t3-thread__act${pinned ? ' is-active' : ''}`} title={pinned ? 'Unpin chat' : 'Pin chat'} aria-label={pinned ? `Unpin ${title}` : `Pin ${title}`} onClick={e => { e.stopPropagation(); onTogglePin(r.id, title) }}><T3Icon name={pinned ? 'pinOff' : 'pin'} size={13} /></button>
+            <button type="button" className={`t3-thread__act${snoozed || snoozeOpen ? ' is-active' : ''}`} title="Snooze chat" aria-label={`Snooze ${title}`} aria-haspopup="menu" aria-expanded={snoozeOpen} onClick={e => { e.stopPropagation(); snoozeTriggerRef.current = e.currentTarget; setSnoozeMenuId(c => (c === r.id ? null : r.id)) }}><T3Icon name="alarmClock" size={13} /></button>
           </>}
         </div>
         {snoozeOpen && (
@@ -315,13 +316,15 @@ export function T3Sidebar({
     { id: 'extensions', label: 'Skills', title: 'Skills & tools', icon: 'workflow', needsOnline: true, extra: <LearnedBadge snap={snap} /> },
     { id: 'schedules', label: 'Schedules', title: 'Scheduled jobs', icon: 'alarmClock', needsOnline: true },
   ]
+  // Superagent and Agents manage other agents, so they come with the agent controls in Settings.
+  const shownNav = footerNav.filter(i => agentPages || (i.id !== 'xerxes' && i.id !== 'agents') || page === i.id)
   const activeIds = new Set(partitioned.active.map(row => row.id))
 
   return (
     <aside id="session-sidebar" className="side t3-side" data-app-sidebar="true" data-sidebar-view={inbox.viewMode} aria-label="Sessions">
       <div className="side__head t3-side__head">
         {sidebarToggle}
-        <button type="button" className="t3-wordmark" title="Return to active thread" onClick={() => onOpen(null)}><span className="t3-wordmark__brand">Xerxes</span><span className="t3-wordmark__sub">Agents</span></button>
+        <button type="button" className="t3-wordmark" title="Return to active chat" onClick={() => onOpen(null)}><span className="t3-wordmark__brand">Xerxes</span><span className="t3-wordmark__sub">Agents</span></button>
         <div className="t3-side__history" role="group" aria-label="Navigation history">
           <button type="button" className="t3-icon-btn" disabled={!canGoBack} title="Back" aria-label="Go back" onClick={onGoBack}><T3Icon name="arrowLeft" size={14} /></button>
           <button type="button" className="t3-icon-btn" disabled={!canGoForward} title="Forward" aria-label="Go forward" onClick={onGoForward}><T3Icon name="arrowRight" size={14} /></button>
@@ -329,15 +332,15 @@ export function T3Sidebar({
       </div>
 
       <div className="t3-side__new-row">
-        <button type="button" className="t3-side__new" disabled={!online} title={snap.cwd ? `New thread in ${workspaceName(snap.cwd)} (${isMacPlatform() ? '⌘N' : 'Ctrl+N'})` : `New thread (${isMacPlatform() ? '⌘N' : 'Ctrl+N'})`} aria-label="New thread" aria-keyshortcuts={isMacPlatform() ? 'Meta+N' : 'Control+N'} onClick={() => { if (!snap.turnActive) onOpen(null); store.newChat() }}>
-          <T3Icon name="squarePen" size={14} /><span className="t3-side__new-label">New thread</span><kbd className="t3-side__new-kbd" aria-hidden="true">{isMacPlatform() ? '⌘N' : 'Ctrl+N'}</kbd>
+        <button type="button" className="t3-side__new" disabled={!online} title={snap.cwd ? `New chat in ${workspaceName(snap.cwd)} (${isMacPlatform() ? '⌘N' : 'Ctrl+N'})` : `New chat (${isMacPlatform() ? '⌘N' : 'Ctrl+N'})`} aria-label="New chat" aria-keyshortcuts={isMacPlatform() ? 'Meta+N' : 'Control+N'} onClick={() => { if (!snap.turnActive) onOpen(null); store.newChat() }}>
+          <T3Icon name="squarePen" size={14} /><span className="t3-side__new-label">New chat</span><kbd className="t3-side__new-kbd" aria-hidden="true">{isMacPlatform() ? '⌘N' : 'Ctrl+N'}</kbd>
         </button>
       </div>
 
       <div className="t3-side__toolbar">
         <label className="t3-side__search">
           <T3Icon name="search" size={14} className="t3-side__search-icon" />
-          <input ref={searchRef} className="t3-side__search-input" value={filter} onChange={e => setFilter(e.target.value)} placeholder="Search" disabled={!online} aria-label="Filter threads" spellCheck={false}
+          <input ref={searchRef} className="t3-side__search-input" value={filter} onChange={e => setFilter(e.target.value)} placeholder="Search" disabled={!online} aria-label="Filter chats" spellCheck={false}
             onKeyDown={e => { if (e.nativeEvent.isComposing) return; if (e.key === 'Escape' && filter) { e.preventDefault(); e.stopPropagation(); setFilter('') } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); store.openSessionSearch(filter.trim()) } }} />
           {filter && <button type="button" className="t3-side__search-clear" aria-label="Clear filter" onClick={clearFilter}><T3Icon name="close" size={12} /></button>}
         </label>
@@ -381,24 +384,24 @@ export function T3Sidebar({
           )}
         </div>
 
-        <button type="button" className={`t3-icon-btn t3-side__toolbtn${importOpen ? ' is-active' : ''}`} disabled={!online} title="Import chat from Antigravity, Claude Code, Codex, or ACP…" aria-label="Import chat from runtime" onClick={() => { setScopeOpen(false); setAddProjectOpen(false); setImportRuntime('all'); setImportOpen(true) }}><T3Icon name="download" size={14} /></button>
+        {agents && <button type="button" className={`t3-icon-btn t3-side__toolbtn${importOpen ? ' is-active' : ''}`} disabled={!online} title="Import chat from Antigravity, Claude Code, Codex, or ACP…" aria-label="Import chat from runtime" onClick={() => { setScopeOpen(false); setAddProjectOpen(false); setImportRuntime('all'); setImportOpen(true) }}><T3Icon name="download" size={14} /></button>}
       </div>
 
       <ImportChatModal open={importOpen} initialRuntime={importRuntime} {...(snap.cwd ? { currentCwd: snap.cwd } : {})} onClose={() => setImportOpen(false)} onImported={() => onOpen(null)} />
 
-      <nav className="side__list t3-side__list" aria-label="Threads">
+      <nav className="side__list t3-side__list" aria-label="Chats">
         {online && needle.length >= 2 && <button type="button" className="t3-side__search-messages" onClick={() => store.openSessionSearch(filter.trim())}><T3Icon name="search" size={14} /><span>Search all messages</span><kbd>{isMacPlatform() ? '⌘' : 'Ctrl+'}Enter</kbd></button>}
-        {needle && !scopedRows.length && <div className="side__empty t3-side__empty" role="status">No thread matches “{filter.trim()}”. <button type="button" className="linkish" onClick={clearFilter}>Clear filter</button></div>}
-        {partitioned.pinned.length > 0 && <section className="t3-side__section" aria-label="Pinned threads"><div className="t3-side__sec-head"><T3Icon name="pin" size={11} /><span>Pinned</span><span className="t3-side__sec-count">{partitioned.pinned.length}</span></div><div className="t3-side__cards">{partitioned.pinned.map(r => renderCard(r, 'inbox'))}</div></section>}
+        {needle && !scopedRows.length && <div className="side__empty t3-side__empty" role="status">No chat matches “{filter.trim()}”. <button type="button" className="linkish" onClick={clearFilter}>Clear filter</button></div>}
+        {partitioned.pinned.length > 0 && <section className="t3-side__section" aria-label="Pinned chats"><div className="t3-side__sec-head"><T3Icon name="pin" size={11} /><span>Pinned</span><span className="t3-side__sec-count">{partitioned.pinned.length}</span></div><div className="t3-side__cards">{partitioned.pinned.map(r => renderCard(r, 'inbox'))}</div></section>}
 
         {inbox.viewMode === 'inbox' ? <>
-          {partitioned.active.length > 0 && <section className="t3-side__section" aria-label="Active threads">{partitioned.pinned.length > 0 && <div className="t3-side__sec-head"><span>Active</span><span className="t3-side__sec-count">{partitioned.active.length}</span></div>}<div className="t3-side__cards">{partitioned.active.map(r => renderCard(r, 'inbox'))}</div></section>}
+          {partitioned.active.length > 0 && <section className="t3-side__section" aria-label="Active chats">{partitioned.pinned.length > 0 && <div className="t3-side__sec-head"><span>Active</span><span className="t3-side__sec-count">{partitioned.active.length}</span></div>}<div className="t3-side__cards">{partitioned.active.map(r => renderCard(r, 'inbox'))}</div></section>}
           {!needle && !partitioned.pinned.length && !partitioned.active.length && (
             <div className="side__empty t3-side__empty">
-              {activeScope.size > 0 ? <>No active threads in selected projects. <button type="button" className="linkish" onClick={onClearProjectScope}>Show all</button></>
-                : partitioned.settled.length || partitioned.snoozed.length ? 'All caught up. Every thread is snoozed or settled.'
-                  : snap.noWorkspace ? (snap.storageScope?.startsWith('ssh:') ? 'Remote threads appear after connecting' : 'Choose a project folder to begin')
-                    : online ? 'No threads yet. Start a new thread above.' : 'Connecting to the workspace runtime…'}
+              {activeScope.size > 0 ? <>No active chats in selected projects. <button type="button" className="linkish" onClick={onClearProjectScope}>Show all</button></>
+                : partitioned.settled.length || partitioned.snoozed.length ? 'All caught up. Every chat is snoozed or done.'
+                  : snap.noWorkspace ? (snap.storageScope?.startsWith('ssh:') ? 'Remote chats appear after connecting' : 'Choose a project folder to begin')
+                    : online ? 'No chats yet. Start a new chat above.' : 'Connecting…'}
             </div>
           )}
         </> : (
@@ -465,7 +468,7 @@ export function T3Sidebar({
                               </button>
                               {section.kind === 'context'
                                 ? <button type="button" className="t3-folder__new" title={`Open ${section.label}`} aria-label={`Open ${section.label}`} onClick={() => void store.activateContext(section.context.id)}><T3Icon name="arrowRight" size={12} /></button>
-                                : <button type="button" className="t3-folder__new" disabled={!online} title={`New thread in ${section.folder}`} aria-label={`New thread in ${section.folder}`} onClick={() => { if (!snap.turnActive) onOpen(null); store.newChatIn(section.cwd) }}><T3Icon name="squarePen" size={12} /></button>}
+                                : <button type="button" className="t3-folder__new" disabled={!online} title={`New chat in ${section.folder}`} aria-label={`New chat in ${section.folder}`} onClick={() => { if (!snap.turnActive) onOpen(null); store.newChatIn(section.cwd) }}><T3Icon name="squarePen" size={12} /></button>}
                             </div>
                             {!folded && shown.length > 0 && (
                               <div className="t3-folder__rows">
@@ -481,15 +484,15 @@ export function T3Sidebar({
                 </section>
               )
             })}
-            {!needle && !machineGroups.length && <div className="side__empty t3-side__empty">{snap.noWorkspace ? (snap.storageScope?.startsWith('ssh:') ? 'Remote threads appear after connecting' : 'Choose a project folder to begin') : online ? 'No projects yet. Use Add folder above to add one.' : 'Connecting to the workspace runtime…'}</div>}
+            {!needle && !machineGroups.length && <div className="side__empty t3-side__empty">{snap.noWorkspace ? (snap.storageScope?.startsWith('ssh:') ? 'Remote chats appear after connecting' : 'Choose a project folder to begin') : online ? 'No projects yet. Use Add folder above to add one.' : 'Connecting…'}</div>}
           </div>
         )}
 
         {(partitioned.snoozed.length > 0 || partitioned.settled.length > 0) && (
           <div className="t3-side__shelves">
             {([
-              ['snoozed', 'Snoozed', 'Snoozed threads', Boolean(needle) || inbox.snoozedOpen, partitioned.snoozed.length, () => <div className="t3-shelf__body">{partitioned.snoozed.map(r => renderCard(r, 'snoozed'))}</div>],
-              ['settled', 'Settled', 'Settled threads', Boolean(needle) || inbox.settledOpen, partitioned.settled.length, () => <div className="t3-shelf__body t3-shelf__body--settled">{shownSettled.map(r => renderCard(r, 'settled'))}{hiddenSettled > 0 && <button type="button" className="t3-folder__more" onClick={() => setSettledLimit(l => l + 12)}>Show {Math.min(hiddenSettled, 12)} more</button>}</div>],
+              ['snoozed', 'Snoozed', 'Snoozed chats', Boolean(needle) || inbox.snoozedOpen, partitioned.snoozed.length, () => <div className="t3-shelf__body">{partitioned.snoozed.map(r => renderCard(r, 'snoozed'))}</div>],
+              ['settled', 'Done', 'Done chats', Boolean(needle) || inbox.settledOpen, partitioned.settled.length, () => <div className="t3-shelf__body t3-shelf__body--settled">{shownSettled.map(r => renderCard(r, 'settled'))}{hiddenSettled > 0 && <button type="button" className="t3-folder__more" onClick={() => setSettledLimit(l => l + 12)}>Show {Math.min(hiddenSettled, 12)} more</button>}</div>],
             ] as const).map(([key, lbl, aria, open, count, body]) => count > 0 ? (
               <section key={key} className="t3-shelf" aria-label={aria}>
                 {needle ? <div className="t3-side__sec-head">{lbl}<span className="t3-side__sec-count">{count}</span></div> : <button type="button" className="t3-shelf__toggle" aria-expanded={open} onClick={() => onToggleShelf(key)}>
@@ -507,7 +510,7 @@ export function T3Sidebar({
           <div className="backdrop backdrop--clear" onClick={() => setFolderMenu(null)} onContextMenu={e => { e.preventDefault(); setFolderMenu(null) }} />
           <div ref={folderMenuRef} className="menu t3-folder-menu" role="menu" aria-label={`Workspace actions for ${folderMenu.label}`} style={{ left: folderMenu.x, top: folderMenu.y }} onKeyDown={e => moveMenuFocus(e, e.currentTarget)}>
             {folderMenu.contextId !== undefined && <button type="button" role="menuitem" className="menu__item" onClick={() => { const id = folderMenu.contextId!; setFolderMenu(null); void store.activateContext(id) }}><T3Icon name="arrowRight" size={13} /><span>Open workspace</span></button>}
-            {folderMenu.kind === 'local' && folderMenu.contextId === undefined && <button type="button" role="menuitem" className="menu__item" disabled={!online} onClick={() => { const t = folderMenu.cwd; setFolderMenu(null); if (!snap.turnActive) onOpen(null); store.newChatIn(t) }}><T3Icon name="squarePen" size={13} /><span>New thread</span></button>}
+            {folderMenu.kind === 'local' && folderMenu.contextId === undefined && <button type="button" role="menuitem" className="menu__item" disabled={!online} onClick={() => { const t = folderMenu.cwd; setFolderMenu(null); if (!snap.turnActive) onOpen(null); store.newChatIn(t) }}><T3Icon name="squarePen" size={13} /><span>New chat</span></button>}
             {folderMenu.kind === 'local' && typeof window !== 'undefined' && typeof window.xerxes?.fileAction === 'function' && <button type="button" role="menuitem" className="menu__item" onClick={() => { const t = folderMenu.cwd; setFolderMenu(null); void window.xerxes.fileAction?.('reveal', '.', t) }}><T3Icon name="folderOpen" size={13} /><span>{revealLabel()}</span></button>}
             {(folderMenu.kind === 'local' || folderMenu.cwd) && <button type="button" role="menuitem" className="menu__item" onClick={() => { const t = folderMenu.cwd; setFolderMenu(null); void copyToClipboard(t) }}><T3Icon name="copy" size={13} /><span>Copy path</span></button>}
             {(folderMenu.kind === 'remote' || folderMenu.contextId === undefined) && <>
@@ -524,7 +527,7 @@ export function T3Sidebar({
 
       {undo && (
         <div className="t3-undo-notice" role="status" aria-live="polite">
-          <span className="t3-undo-notice__text">{undo.verb} “{undo.title}”</span>
+          <span className="t3-undo-notice__text">{undo.verb === 'Settled' ? 'Done:' : undo.verb} “{undo.title}”</span>
           <button type="button" className="t3-undo-notice__btn" onClick={onUndo}><T3Icon name="undo" size={12} /><span>Undo</span></button>
           <button type="button" className="t3-undo-notice__close" aria-label="Dismiss undo notice" onClick={onDismissUndo}><T3Icon name="close" size={12} /></button>
         </div>
@@ -532,7 +535,7 @@ export function T3Sidebar({
 
       <footer className="studio-side-bottom t3-side__foot">
         <div className="t3-side__foot-grid" role="group" aria-label="Workspace destinations">
-          {footerNav.map(i => (
+          {shownNav.map(i => (
             <button key={i.id} type="button" className={`t3-foot-link${page === i.id ? ' is-selected' : ''}`} aria-pressed={page === i.id} disabled={i.needsOnline && !online} title={i.title} aria-label={i.label} onClick={() => onOpen(page === i.id ? null : i.id)}>
               <T3Icon name={i.icon} size={14} /><span>{i.label}</span>{i.extra}
             </button>

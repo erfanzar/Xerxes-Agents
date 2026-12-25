@@ -8,6 +8,7 @@ import { VoiceSettings } from '../src/desktop/renderer/VoiceSettings.js'
 import { phononSpeech } from '../src/desktop/renderer/phononSpeech.js'
 import { listenForWake } from '../src/desktop/renderer/wakeWord.js'
 import { wakeMatches, wakeWordIn, type WakeName, type WakeWord } from '../src/desktop/wake.js'
+import { withAgentControls } from './support/desktopHarness.js'
 
 const HARPER = '4SZHfMpw-p46Ywgs', MILES = 'd9XCyhjo4JhkHF1d', ZOEY = 'NbpkqMVS3CJeq2j8', HUGH = 'YyKcxPG7iIgS3jsK'
 const groupOf = (id: string) => PHONON_VOICES.find(v => v.id === id)?.group
@@ -76,7 +77,7 @@ test('Phonon speaks every sentence of a call with that call\u2019s reply speaker
 })
 
 test('Settings names the reply voice for each wake word', () => {
-  const html = renderToStaticMarkup(<VoiceSettings />)
+  const html = withAgentControls(() => renderToStaticMarkup(<VoiceSettings />))
   expect(html).toContain('“Hey Artemis” answers as Harper')
   expect(html).toContain('“Hey Xerxes” as Miles')
 })

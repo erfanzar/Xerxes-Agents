@@ -47,7 +47,7 @@ export interface InboxUndoEntry {
 }
 
 const DEFAULT_INBOX_STATE: ThreadInboxState = {
-  viewMode: 'folders', projectScope: [], hiddenWorkspaces: [], pinnedIds: [], settledIds: [], snoozed: {}, snoozedOpen: false, settledOpen: false,
+  viewMode: 'folders', projectScope: [], hiddenWorkspaces: [], pinnedIds: [], settledIds: [], snoozed: {}, snoozedOpen: false, settledOpen: true,
 }
 
 interface StorageLike { getItem(key: string): string | null; setItem(key: string, value: string): void }

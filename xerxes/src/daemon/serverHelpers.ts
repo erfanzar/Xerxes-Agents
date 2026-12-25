@@ -35,6 +35,7 @@ import type { DaemonSession, DaemonTranscriptMessage, SavedDaemonSession } from 
 import type { DaemonTransportConnection } from './transport.js';
 
 const lazyMod = <T>(load: () => T): (() => T) => { let mod: T | undefined; return () => (mod ??= load()); };
+const lazyDataBoundary = lazyMod(() => require('../security/dataBoundary.js') as typeof import('../security/dataBoundary.js'));
 const lazyDelegationMode = lazyMod(() => require('../agents/delegationMode.js') as typeof import('../agents/delegationMode.js'));
 const lazySubagentPersistence = lazyMod(() => require('../agents/subagentPersistence.js') as typeof import('../agents/subagentPersistence.js'));
 const lazyProfiles = lazyMod(() => require('../bridge/profiles.js') as typeof import('../bridge/profiles.js'));
@@ -116,10 +117,8 @@ export function localProviderSelections(metadata: Record<string, unknown>): read
 export function localProviderCapabilities(metadata: Record<string, unknown>, model: string): LocalProviderCapabilities | undefined {
   const marker = localProviderSelections(metadata).find(r => r.model === model && (!metadata.local_provider_profile || r.profile === metadata.local_provider_profile));
   if (!marker) return undefined; try { return lazyLocalProviderCaps().parseLocalProviderCapabilities('capabilities' in marker ? marker.capabilities : undefined, model); } catch { return undefined; } }
-export function isLocalProfileFast(profile: Pick<ProviderProfile, 'provider' | 'base_url'>): boolean { const p = profile.provider.trim().toLowerCase();
-  if (p === 'ollama' || p === 'lmstudio' || p === 'llamacpp' || p === 'llama-cpp' || p === 'vllm' || p === 'local') return true; const raw = profile.base_url.trim();
-  if (!raw) return false; try { const h = new URL(raw).hostname.toLowerCase();
-    return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]' || h.startsWith('127.'); } catch { return false; } }
+/** Whether a source runs on this computer. Its address says so, not its kind: Ollama and vLLM also run on other machines. */
+export const isLocalSource = (profile: Pick<ProviderProfile, 'base_url' | 'data_trust'>): boolean => lazyDataBoundary().deriveDataTrust(profile) === 'local';
 export function isCodexSubscriptionBaseUrlFast(baseUrl: string | undefined): boolean { if (!baseUrl) return false;
   try { const u = new URL(baseUrl); return u.hostname.toLowerCase() === 'chatgpt.com' && u.pathname.startsWith('/backend-api/codex'); } catch { return false; } }
 export function packInlineEventImages(urls: readonly string[] | undefined, maxBytes = MAX_INLINE_EVENT_IMAGE_BYTES): string[] | undefined { if (!urls?.length) return undefined;
@@ -668,7 +667,7 @@ export const profilePayload = (p: ProviderProfile & { readonly active: boolean }
   const pr = lazyProfiles();
   return {
     name: p.name, label: pr.profileLabel(p.name), base_url: p.base_url, model: p.model, provider: p.provider, sampling: { ...p.sampling },
-    active: p.active, local: isLocalProfileFast(p), signs_in: pr.signsInPerMachine(p.provider), ...(p.responses_api === undefined ? {} : { responses_api: p.responses_api }),
+    active: p.active, local: isLocalSource(p), signs_in: pr.signsInPerMachine(p.provider), ...(p.responses_api === undefined ? {} : { responses_api: p.responses_api }),
   };
 };
 export const providerTypePayloads = (): JsonRpcPayload[] => Object.values(lazyProviderRegistry().PROVIDERS).map(c => ({ name: c.name, transport: c.transport, base_url: c.baseUrl ?? null, api_key_env: c.apiKeyEnv ?? null }));

@@ -17,6 +17,15 @@ import { analyzeShellCommand, isReadOnlyInvocation } from './shellAnalysis.js'
 export const DATA_POLICY_FILE = '.xerxes/data-policy.yaml'
 export const DEFAULT_BOUNDARY_AGENT = 'default'
 export const SUMMARY_MAX_BYTES_DEFAULT = 8000
+/** What Hybrid led from the cloud writes: the cloud lead reads and writes no file here. */
+export const HYBRID_BOUNDARY: Readonly<Record<string, unknown>> = Object.freeze({ private_paths: ['**'], cloud_results: 'summary', approve_outbound: 'off' })
+/**
+ * Beside it, unless the settings file says otherwise: local agents work in the person's own folder, as
+ * they do in Local, and one reply carries about a page of text.
+ */
+export const HYBRID_BOUNDARY_DEFAULTS: Readonly<Record<string, unknown>> = Object.freeze({ read_only_inputs: false, output_dir: '.', summary_max_bytes: 3000 })
+/** Replies of one local agent that a cloud model may get in all, as a multiple of what one reply may carry. */
+const SUMMARY_REPLIES_PER_AGENT = 3
 
 const MODES: readonly DataBoundaryMode[] = ['off', 'private', 'hybrid', 'cloud']
 const APPROVALS: readonly OutboundApproval[] = ['off', 'first', 'every']
@@ -82,7 +91,7 @@ export function parseDataBoundaryConfig(runtime: Record<string, unknown>, env: R
   const mode = envMode ? oneOf('XERXES_DATA_BOUNDARY', envMode, MODES) : runtime.data_boundary === undefined ? 'off' : oneOf('data_boundary', runtime.data_boundary, MODES)
   const raw = runtime.boundary
   if (raw !== undefined && !isRecord(raw)) throw new ValidationError('boundary', 'must be an object with approve_outbound, read_only_inputs, private_paths or output_dir', raw)
-  const b = raw ?? {}
+  const b = raw === undefined ? {} : mode === 'hybrid' && savedByHybridMode(raw) ? { ...HYBRID_BOUNDARY_DEFAULTS, ...raw } : raw
   for (const k of Object.keys(b)) if (!BOUNDARY_KEYS.has(k)) throw new ValidationError(`boundary.${k}`, 'unknown setting', b[k])
   const approveOutbound = b.approve_outbound === undefined ? (mode === 'hybrid' ? 'first' : 'off') : oneOf('boundary.approve_outbound', b.approve_outbound, APPROVALS)
   let readOnlyInputs = b.read_only_inputs === undefined ? mode !== 'off' : booleanSetting('boundary.read_only_inputs', b.read_only_inputs)
@@ -98,6 +107,16 @@ export function parseDataBoundaryConfig(runtime: Record<string, unknown>, env: R
   const cloudResults = b.cloud_results === undefined ? 'withhold' : oneOf('boundary.cloud_results', b.cloud_results, CLOUD_RESULTS)
   const summaryMaxBytes = b.summary_max_bytes === undefined ? SUMMARY_MAX_BYTES_DEFAULT : boundedInteger('boundary.summary_max_bytes', b.summary_max_bytes, 256, 65536)
   return Object.freeze({ mode, approveOutbound, readOnlyInputs, privatePaths: Object.freeze(unique), outputDir, cloudResults, summaryMaxBytes })
+}
+
+/**
+ * Hybrid chosen in an earlier build saved only its own three settings, so those people would keep a local model
+ * that may not touch their files and longer replies to the cloud. Exactly that shape reads as Hybrid does
+ * now; a boundary that sets anything else was written by hand and is left as it is.
+ */
+function savedByHybridMode(b: Record<string, unknown>): boolean {
+  return Object.keys(b).length === 3 && Array.isArray(b.private_paths) && b.private_paths.length === 1 && b.private_paths[0] === '**'
+    && b.approve_outbound === 'off' && (b.cloud_results === 'summary' || b.cloud_results === 'withhold')
 }
 
 function readProjectPolicy(project: DataBoundaryProject): { readonly privatePaths: string[]; readonly readOnlyInputs?: boolean } {
@@ -150,6 +169,8 @@ export class DataBoundary {
   private readonly rootKey: string
   private readonly patterns: readonly CompiledPattern[]
   private readonly outputKey: string
+  /** What each local agent has already sent to a cloud model: the last text, and how many bytes in all. */
+  private readonly forwarded = new Map<string, { readonly last: string; readonly bytes: number }>()
 
   constructor(config: DataBoundaryConfig, root: string, taints: BoundaryTaintStore = new MemoryTaintStore()) {
     this.config = config; this.root = canonicalPath(resolve(root)); this.taints = taints
@@ -204,8 +225,15 @@ export class DataBoundary {
     if (this.config.mode === 'off') return { text, withheld: false }
     if (![ctx.childAgentId, ...(ctx.childAliases ?? [])].some(k => k && this.taints.isTainted(k))) return { text, withheld: false }
     if (ctx.parentTrust === 'cloud' && this.config.cloudResults === 'summary') {
-      const bytes = Buffer.byteLength(text, 'utf8'), kept = utf8Prefix(text, this.config.summaryMaxBytes), sent = Buffer.byteLength(kept, 'utf8')
-      const note = sent < bytes
+      const before = this.forwarded.get(ctx.childAgentId) ?? { last: '', bytes: 0 }, left = this.config.summaryMaxBytes * SUMMARY_REPLIES_PER_AGENT - before.bytes
+      const full = utf8Prefix(text, this.config.summaryMaxBytes)
+      // The same reply is read again whenever an agent is polled, often longer than the last time: only what is new counts.
+      const known = full.startsWith(before.last) ? Buffer.byteLength(before.last, 'utf8') : 0
+      const kept = utf8Prefix(full, Math.max(0, known + left)), bytes = Buffer.byteLength(text, 'utf8'), sent = Buffer.byteLength(kept, 'utf8')
+      this.forwarded.set(ctx.childAgentId, { last: kept, bytes: before.bytes + sent - Math.min(known, sent) })
+      const note = sent === 0 && bytes > 0
+        ? `[Local agent ${ctx.childAgentId} read private data and has sent all it may to the cloud model; this reply of ${bytes} bytes stays on this machine. Start a new agent for the next step, or have the result written to a file.]`
+        : sent < bytes
         ? `[Reply of local agent ${ctx.childAgentId}, which read private data: the first ${sent} of ${bytes} bytes go to the cloud model; the rest stays on this machine.]`
         : `[Reply of local agent ${ctx.childAgentId}, which read private data: ${sent} bytes go to the cloud model.]`
       return { text: `${note}\n${kept}`, withheld: false, forwardedBytes: sent, keptBytes: bytes - sent }
@@ -230,7 +258,9 @@ export class DataBoundary {
       'Wait at most a few minutes at a time. If an agent is still busy, read its progress; if it repeats itself or stalls, stop it and send the work again in smaller pieces with a sharper brief.',
       `Ask them to reply with what you need to decide: row counts, totals, check results and the paths they wrote. ${results}`,
       'You know the files only from what local agents report. Never state a fact about them that no agent reported, such as how the input spells a value, which currency or unit it uses, or why an output looks as it does; ask a local agent to check it, or say you do not know.',
-      `Have them write outputs, scripts and scratch files under ${this.config.outputDir}/ (inputs are read-only). Finish only after a local agent has checked each output against the task.`,
+      this.config.readOnlyInputs
+        ? `Have them write outputs, scripts and scratch files under ${this.config.outputDir}/ (inputs are read-only). Finish only after a local agent has checked each output against the task.`
+        : 'They may create files, and change the ones the person asked to change. Have them save results in the folder of the chat, next to the files they came from, under a clear name, and keep scripts and scratch files in the system temporary folder. Never have them replace or delete a file the person did not ask to change. Finish only after a local agent has checked each output against the task, and name the finished files in your answer.',
     ].join('\n')
   }
 
