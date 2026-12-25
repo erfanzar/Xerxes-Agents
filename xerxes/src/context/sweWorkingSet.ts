@@ -34,6 +34,7 @@ const SIMPLE_FILE_TOOLS: Readonly<Record<string, { readonly keys: readonly strin
   copy_file: { keys: ['destination'], op: 'overwrite' },
   XlsxWriter: { keys: ['path'], op: 'overwrite' },
   XlsxConvert: { keys: ['output_path'], op: 'overwrite' },
+  PdfWriter: { keys: ['path'], op: 'overwrite' },
   generate_image: { keys: ['output_path'], op: 'created' },
   delete_file: { keys: ['path', 'file_path'], op: 'deleted' },
 }

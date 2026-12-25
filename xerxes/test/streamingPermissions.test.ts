@@ -36,7 +36,7 @@ test('tools that declare readOnly are auto-allowed in auto mode; WebScraper stil
 })
 
 test('isWritingTool covers every registered file writer, not only the classic ones', () => {
-  for (const name of ['WriteFile', 'FileEditTool', 'AppendFile', 'ApplyPatchTool', 'XlsxWriter', 'XlsxConvert', 'NotebookEditTool']) expect(isWritingTool(name)).toBe(true)
+  for (const name of ['WriteFile', 'FileEditTool', 'AppendFile', 'ApplyPatchTool', 'XlsxWriter', 'XlsxConvert', 'PdfWriter', 'NotebookEditTool']) expect(isWritingTool(name)).toBe(true)
   for (const name of ['ReadFile', 'GrepTool', 'XlsxReader', 'exec_command']) expect(isWritingTool(name)).toBe(false)
 })
 

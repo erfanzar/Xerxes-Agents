@@ -11,7 +11,7 @@ import { readOfficeZip } from '../skills/powerpoint/zip.js'
 
 export const RESULT_CHECKS_ENV = 'XERXES_RESULT_CHECKS'
 export type ChecksMode = 'off' | 'warn' | 'enforce'
-export type CheckCode = 'xlsx_invalid' | 'xlsx_is_text' | 'csv_ragged' | 'csv_bad_date' | 'conflict_markers' | 'syntax_error' | 'input_modified' | 'unverified_claim'
+export type CheckCode = 'xlsx_invalid' | 'xlsx_is_text' | 'pdf_invalid' | 'pdf_is_text' | 'csv_ragged' | 'csv_bad_date' | 'conflict_markers' | 'syntax_error' | 'input_modified' | 'unverified_claim'
 export const CODE_CHECK_CODES: ReadonlySet<CheckCode> = new Set<CheckCode>(['conflict_markers', 'syntax_error'])
 export interface CheckFinding { readonly code: CheckCode; readonly severity: 'error' | 'warn'; readonly path?: string; readonly message: string }
 export interface ToolRunSummary { readonly name: string; readonly command?: string; readonly ok: boolean }
@@ -98,6 +98,7 @@ export async function runResultChecks(input: ResultCheckInput): Promise<CheckFin
     seen.add(absolute)
     const ext = extname(file).toLowerCase()
     if (ext === '.xlsx') { findings.push(...await checkXlsx(absolute, file)); continue }
+    if (ext === '.pdf') { findings.push(...await checkPdf(absolute, file)); continue }
     if (ext === '.csv') findings.push(...await checkCsv(absolute, file))
     for (const f of await checkCodeFile(absolute, file)) {
       if (!input.baselineFindings?.has(findingFingerprint(input.workspaceRoot, f))) findings.push(f)
@@ -158,6 +159,18 @@ async function checkXlsx(absolute: string, display: string): Promise<CheckFindin
     ...(!names.some(n => /^xl\/worksheets\/sheet[^/]*\.xml$/iu.test(n)) ? ['xl/worksheets/sheet*.xml'] : []),
   ]
   return missing.length ? fail('xlsx_invalid', `The workbook is missing: ${missing.join(', ')}.`) : []
+}
+
+async function checkPdf(absolute: string, display: string): Promise<CheckFinding[]> {
+  const bytes = await readBytes(absolute)
+  if (bytes === undefined) return []
+  const fail = (code: 'pdf_invalid' | 'pdf_is_text', message: string): CheckFinding[] => [{ code, severity: 'error', path: display, message }]
+  if (!bytes.byteLength) return fail('pdf_invalid', 'The file is empty.')
+  // Readers accept the header anywhere in the first 1024 bytes.
+  if (new TextDecoder('latin1').decode(bytes.subarray(0, 1024)).includes('%PDF-')) return []
+  return looksLikeText(bytes)
+    ? fail('pdf_is_text', 'The file holds plain text, not a PDF. Make it with PdfWriter from Markdown or HTML.')
+    : fail('pdf_invalid', 'The file has no PDF header, so it is not a PDF.')
 }
 
 interface CsvRecord { readonly line: number; readonly cells: string[] }
@@ -421,7 +434,7 @@ const NEGATION = /\b(?:not|never|no|without|unable to|cannot|can't|couldn't|didn
 const CHECK_COMMAND = /\b(?:bun\s+(?:run\s+)?test|vitest|jest|pytest|mocha|go\s+test|cargo\s+test|(?:npm|pnpm|yarn)\s+(?:run\s+)?test|tsc|eslint|ruff|mypy|lint|validate|validator|verify|check)\b/iu
 const OTHER_ECOSYSTEM_CHECK = /\b(?:(?:make|mvn|gradlew?|dotnet|deno|swift|mix|playwright)\s+test|rspec|phpunit|ctest|unittest|tox|nox|go\s+vet|cargo\s+clippy)\b/iu
 const WRITE_TOOLS = new Set([
-  'WriteFile', 'FileEditTool', 'ApplyPatchTool', 'XlsxWriter', 'XlsxConvert', 'AppendFile', 'MultiEdit', 'Write', 'Edit',
+  'WriteFile', 'FileEditTool', 'ApplyPatchTool', 'XlsxWriter', 'XlsxConvert', 'PdfWriter', 'AppendFile', 'MultiEdit', 'Write', 'Edit',
   'NotebookEdit', 'NotebookEditTool', 'append_file', 'apply_patch', 'apply_patch_tool', 'edit_file', 'file_edit_tool',
   'notebook_edit_tool', 'replace_in_file', 'write_file', 'generate_image', 'copy_file', 'move_file', 'delete_file', 'find_and_replace',
 ])

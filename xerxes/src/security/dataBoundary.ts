@@ -8,6 +8,7 @@ import { ValidationError } from '../core/errors.js'
 import { errorMessage, isRecord } from '../core/parse.js'
 import type { PermissionDisposition } from '../streaming/permissions.js'
 import { inspectPatchTargets } from '../tools/applyPatchTool.js'
+import { documentImagePaths } from '../tools/pdfHtml.js'
 import type { JsonObject, ToolCall } from '../types/toolCalls.js'
 import { DataBoundaryError, type DataBoundaryErrorCode, type DataBoundaryMode, type DataTrust, type OutboundApproval, type OutboundGate, type OutboundRequestSummary, type OutboundVerdict } from './boundaryTypes.js'
 import type { DisclosureLog } from './disclosureLog.js'
@@ -53,10 +54,10 @@ interface ShellSegment { readonly executable: string | undefined; readonly args:
 const SHELL_TOOLS = new Set(['exec_command', 'ExecuteShell', 'Bash', 'shell', 'pty_open', 'pty_write'])
 const WRITE_TOOLS = new Set([
   'Write', 'WriteFile', 'write_file', 'Edit', 'FileEditTool', 'ApplyPatchTool', 'find_and_replace', 'MultiEdit',
-  'AppendFile', 'NotebookEdit', 'NotebookEditTool', 'copy_file', 'move_file', 'delete_file', 'XlsxWriter', 'XlsxConvert', 'generate_image',
+  'AppendFile', 'NotebookEdit', 'NotebookEditTool', 'copy_file', 'move_file', 'delete_file', 'XlsxWriter', 'XlsxConvert', 'PdfWriter', 'generate_image',
 ])
 const WRITE_TARGET_KEYS: Readonly<Record<string, readonly string[]>> = {
-  XlsxWriter: ['path'], XlsxConvert: ['output_path'], copy_file: ['destination'], move_file: ['source', 'destination'], delete_file: ['path'], generate_image: ['output_path'],
+  XlsxWriter: ['path'], XlsxConvert: ['output_path'], PdfWriter: ['path'], copy_file: ['destination'], move_file: ['source', 'destination'], delete_file: ['path'], generate_image: ['output_path'],
 }
 const DIRECTORY_LIST_TOOLS = new Set(['ListDir', 'list_directory'])
 const DATA_PROCESSOR_WRITE_OPERATIONS: Readonly<Record<string, string>> = { CSVProcessor: 'write', JSONProcessor: 'save' }
@@ -69,7 +70,7 @@ const OUTBOUND_CONTENT_TOOLS = new Set([
 ])
 const CONTENT_SEARCH_TOOLS = new Set(['GrepTool', 'Grep'])
 const NAME_GLOB_TOOLS = new Set(['GlobTool', 'Glob'])
-const PATH_KEYS = ['file_path', 'path', 'directory_path', 'directory', 'notebook_path', 'source', 'destination', 'output_path', 'repo_path'] as const
+const PATH_KEYS = ['file_path', 'path', 'directory_path', 'directory', 'notebook_path', 'source', 'destination', 'output_path', 'repo_path', 'source_path'] as const
 const SEARCH_EXECUTABLES = new Set(['rg', 'ag', 'ack', 'fd', 'find', 'tar', 'zip', 'rsync'])
 const FOLD_CASE = process.platform === 'darwin' || process.platform === 'win32'
 
@@ -268,6 +269,13 @@ export class DataBoundary {
     for (const k of PATH_KEYS) { const v = inputs[k]; if (typeof v === 'string' && v.trim() && this.isPrivatePath(v)) return v }
     if (name === 'ApplyPatchTool' && typeof inputs.patch === 'string' && inputs.patch.trim()) {
       for (const c of inspectPatchTargets(inputs.patch).allPaths) if (this.isPrivatePath(c)) return c
+    }
+    if (name === 'PdfWriter') {
+      // Images named in inline markdown/html are read and embedded. For source_path only the document's own path (PATH_KEYS) is seen here.
+      for (const key of ['markdown', 'html'] as const) {
+        const text = inputs[key]
+        if (typeof text === 'string') for (const p of documentImagePaths(text)) if (this.isPrivatePath(p)) return p
+      }
     }
     if (name === 'FileOutlineTool' && typeof inputs.file_path === 'string' && inputs.file_path.trim()) {
       const t = inputs.file_path.trim()

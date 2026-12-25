@@ -22,7 +22,7 @@ export const MUTATING_TOOL_NAMES: ReadonlySet<string> = new Set([
   'AppendFile', 'ApplyPatchTool', 'Edit', 'FileEditTool', 'MultiEdit', 'NotebookEdit', 'NotebookEditTool', 'Write', 'WriteFile',
   'append_file', 'apply_patch', 'apply_patch_tool', 'edit_file', 'file_edit_tool', 'notebook_edit_tool', 'replace_in_file', 'write_file', 'find_and_replace',
 ])
-const CHECKED_OUTPUT_TOOL_NAMES = new Set(['XlsxWriter', 'XlsxConvert'])
+const CHECKED_OUTPUT_TOOL_NAMES = new Set(['XlsxWriter', 'XlsxConvert', 'PdfWriter'])
 const CSV_TOOL_NAMES = new Set(['CSVProcessor', 'csv_processor'])
 const JSON_TOOL_NAMES = new Set(['JSONProcessor', 'json_processor'])
 const SHELL_TOOL_NAMES = new Set(['Bash', 'bash'])

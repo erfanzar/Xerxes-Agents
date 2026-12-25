@@ -54,7 +54,7 @@ export const SAFE_TOOLS = new Set([
 
 const WRITING_TOOLS = new Set([
   'Write', 'WriteFile', 'write_file', 'Edit', 'FileEditTool', 'MultiEdit', 'AppendFile', 'ApplyPatchTool',
-  'NotebookEdit', 'NotebookEditTool', 'XlsxWriter', 'XlsxConvert',
+  'NotebookEdit', 'NotebookEditTool', 'XlsxWriter', 'XlsxConvert', 'PdfWriter',
 ])
 
 export const PLAN_ACCEPT_ALL_TOOLS = new Set([

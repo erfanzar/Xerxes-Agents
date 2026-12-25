@@ -27,6 +27,7 @@ import { registerMemoryTools, type MemoryToolsOptions } from './memoryTools.js'
 import { registerModelInventoryTool, type ModelInventoryHost } from './modelInventoryTools.js'
 import { registerFileOutlineTool } from './outlineTool.js'
 import { WorkspacePathResolver } from './pathSafety.js'
+import { registerPdfTools } from './pdfTools.js'
 import { registerProcessTools, type CommandCompletionWatch } from './processTools.js'
 import { registerProjectSetupTool } from './projectSetup.js'
 import { registerPtyTools } from './ptyTools.js'
@@ -101,7 +102,10 @@ export function registerCoreTools(registry: ToolRegistry, o: CoreToolsOptions = 
   const paths = new WorkspacePathResolver(o.workspaceRoot ?? process.cwd(), o.activeWorkspaceRoot, o.readOnlyRoots)
   registerFileTools(registry, paths); registerApplyPatchTool(registry, paths); registerFileOutlineTool(registry, paths); registerProjectSetupTool(registry, paths)
   if (o.includeAiTools ?? false) registerAiTools(registry, o.aiTools ?? {})
-  if (o.includeDataTools ?? true) { registerDataTools(registry, paths); registerXlsxTools(registry, { resolvePath: c => paths.resolve(c) }) }
+  if (o.includeDataTools ?? true) {
+    registerDataTools(registry, paths); registerXlsxTools(registry, { resolvePath: c => paths.resolve(c) })
+    registerPdfTools(registry, { resolvePath: c => paths.resolve(c), resolveReadable: c => paths.resolveReadable(c), platform: process.platform })
+  }
   if (o.includeCodingTools ?? false) {
     registerCodingTools(registry, paths)
     if (o.includeLegacyFileTools === false) for (const name of LEGACY_FILE_TOOL_DUPLICATES) registry.unregister(name)

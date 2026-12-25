@@ -27,6 +27,7 @@ agent:
     - XlsxReader
     - XlsxWriter
     - XlsxConvert
+    - PdfWriter
     - DuckDuckGoSearch
     - GoogleSearch
     - WebScraper

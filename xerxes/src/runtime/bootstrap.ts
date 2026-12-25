@@ -47,7 +47,7 @@ export interface BootstrapResultOptions {
 
 const WEB_TOOL_NAMES = new Set(['WebScraper', 'APIClient', 'RSSReader', 'URLAnalyzer', 'DuckDuckGoSearch', 'GoogleSearch'])
 const SIDE_EFFECT_TOOLS = [
-  'exec_command', 'pty_open', 'pty_write', 'WriteFile', 'FileEditTool', 'AppendFile', 'ApplyPatchTool', 'XlsxWriter', 'XlsxConvert',
+  'exec_command', 'pty_open', 'pty_write', 'WriteFile', 'FileEditTool', 'AppendFile', 'ApplyPatchTool', 'XlsxWriter', 'XlsxConvert', 'PdfWriter',
   'NotebookEditTool', 'delete_file', 'move_file', 'copy_file', 'send_message', 'APIClient', 'RemoteTriggerTool', 'ScheduleCronTool', 'computer_use',
   'generate_image', 'find_and_replace', 'ha_call_service',
 ]

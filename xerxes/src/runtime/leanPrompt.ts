@@ -161,6 +161,8 @@ export function buildLeanSystemPrompt(input: LeanSystemPromptInput): string {
       : '- Write .xlsx files with XlsxWriter. WriteFile would store plain text, not a workbook.')
   } else if (convert) lines.push(`- Python may lack openpyxl: for a script, convert .xlsx to CSV and back ${convert}.`)
   if (!has('XlsxReader') && loadable.has('XlsxReader')) lines.push('- To read .xlsx rows, load XlsxReader with ToolSearchTool.')
+  // Local models otherwise try pip-installing PDF libraries and hand-building fonts; one line here prevents that.
+  if (has('PdfWriter') || loadable.has('PdfWriter')) lines.push(`- For PDFs, ${has('PdfWriter') ? 'call' : 'load'} PdfWriter with Markdown; never install PDF libraries.`)
   if (has('FileOutlineTool')) lines.push('- Large files: FileOutlineTool first.')
   if (has('ApplyPatchTool')) lines.push('- Multi-file edits: ApplyPatchTool.')
   if (has('AskUserQuestionTool')) lines.push('- If unclear in a way that changes the result, ask with AskUserQuestionTool.')

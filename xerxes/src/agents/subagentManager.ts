@@ -32,7 +32,7 @@ export const SUBAGENT_BLOCKED_TOOLS = Object.freeze(new Set([
 
 const READ_FILE_TOOLS = new Set(['ReadFile', 'read_file', 'analyze_code_structure', 'FileOutlineTool', 'XlsxReader'])
 const WRITE_FILE_TOOLS = new Set([
-  'AppendFile', 'ApplyPatchTool', 'FileEditTool', 'NotebookEditTool', 'WriteFile', 'XlsxConvert', 'XlsxWriter',
+  'AppendFile', 'ApplyPatchTool', 'FileEditTool', 'NotebookEditTool', 'WriteFile', 'XlsxConvert', 'XlsxWriter', 'PdfWriter',
   'delete_file', 'find_and_replace', 'copy_file', 'move_file', 'generate_image', 'replace_in_file', 'write_file',
 ])
 const FILE_PATH_KEYS = ['file_path', 'path', 'notebook_path'] as const

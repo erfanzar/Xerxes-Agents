@@ -15,6 +15,7 @@ import { GOOGLE_SEARCH_DEFINITION } from '../src/tools/googleSearch.js'
 import { MATH_TOOL_DEFINITIONS } from '../src/tools/mathTools.js'
 import { TEXT_TO_SPEECH_DEFINITION, TRANSCRIBE_AUDIO_DEFINITION, VISION_ANALYZE_DEFINITION } from '../src/tools/mediaTools.js'
 import { MEMORY_TOOL_DEFINITIONS } from '../src/tools/memoryTools.js'
+import { PDF_WRITER_DEFINITION } from '../src/tools/pdfTools.js'
 import { EXEC_COMMAND_DEFINITION, LIST_COMMANDS_DEFINITION } from '../src/tools/processTools.js'
 import { SYSTEM_TOOL_DEFINITIONS } from '../src/tools/systemTools.js'
 import { WEB_TOOL_DEFINITIONS } from '../src/tools/webTools.js'
@@ -26,7 +27,7 @@ const DEFINITIONS: readonly ToolDefinition[] = [
   ...WEB_TOOL_DEFINITIONS, ...MEMORY_TOOL_DEFINITIONS, ...AGENT_MEMORY_TOOL_DEFINITIONS,
   EXEC_COMMAND_DEFINITION, LSP_TOOL_DEFINITION, NOTEBOOK_EDIT_TOOL_DEFINITION, DUCKDUCKGO_SEARCH_DEFINITION,
   GOOGLE_SEARCH_DEFINITION, VISION_ANALYZE_DEFINITION, TEXT_TO_SPEECH_DEFINITION, TRANSCRIBE_AUDIO_DEFINITION,
-  APPEND_FILE_DEFINITION, LIST_DIR_DEFINITION, LIST_COMMANDS_DEFINITION, XLSX_READER_DEFINITION,
+  APPEND_FILE_DEFINITION, LIST_DIR_DEFINITION, LIST_COMMANDS_DEFINITION, XLSX_READER_DEFINITION, PDF_WRITER_DEFINITION,
   ...CLAUDE_AGENT_TOOL_DEFINITIONS.filter(d => ['TaskStopTool', 'TaskUpdateTool', 'CheckAgentMessages', 'ResetAgent'].includes(d.function.name)),
 ]
 
@@ -78,7 +79,7 @@ test('the highest-cost footgun of each tool is named in its own description', ()
     ['vision_analyze', 'both or neither is refused'], ['text_to_speech', 'writes no file'],
     ['transcribe_audio', 'no path argument'], ['AppendFile', 'AFTER `lines`, never before'],
     ['ListDir', 'one level only'], ['list_commands', 'does not mean it is still running'],
-    ['XlsxReader', 'check `truncated`'], ['TaskStopTool', 'Read the output you still need'],
+    ['XlsxReader', 'check `truncated`'], ['PdfWriter', 'only on macOS'], ['TaskStopTool', 'Read the output you still need'],
     ['TaskUpdateTool', 'does not interrupt the current step'], ['CheckAgentMessages', 'DRAINS the mailbox'],
     ['ResetAgent', 're-sends its last input'], ['StatisticalAnalyzer', 'split in HALF'],
     ['MathematicalFunctions', 'RADIANS'], ['Calculator', 'does not round'],

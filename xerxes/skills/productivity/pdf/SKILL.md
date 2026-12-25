@@ -1,36 +1,71 @@
 ---
 name: pdf
-description: PDF files — create, merge, split, extract text and tables, fill forms, encrypt with pypdf, pdfplumber, and reportlab.
-version: 1.0.0
+description: PDF files — create them from Markdown or HTML with the native PdfWriter tool (macOS, nothing to install); extract text and tables, merge, split, fill forms and encrypt with pypdf and pdfplumber when those are installed.
+version: 1.1.0
 author: Nous Research (adapted for Xerxes)
 platforms: [linux, macos, windows]
-tags: [pdf, documents, forms, text-extraction, reportlab, pypdf, pdfplumber, productivity]
+tags: [pdf, documents, forms, text-extraction, pypdf, pdfplumber, productivity]
 source: https://github.com/NousResearch/hermes-agent/tree/main/skills/productivity/pdf
 ---
 
 # PDF
 
-Create PDFs from structured specs, extract text/tables/metadata,
-merge/split/rotate/watermark pages, fill AcroForm fields, and
-encrypt/decrypt — using `pypdf`, `pdfplumber`, and `reportlab`.
+## Create with the native tool first
 
-For natural-language edits of an existing PDF use the bundled
-`nano-pdf` skill. For scanned/image-only PDFs use the bundled
-`ocr-and-documents` skill — do not report empty extracted text as
-"no content".
+To make a new PDF (a report, summary, letter or handout), call the built-in
+`PdfWriter` tool. It needs no Python and works in lean mode; if it is not in
+your tool list, load it with `ToolSearchTool` by its name.
+
+- Write the content as Markdown and pass it as `markdown`. Headings, lists,
+  GitHub tables, task lists, code blocks, links and images all render, with
+  real bold and italic fonts and any Unicode (∈, −, τ, ≈, ×, →, CJK, emoji).
+- Use `html` when you need colours, fonts or custom table styling. Keep it
+  simple: inline `<style>` and `style` attributes work; JavaScript, flexbox,
+  grid and positioned layouts do not.
+- Use `source_path` to convert a `.md`, `.html` or `.txt` file you already
+  wrote.
+- Images must be workspace files (`![chart](chart.png)`), `data:` URLs or
+  inline `<svg>`; remote images are never fetched. Wide images shrink to the
+  page width.
+- A line `\pagebreak` in Markdown, or `<div style="page-break-after: always"></div>`,
+  starts a new page. Pages are numbered when there is more than one.
+- Options: `page_size` (`letter`, `a4`, `legal`), `orientation`
+  (`landscape` for wide tables), `margin` in points, `title`, and
+  `overwrite: true` to replace a file.
+
+Read the reply: it gives the page count and lists anything left out (a
+remote image, a linked stylesheet). Report those to the user rather than
+claiming the PDF is complete.
+
+Never install a PDF library (`reportlab`, `fpdf2`, `weasyprint`) or write
+PDF bytes by hand to create a document, and never save Markdown or text with
+a `.pdf` name: `WriteFile` stores plain text that no viewer opens.
+
+`PdfWriter` runs only on macOS. Elsewhere it refuses with a message; then
+save the document as `.html` and tell the user to print it to PDF from a
+browser, unless a converter is already installed and the user wants it used.
+
+The Python recipes below are for work `PdfWriter` does not do: reading,
+merging, splitting, rotating, forms and encryption. For natural-language
+edits of an existing PDF use the bundled `nano-pdf` skill. For
+scanned/image-only PDFs use the bundled `ocr-and-documents` skill — do not
+report empty extracted text as "no content".
 
 ## When to Use
 
-- Generate a report, invoice, or multi-page document as PDF.
+- Generate a report, invoice, or multi-page document as PDF (`PdfWriter`).
 - Pull text, tables, metadata, or form-field values out of a PDF.
 - Merge, split, rotate, extract page subsets, or watermark PDFs.
 - Fill or flatten AcroForm forms; encrypt or decrypt with passwords.
-- NOT for pixel-perfect HTML-to-PDF rendering (use a headless browser).
 
-## Prerequisites
+## Prerequisites (Python recipes only)
+
+Check before relying on them: `python3 -c "import pypdf, pdfplumber"`. If
+they are missing, ask before installing anything, and say which part of the
+task needs them instead of approximating.
 
 ```bash
-uv pip install pypdf pdfplumber reportlab   # or: pip install ...
+uv pip install pypdf pdfplumber   # or: pip install ...
 ```
 
 ## Inspect First
@@ -46,22 +81,6 @@ print(r.is_encrypted)  # if true, decrypt before any other operation
 If `page.extract_text()` returns empty strings but pages exist, the PDF
 is image-only — route to `ocr-and-documents` instead of fabricating
 text.
-
-## Create
-
-```python
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table
-
-styles = getSampleStyleSheet()
-doc = SimpleDocTemplate("out.pdf", pagesize=A4)
-story = [Paragraph("Q3 Report", styles["Title"]),
-         Spacer(1, 12),
-         Paragraph("Summary of findings.", styles["BodyText"]),
-         Table([["Region", "Units"], ["West", "12"]])]
-doc.build(story)
-```
 
 ## Extract Text and Tables
 
@@ -145,12 +164,14 @@ with open("enc.pdf", "wb") as f:
   substitute for image downsampling.
 - **Metadata scope**: classic DocInfo only; embedded XMP is left
   untouched and may show different values in some viewers.
-- **PDF/A is out of scope** for pypdf/reportlab; archival conformance
+- **PDF/A is out of scope** for PdfWriter and pypdf; archival conformance
   needs Ghostscript plus a validator like veraPDF.
 
 ## Verification
 
-- After create/merge/split: re-open with `PdfReader`, confirm
+- After `PdfWriter`: check the reply's `pages` and `warnings`; a
+  warning means something was left out of the PDF.
+- After merge/split: re-open with `PdfReader`, confirm
   `len(reader.pages)` and rotation.
 - After extraction: check output is non-empty and spot-check a known
   string or cell.

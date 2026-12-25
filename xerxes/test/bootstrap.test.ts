@@ -157,7 +157,7 @@ test('creator-local catalog descriptions follow the resolved profile when aliase
 test('production core tools keep bootstrap prompt below its non-duplicated schema budget', () => {
   const reg = new ToolRegistry(); registerCoreTools(reg, { workspaceRoot: '/workspace' })
   const tools = reg.definitions(); const prompt = buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', tools)
-  expect(tools).toHaveLength(27); expect(prompt.length).toBeLessThan(12_000)
+  expect(tools).toHaveLength(28); expect(prompt.length).toBeLessThan(12_000)
   const longest = tools.map(t => [t.function.name, t.function.description.length] as const).sort((a, b) => b[1] - a[1])
   expect(longest[0]?.[0]).toBe('exec_command')
   for (const [name, length] of longest.slice(1)) expect(length, `${name} description is disproportionate to its blast radius`).toBeLessThan(1_400)
