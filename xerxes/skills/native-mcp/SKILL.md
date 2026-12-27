@@ -11,7 +11,6 @@ tags: [MCP, Tools, Integrations]
 ## Metadata
 
 - License: MIT
-- Related skills: mcporter
 
 Xerxes Agent has a built-in MCP client that connects to MCP servers at startup, discovers their tools, and makes them available as first-class tools the agent can call directly. No bridge CLI needed -- tools from MCP servers appear alongside built-in tools like `exec_command`, `ReadFile`, etc.
 
@@ -24,21 +23,11 @@ Use this whenever you want to:
 - Connect to remote HTTP/StreamableHTTP MCP servers
 - Have MCP tools auto-discovered and available in every conversation
 
-For ad-hoc, one-off MCP tool calls from the terminal without configuring anything, see the `mcporter` skill instead.
-
 ## Prerequisites
 
-- **mcp Python package** -- optional dependency; install with `pip install mcp`. If not installed, MCP support is silently disabled.
+- The MCP client is built in; there is nothing to install for it.
 - **Node.js** -- required for `npx`-based MCP servers (most community servers)
 - **uv** -- required for `uvx`-based MCP servers (Python-based servers)
-
-Install the MCP SDK:
-
-```bash
-pip install mcp
-# or, if using uv:
-uv pip install mcp
-```
 
 ## Quick Start
 
@@ -204,14 +193,6 @@ If an MCP tool call fails, any credential-like patterns in the error message are
 
 ## Troubleshooting
 
-### "MCP SDK not available -- skipping MCP tool discovery"
-
-The `mcp` Python package is not installed. Install it:
-
-```bash
-pip install mcp
-```
-
 ### "No MCP servers configured"
 
 No `mcp_servers` key in `~/.xerxes/config.yaml`, or it's empty. Add at least one server.
@@ -223,14 +204,6 @@ Common causes:
 - **Package not found**: For npx servers, the npm package may not exist or may need `-y` in args to auto-install.
 - **Timeout**: The server took too long to start. Increase `connect_timeout`.
 - **Port conflict**: For HTTP servers, the URL may be unreachable.
-
-### "MCP server 'X' requires HTTP transport but mcp.client.streamable_http is not available"
-
-Your `mcp` package version doesn't include HTTP client support. Upgrade:
-
-```bash
-pip install --upgrade mcp
-```
 
 ### Tools not appearing
 
@@ -352,6 +325,5 @@ Disable sampling for untrusted servers with `sampling: { enabled: false }`.
 
 - MCP tools are called synchronously from the agent's perspective but run asynchronously on a dedicated background event loop
 - Tool results are returned as JSON with either `{"result": "..."}` or `{"error": "..."}`
-- The native MCP client is independent of `mcporter` -- you can use both simultaneously
 - Server connections are persistent and shared across all conversations in the same agent process
 - Adding or removing servers requires restarting the agent (no hot-reload currently)

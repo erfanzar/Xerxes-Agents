@@ -6,8 +6,6 @@ import { join } from 'node:path'
 
 const FOREIGN_TOOL_NAMES = /\b(web_search|web_extract|delegate_task|execute_code|write_file|read_file|search_files|browser_vision)\b/
 const ALLOWED = new Set([
-  'evaluation/lm-evaluation-harness/references/custom-tasks.md:- metric: !function utils.execute_code',
-  'evaluation/lm-evaluation-harness/references/custom-tasks.md:def execute_code(predictions, references):',
   'native-mcp/SKILL.md:- Server `filesystem`, tool `read_file` → `mcp_filesystem_read_file`',
 ])
 

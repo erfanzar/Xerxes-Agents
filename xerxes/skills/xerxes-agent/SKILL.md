@@ -12,7 +12,7 @@ tags: [xerxes, multi-agent, delegation, spawning, subagent, cortex, parallel]
 
 - License: MIT
 - Homepage: https://github.com/erfanzar/Xerxes-Agents
-- Related skills: claude-code, codex, deepscan
+- Related skills: deepscan
 
 You are running inside Xerxes, a multi-agent orchestration framework. You have access to agent-spawning tools that let you delegate work to specialized sub-agents. **Use them aggressively.** Do not try to do everything yourself in a single monolithic response.
 

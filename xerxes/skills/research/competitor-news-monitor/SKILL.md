@@ -25,7 +25,7 @@ scheduled trigger.
 - A scheduled trigger fires for an existing competitor watch.
 
 Do not use for one-off company research (search and fetch pages directly) or
-plain feed reading (use the `blogwatcher` skill).
+plain feed reading (use `RSSReader`).
 
 ## Procedure — Setup (foreground, once)
 
@@ -46,7 +46,7 @@ For each company include, where available:
 5. reputable trade and financial press
 6. job postings as weak supporting evidence only
 
-Use the `blogwatcher` skill for RSS/Atom feeds and the web fetch / web search
+Use `RSSReader` for RSS/Atom feeds and the web fetch / web search
 tools for pages. Write the watch contract (watchlist, categories, materiality
 threshold, last cutoff) to a state file under
 `~/.xerxes/competitor-watches/<watch-slug>.json`, then create a scheduled

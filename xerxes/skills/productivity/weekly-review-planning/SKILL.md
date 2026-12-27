@@ -23,8 +23,8 @@ one.
 - "Find stale projects and waiting items."
 - A scheduled weekly-review trigger fires.
 
-Don't use for: single-inbox triage (`himalaya` owns thread-level email
-work) or one-off document extraction (`document-to-action-items`).
+Don't use for: a single inbox (`email-inbox-triage`) or tasks from one
+document or meeting (`action-items`).
 
 ## Procedure
 
@@ -37,7 +37,7 @@ conflicts have a declared winner.
 
 ### 2. Review calendar evidence
 
-Load `google-workspace` or the relevant calendar connector. Inspect the
+Use `calendar_list` (see `google-workspace`) or the user's calendar connector. Inspect the
 completed week for meetings and commitments, then the next 1-2 weeks
 for deadlines, travel, preparation, and capacity. Capture follow-ups
 implied by past events and conflicts ahead. Done when both retrospective
@@ -46,7 +46,7 @@ and horizon are covered.
 ### 3. Clear capture inboxes
 
 Review the task inbox, notes (`obsidian`, `notion`), flagged email
-(`himalaya` for mailbox access), and other declared capture points.
+(`gmail_search`, or `himalaya` for other mailboxes), and other declared capture points.
 Convert each item to next action, project, waiting, scheduled, someday,
 reference, archive, or delete proposal. Do not mutate until scope is
 approved. Done when remaining unprocessed items are counted and stated.

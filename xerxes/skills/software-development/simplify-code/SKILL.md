@@ -16,7 +16,7 @@ aggregate their findings, and apply the fixes worth applying.
 **This is a cleanup pass, not a bug hunt.** You are improving code that
 already works: removing duplication, flattening needless complexity, cutting
 waste, deepening band-aid fixes. Correctness review is a different pass —
-use the `code-review` or `requesting-code-review` skill for that.
+use the `code-review` skill for that.
 
 **Core principle:** four narrow reviewers beat one broad reviewer. Each
 deeply searches for a single class of problem. They run concurrently, so
@@ -129,9 +129,8 @@ migrations); check `git blame` first.
 
 ## Related
 
-`subagent-driven-development` covers parallel review during implementation
-per task; this is the standalone after-the-fact cleanup pass.
-`requesting-code-review` is the pre-commit gate — the bug hunt.
+`code-review` is the pre-commit gate — the bug hunt. This is the standalone
+after-the-fact cleanup pass.
 
 ---
 

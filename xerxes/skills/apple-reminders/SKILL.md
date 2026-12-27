@@ -1,98 +1,38 @@
 ---
 name: apple-reminders
-description: Manage Apple Reminders via remindctl CLI (list, add, complete, delete).
-version: 1.0.0
+description: Read, add and complete Apple Reminders on this Mac, which sync to the user's iPhone. Use for personal to-dos and "remind me".
+version: 2.0.0
 author: Xerxes Agent
 platforms: [macos]
-tags: [Reminders, tasks, todo, macOS, Apple]
+tags: [Reminders, tasks, todo, macOS, Apple, productivity]
 ---
 
 # Apple Reminders
 
-## Metadata
-
 - License: MIT
-- Prerequisite commands: remindctl
+- Nothing to install. The first call makes macOS ask the user to allow control of Reminders; tell them before you run it.
 
-Use `remindctl` to manage Apple Reminders directly from the terminal. Tasks sync across all Apple devices via iCloud.
-
-## Prerequisites
-
-- **macOS** with Reminders.app
-- Install: `brew install steipete/tap/remindctl`
-- Grant Reminders permission when prompted
-- Check: `remindctl status` / Request: `remindctl authorize`
-
-## When to Use
-
-- User mentions "reminder" or "Reminders app"
-- Creating personal to-dos with due dates that sync to iOS
-- Managing Apple Reminders lists
-- User wants tasks to appear on their iPhone/iPad
-
-## When NOT to Use
-
-- Scheduling agent alerts → use the cronjob tool instead
-- Calendar events → use Apple Calendar or Google Calendar
-- Project task management → use GitHub Issues, Notion, etc.
-- If user says "remind me" but means an agent alert → clarify first
-
-## Quick Reference
-
-### View Reminders
+Run each one with `exec_command`: `osascript` is the command and every quoted part is one entry of `args`. Set `unsandboxed: true`, because the sandbox keeps commands away from other apps. Pass values after the script, as below. Never paste the user's words into the script itself.
 
 ```bash
-remindctl                    # Today's reminders
-remindctl today              # Today
-remindctl tomorrow           # Tomorrow
-remindctl week               # This week
-remindctl overdue            # Past due
-remindctl all                # Everything
-remindctl 2026-01-04         # Specific date
+# Open reminders in one list
+osascript -l JavaScript -e 'function run(a){const r=Application("Reminders").lists.byName(a[0]).reminders.whose({completed:false});const n=r.name(),d=r.dueDate(),i=r.id();return n.map((x,k)=>i[k]+"\t"+(d[k]?d[k].toLocaleString():"no date")+"\t"+x).join("\n")}' "Work"
+
+# Names of the lists
+osascript -l JavaScript -e 'function run(){return Application("Reminders").lists.name().join("\n")}'
+
+# Add one: list, text, due time (local)
+osascript -l JavaScript -e 'function run(a){const R=Application("Reminders");const r=R.Reminder(a[2]?{name:a[1],dueDate:new Date(a[2]),remindMeDate:new Date(a[2])}:{name:a[1]});R.lists.byName(a[0]).reminders.push(r);return r.id()}' "Work" "Send the proposal" "2027-01-15T09:00:00"
+
+# Complete one by its id
+osascript -l JavaScript -e 'function run(a){Application("Reminders").reminders.byId(a[0]).completed=true;return "done"}' "x-apple-reminder://ID"
 ```
 
-### Manage Lists
-
-```bash
-remindctl list               # List all lists
-remindctl list Work          # Show specific list
-remindctl list Projects --create    # Create list
-remindctl list Work --delete        # Delete list
-```
-
-### Create Reminders
-
-```bash
-remindctl add "Buy milk"
-remindctl add --title "Call mom" --list Personal --due tomorrow
-remindctl add --title "Meeting prep" --due "2026-02-15 09:00"
-```
-
-### Complete / Delete
-
-```bash
-remindctl complete 1 2 3          # Complete by ID
-remindctl delete 4A83 --force     # Delete by ID
-```
-
-### Output Formats
-
-```bash
-remindctl today --json       # JSON for scripting
-remindctl today --plain      # TSV format
-remindctl today --quiet      # Counts only
-```
-
-## Date Formats
-
-Accepted by `--due` and date filters:
-- `today`, `tomorrow`, `yesterday`
-- `YYYY-MM-DD`
-- `YYYY-MM-DD HH:mm`
-- ISO 8601 (`2026-01-04T12:34:56Z`)
+If the user already has the `remindctl` command, it is faster: `remindctl today --json`, `remindctl add --title "Call Ana" --list Work --due "2027-01-15 09:00"`, `remindctl complete ID`.
 
 ## Rules
 
-1. When user says "remind me", clarify: Apple Reminders (syncs to phone) vs agent cronjob alert
-2. Always confirm reminder content and due date before creating
-3. Use `--json` for programmatic parsing
+1. "Remind me" usually means Reminders. Use `manage_schedule` only when the user wants Xerxes itself to do something later.
+2. Repeat the text, the list and the day and time before you add it, unless the user gave all three.
+3. Ask before you complete or delete anything the user did not name.
+4. If macOS refuses, ask the user to open System Settings, Privacy & Security, Automation, and allow Xerxes to control Reminders.

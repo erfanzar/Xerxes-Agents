@@ -18,8 +18,8 @@ test('the bundled skills index keeps every name and fits a compact budget', asyn
   const names = r.all().map(s => s.metadata.name)
   expect(names.length).toBeGreaterThan(50)
   const index = r.markdownIndex()
-  // Before: 15,143 bytes for the 119 bundled skills (240-char descriptions plus tags); after: ~11,000.
-  expect(Buffer.byteLength(index, 'utf8')).toBeLessThanOrEqual(11_500)
+  // The 57 bundled skills take about 6,000 bytes; 119 took 11,000 of every conversation.
+  expect(Buffer.byteLength(index, 'utf8')).toBeLessThanOrEqual(7_000)
   for (const n of names) expect(index).toContain(`  - ${n}: `)
   expect(index).not.toContain('more skills omitted')
   expect(index.split('untrusted metadata only').length - 1).toBe(1)

@@ -11,7 +11,7 @@ import { loadBuiltinAgentDefinitions } from '../src/agents/definitions.js'
 import { SkillRegistry } from '../src/extensions/skills.js'
 import { withTempDir } from './support/tempWorkspace.js'
 
-const EXPECTED = ['arxiv', 'ascii-video', 'excalidraw', 'find-nearby', 'google-workspace', 'grpo-rl-training', 'ocr-and-documents', 'research-paper-writing', 'youtube-content'] as const
+const EXPECTED = ['action-items', 'apple-notes', 'arxiv', 'contract-review', 'data-analysis', 'docx', 'financial-model', 'github', 'google-workspace', 'invoices-and-expenses', 'maps', 'pdf', 'powerpoint', 'xlsx', 'youtube-content'] as const
 const NON_REDIST = ['creative-ideation', 'research/research-paper-writing/templates', 'training/axolotl', 'training/pytorch-fsdp', 'training/unsloth'] as const
 
 async function walk(dir: string, prefix = ''): Promise<Array<{ abs: string; rel: string; name: string }>> {
@@ -47,14 +47,11 @@ test('native bundled skills have unique names and preserve migrated safe assets'
     expect(deepScan?.instructions).toContain(needle)
   }
   expect(deepScan?.instructions).not.toMatch(/mkdir\s+-p\s+tmp-files/u)
-  expect(existsSync(join(BUNDLED_SKILLS_SOURCE_DIRECTORY, 'excalidraw', 'references', 'colors.md'))).toBeTrue()
   for (const d of NON_REDIST) expect(existsSync(join(BUNDLED_SKILLS_SOURCE_DIRECTORY, d))).toBeFalse()
   const ppt = join(BUNDLED_SKILLS_SOURCE_DIRECTORY, 'powerpoint')
   if (existsSync(ppt)) expect((await walk(ppt)).map(f => f.rel)).toEqual(['SKILL.md'])
-  expect(existsSync(join(BUNDLED_SKILLS_SOURCE_DIRECTORY, 'research', 'research-paper-writing', 'references', 'checklists.md'))).toBeTrue()
   expect(files.some(f => f.name.endsWith('.py'))).toBe(false)
   expect(await execFiles(BUNDLED_SKILLS_SOURCE_DIRECTORY)).toEqual([])
-  expect(existsSync(join(BUNDLED_SKILLS_SOURCE_DIRECTORY, 'github', 'github-auth', 'scripts', 'gh-env.sh'))).toBeFalse()
 
   const ghFiles = (await walk(join(BUNDLED_SKILLS_SOURCE_DIRECTORY, 'github'))).filter(f => /\.(?:md|sh|ts)$/u.test(f.name))
   const ghText = (await Promise.all(ghFiles.map(f => readFile(f.abs, 'utf8')))).join('\n')
@@ -87,7 +84,6 @@ test('build asset copier creates a discoverable native dist skill tree', () => w
   const pkgNames = await new SkillRegistry().discover(dest)
   expect([...pkgNames].sort()).toEqual([...srcNames].sort())
   expect(existsSync(join(dest, 'google-workspace', 'references', 'gmail-search-syntax.md'))).toBeTrue()
-  expect(existsSync(join(dest, 'grpo-rl-training', 'README.md'))).toBeTrue()
   for (const d of NON_REDIST) expect(existsSync(join(dest, d))).toBeFalse()
   const ppt = join(dest, 'powerpoint')
   if (existsSync(ppt)) expect((await walk(ppt)).map(f => f.rel)).toEqual(['SKILL.md'])

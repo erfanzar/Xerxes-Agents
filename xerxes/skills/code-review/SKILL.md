@@ -11,7 +11,7 @@ tags: [Code-Review, Quality, Git]
 ## Metadata
 
 - License: MIT
-- Related skills: github-code-review, security-review
+- Related skills: github, security-review
 
 Review changes like a strong senior engineer: findings first, ranked by severity,
 each with file:line and a concrete fix. No summary padding, no compliments.
@@ -55,4 +55,4 @@ bugs hide in the unchanged lines around the edit). Check, in priority order:
 
 Verdict at the end: **merge-ready**, **fix-then-merge**, or **do-not-merge** with
 the blocking reasons. For deep PR-level review with inline comments, chain into
-the `github-code-review` skill.
+the `github` skill.

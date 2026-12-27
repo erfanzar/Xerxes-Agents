@@ -46,7 +46,7 @@ Do not cite a script, flag, entry point, environment variable, function, or path
 1. Inventory the real surface with `git status --short`, `git diff --stat`, and targeted search.
 2. State the current hypothesis and the exact evidence that would falsify it.
 3. Make the smallest code or doc change that tests the hypothesis.
-4. Run focused verification first. Use `test-workspace` or project `.agents/skills/test-workspace/SKILL.md` for test selection.
+4. Run focused verification first. Follow the project's own test instructions to pick them.
 5. Keep only changes supported by verification.
 6. Update the plan artifact with the step's result before starting the next step.
 7. Record durable design or research notes in `.agents/projects/` only when the task is too large to finish cleanly in the current pass. Operational recovery steps belong in `.agents/ops/OPS.md`.

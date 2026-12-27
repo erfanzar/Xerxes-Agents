@@ -11,7 +11,7 @@ tags: [Git, Commit, Version-Control]
 ## Metadata
 
 - License: MIT
-- Related skills: github-pr-workflow
+- Related skills: github
 
 Create a git commit from the current working tree. The message must describe the
 **diff**, not the conversation.

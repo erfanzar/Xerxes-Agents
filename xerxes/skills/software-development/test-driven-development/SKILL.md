@@ -11,7 +11,7 @@ tags: [testing, tdd, development, quality, red-green-refactor]
 ## Metadata
 
 - License: MIT
-- Related skills: systematic-debugging, writing-plans, subagent-driven-development
+- Related skills: systematic-debugging, code-review
 
 ## Overview
 

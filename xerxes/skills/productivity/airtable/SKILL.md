@@ -45,7 +45,7 @@ Base curl pattern (keep `-s` set so tool output stays clean):
 
 ```bash
 curl -s "https://api.airtable.com/v0/$BASE_ID/$TABLE?maxRecords=5" \
-  -H "Authorization: Bearer $AIRTABLE_API_KEY" | python3 -m json.tool
+  -H "Authorization: Bearer $AIRTABLE_API_KEY"
 ```
 
 ## Field Types (request body shapes)
@@ -72,23 +72,22 @@ Pass `"typecast": true` at the top level of a create/update body to let Airtable
 ### List bases the token can see
 ```bash
 curl -s "https://api.airtable.com/v0/meta/bases" \
-  -H "Authorization: Bearer $AIRTABLE_API_KEY" | python3 -m json.tool
+  -H "Authorization: Bearer $AIRTABLE_API_KEY"
 ```
 
 ### List tables + schema for a base
 ```bash
 curl -s "https://api.airtable.com/v0/meta/bases/$BASE_ID/tables" \
-  -H "Authorization: Bearer $AIRTABLE_API_KEY" | python3 -m json.tool
+  -H "Authorization: Bearer $AIRTABLE_API_KEY"
 ```
 Use this BEFORE mutating — confirms exact field names and IDs, surfaces `options.choices` for select fields, and shows primary-field names.
 
 ### Filter records (filterByFormula)
-Airtable formulas must be URL-encoded. Let Python stdlib do it — never hand-encode:
+Airtable formulas must be URL-encoded. Let `curl` do it — never hand-encode:
 ```bash
 FORMULA="{Status}='Todo'"
-ENC=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$FORMULA")
-curl -s "https://api.airtable.com/v0/$BASE_ID/$TABLE?filterByFormula=$ENC&maxRecords=20" \
-  -H "Authorization: Bearer $AIRTABLE_API_KEY" | python3 -m json.tool
+curl -sG "https://api.airtable.com/v0/$BASE_ID/$TABLE" --data-urlencode "filterByFormula=$FORMULA" -d maxRecords=20 \
+  -H "Authorization: Bearer $AIRTABLE_API_KEY"
 ```
 
 Useful formula patterns:
@@ -117,7 +116,7 @@ curl -s "https://api.airtable.com/v0/$BASE_ID/$TABLE?view=Grid%20view&maxRecords
 curl -s -X POST "https://api.airtable.com/v0/$BASE_ID/$TABLE" \
   -H "Authorization: Bearer $AIRTABLE_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"records":[{"fields":{"Name":"Task A","Status":"Todo"}},{"fields":{"Name":"Task B","Status":"In progress"}}],"typecast":true}' | python3 -m json.tool
+  -d '{"records":[{"fields":{"Name":"Task A","Status":"Todo"}},{"fields":{"Name":"Task B","Status":"In progress"}}],"typecast":true}'
 ```
 For larger inserts, loop in batches of 10 with a short sleep to respect 5 req/sec/base.
 
@@ -126,7 +125,7 @@ For larger inserts, loop in batches of 10 with a short sleep to respect 5 req/se
 curl -s -X PATCH "https://api.airtable.com/v0/$BASE_ID/$TABLE/$RECORD_ID" \
   -H "Authorization: Bearer $AIRTABLE_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"fields":{"Status":"Done"}}' | python3 -m json.tool
+  -d '{"fields":{"Status":"Done"}}'
 ```
 
 ### Upsert by a merge field (no ID needed)
@@ -134,7 +133,7 @@ curl -s -X PATCH "https://api.airtable.com/v0/$BASE_ID/$TABLE/$RECORD_ID" \
 curl -s -X PATCH "https://api.airtable.com/v0/$BASE_ID/$TABLE" \
   -H "Authorization: Bearer $AIRTABLE_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"performUpsert":{"fieldsToMergeOn":["Email"]},"records":[{"fields":{"Email":"user@example.com","Status":"Active"}}]}' | python3 -m json.tool
+  -d '{"performUpsert":{"fieldsToMergeOn":["Email"]},"records":[{"fields":{"Email":"user@example.com","Status":"Active"}}]}'
 ```
 `performUpsert` creates records whose merge-field values are new, patches records whose merge-field values already exist. Great for idempotent syncs.
 
@@ -151,23 +150,11 @@ curl -s -X DELETE "https://api.airtable.com/v0/$BASE_ID/$TABLE?records%5B%5D=rec
 
 ## Pagination
 
-List endpoints return at most **100 records per page**. If the response includes `"offset": "..."`, pass it back on the next call; loop until the field is absent. A compact Python loop handles this cleanly:
+List endpoints return at most **100 records per page**. If the response includes `"offset": "..."`, pass it back on the next call; loop until the field is absent.
 
 ```bash
-python3 - <<'PY'
-import json, os, urllib.request
-base, table, key = os.environ["BASE_ID"], os.environ["TABLE"], os.environ["AIRTABLE_API_KEY"]
-offset = ""
-while True:
-    url = f"https://api.airtable.com/v0/{base}/{table}?pageSize=100" + (f"&offset={offset}" if offset else "")
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"})
-    d = json.load(urllib.request.urlopen(req))
-    for r in d["records"]:
-        print(r["id"], r["fields"].get("Name", ""))
-    offset = d.get("offset", "")
-    if not offset:
-        break
-PY
+curl -sG "https://api.airtable.com/v0/$BASE_ID/$TABLE" -d pageSize=100 --data-urlencode "offset=$OFFSET" \
+  -H "Authorization: Bearer $AIRTABLE_API_KEY"
 ```
 
 ## Typical Workflow
@@ -181,7 +168,7 @@ PY
 
 ## Pitfalls
 
-- **`filterByFormula` MUST be URL-encoded.** Field names with spaces or non-ASCII also need encoding (`{My Field}` → `%7BMy%20Field%7D`). Use Python stdlib, never hand-escaping.
+- **`filterByFormula` MUST be URL-encoded.** Field names with spaces or non-ASCII also need encoding (`{My Field}` → `%7BMy%20Field%7D`). Use `curl -G --data-urlencode`, never hand-escaping.
 - **Empty fields are omitted from responses.** A missing `"Assignee"` key means this record's value is empty, not that the field doesn't exist — check the schema first.
 - **PATCH vs PUT.** `PATCH` merges supplied fields; `PUT` replaces the record entirely and clears any field you didn't include. Default to `PATCH`.
 - **Single-select options must exist** unless `"typecast": true` is passed; otherwise you get `INVALID_MULTIPLE_CHOICE_OPTIONS`.
@@ -192,7 +179,7 @@ PY
 
 - **Always use the shell/terminal tool with `curl`.** Do NOT use the web fetch tool (it cannot send custom auth headers) for authenticated API calls.
 - **`AIRTABLE_API_KEY` must be present in the shell environment** before the first `curl` call — confirm with a status-code probe rather than printing the token.
-- **Pretty-print with `python3 -m json.tool`** (stdlib, always present) rather than `jq` (optional). Only reach for `jq` when you need filtering/projection.
+- **Read the JSON as it comes back.** Use `jq` only when it is installed and you need filtering.
 - **Pagination is per-page, not global.** The 100-record cap is a hard limit; loop with `offset` until the field is absent.
 - **Read the `errors` array** on non-2xx responses — Airtable returns structured error codes like `AUTHENTICATION_REQUIRED`, `INVALID_PERMISSIONS`, `MODEL_ID_NOT_FOUND` that tell you exactly what's wrong.
 

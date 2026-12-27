@@ -12,7 +12,6 @@ tags: [architecture, diagrams, SVG, HTML, visualization, infrastructure, cloud]
 ## Metadata
 
 - License: MIT
-- Related skills: excalidraw
 
 Generate professional, dark-themed technical architecture diagrams as standalone HTML files with inline SVG graphics. No external tools, no API keys, no rendering libraries — just write the HTML file and open it in a browser.
 

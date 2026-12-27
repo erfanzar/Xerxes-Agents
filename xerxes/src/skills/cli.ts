@@ -140,6 +140,9 @@ const SKILL_HANDLERS: Readonly<Record<string, SkillHandler>> = {
   }),
 }
 
+/** The names `xerxes skill` answers to. */
+export const SKILL_COMMANDS: readonly string[] = Object.keys(SKILL_HANDLERS)
+
 export async function runBundledSkillCli(args: readonly string[], dependencies: BundledSkillCliDependencies = {}): Promise<number> {
   const writeLine: WriteLine = dependencies.writeLine ?? (line => console.log(line))
   const [skill, ...rest] = args

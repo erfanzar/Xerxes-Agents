@@ -2,10 +2,16 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-import { join } from 'node:path'
-import { BUNDLED_SKILLS_SOURCE_DIRECTORY } from '../scripts/copyBundledSkills.js'
+import { basename, dirname, join } from 'node:path'
+import { BUNDLED_AGENTS_SOURCE_DIRECTORY, BUNDLED_SKILLS_SOURCE_DIRECTORY } from '../scripts/copyBundledSkills.js'
+import { loadBuiltinAgentDefinitions } from '../src/agents/definitions.js'
 import { lintHarness, type HarnessSkillDocument } from '../src/extensions/harnessLint.js'
 import { parseSkillMarkdown, SkillRegistry } from '../src/extensions/skills.js'
+import { GOOGLE_TOOL_NAMES } from '../src/mcp/googleIsolation.js'
+import { SKILL_COMMANDS } from '../src/skills/cli.js'
+
+/** The office skills must work on a Mac with nothing added to it. */
+const OFFICE = new Set(['action-items', 'apple-notes', 'apple-reminders', 'contract-review', 'data-analysis', 'decision-brief', 'docx', 'financial-model', 'google-workspace', 'hiring', 'invoices-and-expenses', 'maps', 'meeting-prep', 'pdf', 'powerpoint', 'sales-prep', 'status-report', 'weekly-review-planning', 'xlsx'])
 
 const bundledDocuments = async (): Promise<HarnessSkillDocument[]> =>
   Promise.all([...new Bun.Glob('**/SKILL.md').scanSync({ cwd: BUNDLED_SKILLS_SOURCE_DIRECTORY, absolute: true })].sort()
@@ -28,34 +34,28 @@ test('every bundled skill is discoverable and has zero lint findings without use
 test('flattened bundled metadata preserves descriptions, tags, platform restrictions and configuration', async () => {
   const reminders = await bundledSkill('apple-reminders')
   expect(reminders.metadata.platforms).toEqual(['macos'])
-  expect(reminders.metadata.tags).toEqual(['Reminders', 'tasks', 'todo', 'macOS', 'Apple'])
-  for (const text of ['License: MIT', 'Prerequisite commands: remindctl']) expect(reminders.instructions).toContain(text)
-  const review = await bundledSkill('software-development/requesting-code-review')
-  expect(review.metadata.description).toBe('Pre-commit verification pipeline — static security scan, baseline-aware quality gates, independent reviewer subagent, and auto-fix loop. Use after code changes and before committing, pushing, or opening a PR.')
+  expect(reminders.metadata.tags).toEqual(['Reminders', 'tasks', 'todo', 'macOS', 'Apple', 'productivity'])
+  for (const text of ['License: MIT', 'Nothing to install', 'unsandboxed: true']) expect(reminders.instructions).toContain(text)
   const wiki = await bundledSkill('research/llm-wiki')
-  for (const text of ['Related skills: obsidian, arxiv, agentic-research-ideas', 'Key: `wiki.path`', 'Default: `~/wiki`', 'Prompt: Wiki directory path']) expect(wiki.instructions).toContain(text)
-  const designs = await bundledSkill('popular-web-designs')
-  expect(designs.instructions).toContain('make it look like stripe')
-  expect(designs.metadata.description).toContain('layout rules, and ready-to-use CSS values.')
+  for (const text of ['Related skills: obsidian, arxiv, grounded-citations', 'Key: `wiki.path`', 'Default: `~/wiki`', 'Prompt: Wiki directory path']) expect(wiki.instructions).toContain(text)
 })
 
-test('bundled skill names match their stable directories while retaining previous names in the body', async () => {
-  for (const [dir, name, prev] of [
-    ['training/trl-fine-tuning', 'trl-fine-tuning', 'fine-tuning-with-trl'], ['training/peft', 'peft', 'peft-fine-tuning'],
-    ['models/audiocraft', 'audiocraft', 'audiocraft-audio-generation'], ['models/segment-anything', 'segment-anything', 'segment-anything-model'],
-    ['models/stable-diffusion', 'stable-diffusion', 'stable-diffusion-image-generation'], ['cloud/modal', 'modal', 'modal-serverless-gpu'],
-    ['inference/gguf', 'gguf', 'gguf-quantization'], ['inference/vllm', 'vllm', 'serving-llms-vllm'],
-    ['evaluation/lm-evaluation-harness', 'lm-evaluation-harness', 'evaluating-llms-harness'],
-  ] as const) {
-    const skill = await bundledSkill(dir)
-    expect(skill.metadata.name).toBe(name)
-    expect(skill.instructions).toContain(`Previous skill name: ${prev}`)
+test('a skill sends the agent only to skills, commands and tools that are there', async () => {
+  const documents = await bundledDocuments(), skills = new Set(documents.map(d => basename(dirname(d.path)))), missing: string[] = []
+  const tools = new Set(loadBuiltinAgentDefinitions(BUNDLED_AGENTS_SOURCE_DIRECTORY).get('default')?.tools ?? [])
+  for (const { path, content } of documents) {
+    const name = basename(dirname(path)), flag = (kind: string, what: string): void => { missing.push(`${name}: ${kind} ${what}`) }
+    for (const related of /^- Related skills: (.+)$/mu.exec(content)?.[1]?.split(',') ?? []) if (!skills.has(related.trim())) flag('skill', related.trim())
+    for (const [, skill] of content.matchAll(/`([a-z][a-z-]+)` skill\b/gu)) if (!skills.has(skill!) && !content.includes('Adapted from the `' + skill!)) flag('skill', skill!)
+    for (const [, command] of content.matchAll(/\bxerxes skill ([a-z][a-z-]+)/gu)) if (!SKILL_COMMANDS.includes(command!)) flag('command', command!)
+    if (OFFICE.has(name)) {
+      for (const [, tool] of content.matchAll(/`((?:gmail|calendar)_[a-z]+|[A-Z][a-z]+(?:[A-Z][A-Za-z]+)+|manage_schedule|exec_command|transcribe_audio)`/gu)) if (!tools.has(tool!) && ![...GOOGLE_TOOL_NAMES].includes(tool!)) flag('tool', tool!)
+      if (/\b(?:pip3? install |python3? |brew install |npm install )/u.test(content)) flag('install', 'something the user may not have')
+      if (content.length > 5_000) flag('length', String(content.length))
+    }
   }
-})
-
-test('upstream and research example helpers are explicitly user-project paths, not missing bundled scripts', async () => {
-  const sam = await bundledSkill('models/segment-anything')
-  for (const text of ['not this skill bundle', '$SAM_REPOSITORY/scripts/export_onnx_model.py']) expect(sam.instructions).toContain(text)
-  const paper = await bundledSkill('research/research-paper-writing')
-  for (const text of ['example helpers in that user-owned project', '$RESEARCH_PROJECT/scripts/reproduce_table1.sh', '$RESEARCH_PROJECT/scripts/make_figure2.py']) expect(paper.instructions).toContain(text)
+  expect(missing).toEqual([])
+  for (const name of OFFICE) expect(skills).toContain(name)
+  // The Skills page opens with these, by their label.
+  for (const { path, content } of documents) if (OFFICE.has(basename(dirname(path)))) expect(parseSkillMarkdown(content, path).metadata.tags).toContain('productivity')
 })

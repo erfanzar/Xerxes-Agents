@@ -12,7 +12,7 @@ tags: [wiki, knowledge-base, research, notes, markdown, rag-alternative]
 
 - License: MIT
 - Category: research
-- Related skills: obsidian, arxiv, agentic-research-ideas
+- Related skills: obsidian, arxiv, grounded-citations
 
 ## Configuration
 
@@ -246,8 +246,8 @@ When the user provides a source (URL, file, paste), integrate it into the wiki:
    - URL → use `WebScraper` to get the page text, save to `raw/articles/`
      (it runs no JavaScript; for a JS-rendered page use `web.open` when a browser is connected)
    - PDF → `WebScraper` cannot read PDFs: download the file with `exec_command`
-     (for example `curl -L -o raw/papers/<name>.pdf <url>`), then extract its text
-     with the `ocr-and-documents` skill and save that to `raw/papers/`
+     (for example `curl -L -o raw/papers/<name>.pdf <url>`), then read it
+     with `ReadFile` (scans work too) and save the text to `raw/papers/`
    - Pasted text → save to appropriate `raw/` subdirectory
    - Name the file descriptively: `raw/articles/karpathy-llm-wiki-2026.md`
 
@@ -298,15 +298,8 @@ When the user asks a question about the wiki's domain:
 When the user asks to lint, health-check, or audit the wiki:
 
 ① **Orphan pages:** Find pages with no inbound `[[wikilinks]]` from other pages.
-```python
-# Write this as a small script and run it with exec_command — programmatic scan across all wiki pages
-import os, re
-from collections import defaultdict
-wiki = "<WIKI_PATH>"
-# Scan all .md files in entities/, concepts/, comparisons/, queries/
-# Extract all [[wikilinks]] — build inbound link map
-# Pages with zero inbound links are orphans
-```
+   Collect every link with `GrepTool` (pattern `\[\[[^\]]+\]\]`) and every page
+   with `GlobTool`. A page that no link names is an orphan.
 
 ② **Broken wikilinks:** Find `[[links]]` that point to pages that don't exist.
 

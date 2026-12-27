@@ -157,14 +157,14 @@ test('skill refresh swaps one complete snapshot after discovery finishes', () =>
 test('native bundled skill documentation is discoverable independently from the workspace directory', async () => {
   const registry = new SkillRegistry()
   expect(await registry.discover(BUNDLED_SKILLS_DIRECTORY)).toEqual(
-    expect.arrayContaining(['arxiv', 'excalidraw', 'find-nearby', 'google-workspace', 'grpo-rl-training', 'ocr-and-documents', 'youtube-content']),
+    expect.arrayContaining(['arxiv', 'docx', 'google-workspace', 'maps', 'pdf', 'youtube-content']),
   )
   expect(defaultSkillDiscoveryDirectories({ cwd: '/unrelated-workspace' })).toContain(BUNDLED_SKILLS_DIRECTORY)
   expect(DEFAULT_OFFICIAL_SKILLS_DIRECTORY).toBe(BUNDLED_SKILLS_DIRECTORY)
   expect(registry.get('youtube-content')?.instructions).toContain('xerxes skill youtube-transcript')
-  expect(registry.get('google-workspace')?.instructions).toContain('adapter selected by the caller')
-  expect(registry.get('grpo-rl-training')?.instructions).toContain('xerxes skill grpo-rl-training --dry-run')
-  expect(registry.get('ocr-and-documents')?.instructions).toContain('Bun-native CLI routes')
+  expect(registry.get('google-workspace')?.instructions).toContain('gmail_search')
+  expect(registry.get('maps')?.instructions).toContain('xerxes skill find-nearby')
+  expect(registry.get('pdf')?.instructions).toContain('PdfEditor')
 })
 
 test('bundled skill resolution skips a source directory without skill assets', () => withTempDir(async root => {
