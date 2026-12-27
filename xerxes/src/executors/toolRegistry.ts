@@ -5,6 +5,7 @@ import { isPluginToolName } from '../agents/toolPatterns.js'
 import { FunctionExecutionError, ValidationError } from '../core/errors.js'
 import { errorMessage } from '../core/parse.js'
 import type { BoundCommandSandbox } from '../security/commandSandbox.js'
+import { LENT_FILE_READERS, withHiddenFolders } from '../security/hiddenFolders.js'
 import { isReadOnlyInvocation } from '../security/shellAnalysis.js'
 import { validateToolArguments } from '../runtime/argumentValidation.js'
 import type { ChatMessage } from '../types/messages.js'
@@ -15,6 +16,10 @@ export { errorMessage }
 export interface ToolExecutionContext {
   readonly agentId?: string; readonly metadata: Record<string, unknown>; readonly sessionId?: string
   readonly wakeSignal?: AbortSignal; readonly commandSandbox?: BoundCommandSandbox
+  /** Private folders the calling agent may not see; its commands run without them and its searches pass them by. */
+  readonly hiddenFolders?: readonly string[]
+  /** Files in those folders that the person lets this agent read, for now. */
+  readonly lentFiles?: readonly string[]
   /** Tool names already in this request; ToolSearchTool never ranks them. */
   readonly visibleToolNames?: readonly string[]
   /** Lean turns send a smaller core than deferred loading, so every tool outside visibleToolNames is loadable. */
@@ -225,7 +230,7 @@ export class ToolRegistry implements ToolExecutor {
     }
     const validation = validateToolArguments(call.function.name, call.function.arguments, registered.definition.function.parameters)
     if (!validation.ok) throw new FunctionExecutionError(call.function.name, validation.error)
-    try { return serializeToolResult(await registered.handler(validation.coerced ?? call.function.arguments, context, signal)) }
+    try { return serializeToolResult(await withHiddenFolders(context.hiddenFolders, () => registered.handler(validation.coerced ?? call.function.arguments, context, signal), LENT_FILE_READERS.has(call.function.name) ? context.lentFiles : undefined)) }
     catch (error) {
       if (error instanceof FunctionExecutionError) throw error
       throw new FunctionExecutionError(call.function.name, errorMessage(error), error)

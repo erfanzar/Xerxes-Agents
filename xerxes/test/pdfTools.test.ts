@@ -277,10 +277,10 @@ test('PdfWriter is a writing tool, and the data boundary sees what it reads and 
 
 test('the lean prompt points local models at PdfWriter, whether it is loaded or loadable', () => {
   const base = { cwd: '/w', model: 'bonsai', date: 'd' }
-  expect(buildLeanSystemPrompt({ ...base, toolNames: ['ReadFile', 'PdfWriter'] })).toContain('- For PDFs, call PdfWriter with Markdown; never install PDF libraries.')
+  expect(buildLeanSystemPrompt({ ...base, toolNames: ['ReadFile', 'PdfWriter'] })).toContain('- For PDF call PdfWriter. Never install libraries.')
   const loadable = buildLeanSystemPrompt({ ...base, toolNames: ['ReadFile', 'ToolSearchTool'], loadableToolNames: ['PdfWriter'] })
-  expect(loadable).toContain('- For PDFs, load PdfWriter with Markdown; never install PDF libraries.')
-  expect(loadable).toContain('data (JSON, CSV, text, dates, encodings, Excel, PDF): ')
+  expect(loadable).toContain('- For PDF load PdfWriter')
+  expect(loadable).toContain('data (JSON, CSV, text, dates, encodings, Excel, Word, PowerPoint, PDF): ')
   expect(buildLeanSystemPrompt({ ...base, toolNames: ['ReadFile'] })).not.toContain('PdfWriter')
 })
 

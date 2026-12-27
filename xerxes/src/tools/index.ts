@@ -26,7 +26,9 @@ import { registerMediaTools, type MediaToolPorts } from './mediaTools.js'
 import { registerMemoryTools, type MemoryToolsOptions } from './memoryTools.js'
 import { registerModelInventoryTool, type ModelInventoryHost } from './modelInventoryTools.js'
 import { registerFileOutlineTool } from './outlineTool.js'
+import { registerOfficeTools } from './officeTools.js'
 import { WorkspacePathResolver } from './pathSafety.js'
+import { registerPdfEditTools } from './pdfEdit.js'
 import { registerPdfTools } from './pdfTools.js'
 import { registerProcessTools, type CommandCompletionWatch } from './processTools.js'
 import { registerProjectSetupTool } from './projectSetup.js'
@@ -104,6 +106,8 @@ export function registerCoreTools(registry: ToolRegistry, o: CoreToolsOptions = 
   if (o.includeAiTools ?? false) registerAiTools(registry, o.aiTools ?? {})
   if (o.includeDataTools ?? true) {
     registerDataTools(registry, paths); registerXlsxTools(registry, { resolvePath: c => paths.resolve(c) })
+    registerOfficeTools(registry, { resolvePath: c => paths.resolve(c), resolveReadable: c => paths.resolveReadable(c) })
+    registerPdfEditTools(registry, { resolvePath: c => paths.resolve(c), resolveReadable: c => paths.resolveReadable(c), platform: process.platform })
     registerPdfTools(registry, { resolvePath: c => paths.resolve(c), resolveReadable: c => paths.resolveReadable(c), platform: process.platform })
   }
   if (o.includeCodingTools ?? false) {

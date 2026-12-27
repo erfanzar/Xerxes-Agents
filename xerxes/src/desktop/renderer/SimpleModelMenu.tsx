@@ -17,7 +17,8 @@ import { chatModelMismatch, chatModelName, cloudModel, localAvailability, localN
 import { waitingModeNote } from './LocalSetupStrip.js'
 import { PickerLayer } from './Overlays.js'
 import { readStorage, writeStorage } from './panelPrimitives.js'
-import { CUSTOM, modelName, sourceName } from './modelSources.js'
+import { KeepPrivateSwitch, openPrivateFolders } from './PrivateFolders.js'
+import { CUSTOM, modelName, sourceIdentity, sourceName, wantedModel } from './modelSources.js'
 import { useDismissHandlers, useFixedPlacement } from './pickerPrimitives.js'
 import { PickModel, useConnectedSources, type ModelPick } from './PickModel.js'
 import { localMachineLabel } from './runModeView.js'
@@ -56,7 +57,7 @@ export const SimpleModelMenu = memo(function SimpleModelMenu({ snap, defaultOpen
   }, undefined, [snap.currentId, snap.runMode, snap.runModeSaving])
   const online = snap.connection === 'online'
   useEffect(() => { if (online) { store.loadReasoningLevels({ silent: true }); if (!store.getSnapshot().featuredModels.length) void store.loadFeaturedModels() } }, [online, snap.currentId, snap.model])
-  useEffect(() => { if (open && online) { void store.loadProviders(); void store.loadLocalSetup(); void store.loadFeaturedModels(); popup.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus() } }, [open, online])
+  useEffect(() => { if (open && online) { void store.loadProviders(); void store.loadRunMode(); void store.loadLocalSetup(); void store.loadFeaturedModels(); popup.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus() } }, [open, online])
 
   const mode = snap.runMode?.mode ?? null, job = snap.localSetup.job, downloading = job?.state === 'running' && mode === null
   // A chat kept on the local model is a local one, whatever new chats use.
@@ -86,11 +87,13 @@ export function MenuBody({ snap, close, connected, inSettings = false }: {
   readonly connected?: ReturnType<typeof useConnectedSources>; readonly inSettings?: boolean
 }): ReactElement {
   /** A mode clicked that still needs something: a cloud model to run, or the local model's download. */
-  const [pending, setPending] = useState<RunModeName | null>(() => snap.pickerTab !== snap.runMode?.mode ? snap.pickerTab : null), [thinking, setThinking] = useState(false), [changing, setChanging] = useState(false), [ownServer, setOwnServer] = useState(false), [leadNote, setLeadNote] = useState(() => readStorage(LEAD_NOTE_KEY) !== 'done')
+  const [pending, setPending] = useState<RunModeName | null>(() => snap.pickerTab !== snap.runMode?.mode ? snap.pickerTab : null), [thinking, setThinking] = useState(false), [changing, setChanging] = useState<'model' | 'source' | null>(null), [ownServer, setOwnServer] = useState(false), [leadNote, setLeadNote] = useState(() => readStorage(LEAD_NOTE_KEY) !== 'done')
   const mode = snap.runMode?.mode ?? null, shown = pending ?? mode ?? (snap.localSetup.job?.state === 'running' ? snap.localSetup.then?.mode ?? null : null), busy = snap.runModeSaving || snap.turnActive
   const local = localAvailability(snap), machine = localMachineLabel(), cloud = cloudModel(snap), job = snap.localSetup.job, running = job?.state === 'running'
-  const name = localName(snap), text = modeTexts(machine).find(t => t.mode === shown), ledLocally = snap.runMode?.mode === 'hybrid' && snap.runMode.lead === 'local'
-  const own = ownLocalModel(snap.runMode), builtInUsed = mode === 'private' && !own, loaded = useConnectedSources(!connected && snap.connection === 'online' && shown !== 'private', JSON.stringify([snap.storageScope, snap.currentId])), { sources, loading, error } = connected ?? loaded
+  const name = localName(snap), allFiles = snap.runMode?.privacy.allFiles === true, text = modeTexts(machine, allFiles, snap.runMode?.privacy.askSensitive !== false).find(t => t.mode === shown), ledLocally = snap.runMode?.mode === 'hybrid' && snap.runMode.lead === 'local'
+  const own = ownLocalModel(snap.runMode), builtInUsed = mode === 'private' && !own, loaded = useConnectedSources(!connected && snap.connection === 'online' && shown !== 'private', JSON.stringify([snap.storageScope, snap.currentId])), { sources, signedOut, loading, error } = connected ?? loaded
+  const cloudSource = cloud && sources.find(s => s.name === cloud.profile), needsSignIn = cloud !== null && shown !== 'private' && signedOut.some(s => s.name === cloud.profile)
+  const cloudProvider = cloud ? snap.providers.find(p => p.name === cloud.profile)?.provider ?? '' : '', identity = cloudSource ? sourceIdentity(cloudSource) : ''
   useEffect(() => { if (pending !== null && pending === mode) setPending(null) }, [pending, mode])
 
   const choose = (next: RunModeName): void => {
@@ -104,7 +107,7 @@ export function MenuBody({ snap, close, connected, inSettings = false }: {
   }
   const picked = (pick: ModelPick): void => {
     const target = shown === 'hybrid' ? 'hybrid' : 'cloud'
-    void runOnCloudModel(pick, target).then(result => { if (result.ok) { setPending(null); setChanging(false); close() } })
+    void runOnCloudModel(pick, target).then(result => { if (result.ok) { setPending(null); setChanging(null); close() } })
   }
   const onKey = (event: KeyboardEvent<HTMLDivElement>): void => {
     const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)'))
@@ -115,7 +118,8 @@ export function MenuBody({ snap, close, connected, inSettings = false }: {
   const needsDownload = (shown === 'private' || shown === 'hybrid') && !local.ready && !local.blocked && !running
   const effort = snap.reasoningEffort || snap.reasoningDefault
   // Settings shows the choice; the whole list opens on request.
-  const folded = inSettings && !changing && pending === null && cloud !== null && shown !== 'private' && shown !== null
+  const folded = inSettings && changing === null && pending === null && cloud !== null && shown !== 'private' && shown !== null
+  const changeModel = folded && <button type="button" className="btn" disabled={busy} onClick={() => setChanging('model')}>Change model</button>
   return (
     <>
       <div className="mm-modes" role="radiogroup" aria-label="Where Xerxes runs" onKeyDown={onKey}>
@@ -123,6 +127,7 @@ export function MenuBody({ snap, close, connected, inSettings = false }: {
       </div>
       {text && <p className="mm-note">{ledLocally && shown === 'hybrid' ? `The model on ${machine} leads. It asks the cloud model for help when it needs it.` : text.summary}{shown === 'hybrid' && !ledLocally ? ` ${text.privacy}` : ''}</p>}
       {local.blocked && <p className="mm-note">{shown === 'private' ? 'The built-in model is not available here.' : 'Hybrid and the built-in local model are not available here.'} {local.blocked}</p>}
+      {pending === null && !inSettings && <KeepPrivateSwitch snap={snap} onManage={() => { close(); openPrivateFolders() }} />}
       {snap.turnActive && <p className="mm-note" role="status">You can change this when the current reply is finished.</p>}
       {snap.runModeError && <p className="chooser__error" role="alert">{snap.runModeError}</p>}
       {waitingModeNote(snap.runMode) && <p className="mm-note" role="status">{waitingModeNote(snap.runMode)}</p>}
@@ -145,18 +150,22 @@ export function MenuBody({ snap, close, connected, inSettings = false }: {
         : <button type="button" className="chooser__link" onClick={() => setOwnServer(true)}>Use your own local server, such as Ollama or LM Studio</button>)}
       {shown === 'hybrid' && (
         <>
-          {ledLocally && leadNote && <div className="mm-setup"><p className="mm-note">A cloud model can now lead Hybrid. It sees what you type and short summaries, not your files.</p>
+          {ledLocally && leadNote && <div className="mm-setup"><p className="mm-note">A cloud model can now do the work in Hybrid, which is much faster. It asks before it opens a file that looks sensitive, and never opens folders you keep private.</p>
             <button type="button" className="btn" disabled={busy || !cloud} onClick={() => { writeStorage(LEAD_NOTE_KEY, 'done'); setLeadNote(false); void store.setRunMode('hybrid', { lead: 'cloud' }) }}>Switch</button>
             <button type="button" className="btn btn--ghost" onClick={() => { writeStorage(LEAD_NOTE_KEY, 'done'); setLeadNote(false) }}>Keep as is</button></div>}
           {/* One line for both models: the list below already marks the cloud one. */}
-          <div className="mm-slot"><span>{ledLocally ? `${name} leads` : cloud ? `${cloud.name} leads` : 'Choose the model that leads'}
-            <small>{ledLocally ? cloud ? `${cloud.name} helps when asked` : 'Choose a cloud model below' : `${name} does the file work`}</small></span>
-            {pending === 'hybrid' && cloud && !running && <button type="button" className="btn btn--solid" disabled={busy || local.checking} onClick={() => picked(cloud)}>{needsDownload && local.size ? `Download ${local.size} and start` : 'Use Hybrid'}</button>}</div>
+          <div className="mm-slot"><span>{ledLocally ? `${name} leads` : !cloud ? 'Choose the cloud model' : allFiles ? `${cloud.name} leads` : `${cloud.name} does the work`}
+            <small>{ledLocally ? cloud ? `${cloud.name} helps when asked` : 'Choose a cloud model below' : allFiles ? `${name} does the file work` : `${name} handles what you keep private`}</small></span>
+            {pending === 'hybrid' && cloud && !running && <button type="button" className="btn btn--solid" disabled={busy || local.checking} onClick={() => picked(cloud)}>{needsDownload && local.size ? `Download ${local.size} and start` : 'Use Hybrid'}</button>}{changeModel}</div>
         </>
       )}
-      {shown === 'cloud' && inSettings && cloud && !pending && <div className="mm-slot"><span>{cloud.name}<small>through {cloud.source}</small></span></div>}
-      {folded && <div className="settings-actions"><button type="button" className="btn" disabled={busy} onClick={() => setChanging(true)}>Change model or source</button></div>}
-      {shown !== 'private' && !folded && <PickModel key={shown ?? 'none'} featured={snap.featuredModels} sources={sources} loading={loading} providers={snap.providers} providerTypes={snap.providerTypes} busy={busy}
+      {shown === 'cloud' && inSettings && cloud && !pending && <div className="mm-slot"><span>{cloud.name}<small>does the work</small></span>{changeModel}</div>}
+      {folded && !needsSignIn && <div className="mm-slot"><span>How {cloud.name} connects<small>{[cloud.source, identity].filter(Boolean).join(' · ')}</small></span>
+        <button type="button" className="btn" disabled={busy} onClick={() => setChanging('source')}>Change</button></div>}
+      {needsSignIn && changing !== 'source' && <div className="mm-setup" role="alert"><p className="chooser__error">You are not signed in to your {cloud.source}, or that sign-in has ended. {cloud.name} cannot answer until you connect it again.</p>
+        <button type="button" className="btn btn--solid" disabled={busy} onClick={() => setChanging('source')}>Fix connection</button></div>}
+      {shown !== 'private' && !folded && <PickModel key={`${shown ?? 'none'} ${changing ?? ''}`} featured={snap.featuredModels} sources={sources} signedOut={signedOut} loading={loading}
+        {...(changing === 'source' && cloud ? { initialStep: { at: 'sources' as const, wanted: wantedModel(cloud, cloudProvider, snap.featuredModels) } } : {})} {...(changing !== null ? { onBack: () => setChanging(null) } : {})} providers={snap.providers} providerTypes={snap.providerTypes} busy={busy}
         inUse={mode === shown || mode === 'cloud' ? cloud?.key ?? '' : ''} inUseProfile={cloud?.profile ?? ''} onPick={picked} />}
       {error && shown !== 'private' && <p className="chooser__error" role="alert">{error}</p>}
       {snap.reasoningLevels.length > 0 && !pending && !inSettings && (

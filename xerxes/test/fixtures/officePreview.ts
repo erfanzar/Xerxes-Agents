@@ -100,3 +100,20 @@ export function documentFixture(): Uint8Array {
       + `</w:numbering>`),
   ])
 }
+
+/** Two slides, listed in the deck in the opposite order to their file names: a title with a group and a table, then an untitled one. */
+export function deckFixture(): Uint8Array {
+  const A = 'http://schemas.openxmlformats.org/drawingml/2006/main', P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
+  const para = (text: string) => `<a:p><a:r><a:t>${text}</a:t></a:r></a:p>`
+  const shape = (body: string, role = '') => `<p:sp><p:nvSpPr><p:cNvPr id="1" name="s"/><p:cNvSpPr/><p:nvPr>${role && `<p:ph type="${role}"/>`}</p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/>${body}</p:txBody></p:sp>`
+  const slide = (body: string) => `${XML}<p:sld xmlns:a="${A}" xmlns:p="${P}"><p:cSld><p:spTree>${body}</p:spTree></p:cSld></p:sld>`
+  const cell = (text: string) => `<a:tc><a:txBody>${para(text)}</a:txBody></a:tc>`
+  const table = `<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>${cell('Item')}${cell('Cost')}</a:tr><a:tr>${cell('Soil')}${cell('$420')}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+  return createOfficeZip([
+    rootRels('ppt/presentation.xml'),
+    part('ppt/presentation.xml', `${XML}<p:presentation xmlns:p="${P}" xmlns:r="${REL}"><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId1"/></p:sldIdLst></p:presentation>`),
+    part('ppt/_rels/presentation.xml.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="${REL}/slide" Target="slides/slide2.xml"/></Relationships>`),
+    part('ppt/slides/slide1.xml', slide(shape(para('Thank you') + '<a:p/>') + shape(para('7'), 'sldNum'))),
+    part('ppt/slides/slide2.xml', slide(shape(para('Budget &amp; plan'), 'title') + `<p:grpSp>${shape(para('Grouped words'))}</p:grpSp>` + table)),
+  ])
+}

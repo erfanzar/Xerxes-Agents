@@ -108,6 +108,7 @@ async function packageDesktopMac(): Promise<void> {
     return `${xml.slice(0, close)}  <key>${key}</key>\n  <string>${val}</string>\n${xml.slice(close)}`
   }
   plist = insertRoot(plist, 'NSMicrophoneUsageDescription', 'Use the microphone when you start dictation or live voice. Live voice transcribes audio on this Mac.')
+  plist = insertRoot(plist, 'NSAppleEventsUsageDescription', 'Work with apps such as Notes and Reminders when you ask Xerxes to.')
   plist = insertRoot(plist, 'NSUserNotificationAlertStyle', 'banner')
   await writeFile(plistPath, plist, 'utf8')
 

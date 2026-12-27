@@ -24,19 +24,28 @@ export interface OutboundGateFactoryOptions<S extends BoundarySession> {
 }
 
 export class BoundaryRegistry {
-  private readonly entries = new Map<string, { readonly key: string; readonly boundary: DataBoundary }>()
+  private readonly entries = new Map<string, { key: string; readonly boundary: DataBoundary }>()
   boundaryFor(root: string, runtime: Record<string, unknown>, env: Record<string, string | undefined> = process.env): DataBoundary | undefined {
     const key = resolve(root), config = parseDataBoundaryConfig(runtime, env, { root: key })
-    if (config.mode === 'off') return undefined
-    const settings = JSON.stringify(config)
-    let entry = this.entries.get(key)
-    if (entry === undefined || entry.key !== settings) {
-      entry = { key: settings, boundary: new DataBoundary(config, key) }
-      this.entries.set(key, entry)
+    const settings = JSON.stringify(config), entry = this.entries.get(key)
+    if (entry !== undefined) {
+      // The same boundary carries on under new settings: what its agents read stays known, and work under way sees the change.
+      if (entry.key !== settings) { entry.boundary.reconfigure(config); entry.key = settings }
+      return config.mode === 'off' ? undefined : entry.boundary
     }
-    return entry.boundary
+    if (config.mode === 'off') return undefined
+    const boundary = new DataBoundary(config, key)
+    this.entries.set(key, { key: settings, boundary })
+    return boundary
   }
 }
+
+/** Whether this chat has read from a folder the person keeps private, so that nothing of it goes to a cloud advisor by itself. */
+export const readPrivateFolder = (boundary: DataBoundary | undefined, sessionId: string): boolean =>
+  boundary !== undefined && boundary.config.privateFolders.length > 0 && boundary.isTainted(chatAgent(sessionId))
+
+/** Every chat of a folder runs as the same few agents, so what a chat read is kept under the chat's own name. */
+export const chatAgent = (sessionId: string): string => `chat:${sessionId}`
 
 /** Tools that have another agent read for the chat; what it read is not in the chat's own calls. */
 const DELEGATING_TOOLS = new Set(['AgentTool', 'SpawnAgents', 'TaskCreateTool', 'SendMessageTool', 'ResetAgent', 'HandoffTool', 'Workflow'])
@@ -66,23 +75,22 @@ function callArguments(value: unknown): JsonObject {
 }
 
 export function createSessionBoundaryFactory<S extends BoundarySession>(options: SessionBoundaryOptions<S>): (session: S) => BoundaryPermissionPort | undefined {
-  const registry = options.registry ?? new BoundaryRegistry(), recalled = new WeakMap<DataBoundary, Set<string>>()
+  const registry = options.registry ?? new BoundaryRegistry(), recalled = new WeakMap<DataBoundary, Map<string, number>>()
   return session => {
     const boundary = registry.boundaryFor(session.cwd, options.runtime(), options.env ?? process.env)
     if (boundary === undefined) return undefined
     let trust: DataTrust = 'cloud'
     try { trust = options.trustOf(session) } catch { /* fail closed as cloud */ }
-    const port = boundaryPermissionPort(boundary, () => trust)
-    if (session.id === undefined) return port
-    // Every chat of a folder runs as the same few agents, so what a chat read is kept under the chat's own name.
-    const chat = `chat:${session.id}`
+    if (session.id === undefined) return boundaryPermissionPort(boundary, () => trust)
+    const chat = chatAgent(session.id), port = boundaryPermissionPort(boundary, () => trust, { chat })
     if (trust === 'local') {
-      const done = recalled.get(boundary) ?? new Set<string>()
-      if (!done.has(chat)) recallReads(boundary, session, chat)
-      recalled.set(boundary, done.add(chat))
+      // Once for each set of settings: a folder may have become private after the chat read it.
+      const done = recalled.get(boundary) ?? new Map<string, number>()
+      if (done.get(chat) !== boundary.revision) recallReads(boundary, session, chat)
+      recalled.set(boundary, done.set(chat, boundary.revision))
     }
     return {
-      ...port, reason: call => port.reason(call, chat),
+      ...port, reason: call => port.reason(call, chat), sensitiveResult: (call, output) => port.sensitiveResult?.(call, output, chat),
       toolDisposition: call => {
         const disposition = port.toolDisposition(call, chat)
         if (trust === 'local' && DELEGATING_TOOLS.has(call.function.name)) boundary.markTainted(chat, `${call.function.name} worked for the chat`)

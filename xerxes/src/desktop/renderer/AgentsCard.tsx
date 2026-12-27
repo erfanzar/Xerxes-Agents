@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { useEffect, useMemo, useState, type ReactElement } from 'react'
+import { SENT_NOTE } from '../../client/sentToCloud.js'
 import { showsAgentChoices } from './agentChoices.js'
 import { AgentOrb } from './AgentOrb.js'
 import { agentKindLabel } from './AgentRoster.js'
@@ -39,11 +40,10 @@ function phasesOf(rows: readonly Row[]): Phase[] {
 }
 
 // The runtime heads a local agent's reply with a note for the cloud model; a person gets the reply and how much of it was sent.
-const SENT_NOTE = /^\[(?:Reply of local agent \S+, which read private data: (?:the first )?(\d+)(?: of (\d+))? bytes go to the cloud model[^\]]*|Local agent \S+ read private data and has sent all it may[^\]]*)\]\n?/
 export function agentReply(summary: string): { readonly text: string; readonly sent: string } {
   const note = SENT_NOTE.exec(summary)
   if (!note) return { text: summary, sent: '' }
-  const [, sent, all] = note
+  const [, , sent, all] = note
   return { text: summary.slice(note[0].length), sent: sent === undefined ? 'This reply stayed on this computer.' : `Sent to the cloud: ${all === undefined ? 'this reply' : 'the start of this reply'}, ${Number(sent).toLocaleString('en-US')} bytes, and the names of the files it used.` }
 }
 

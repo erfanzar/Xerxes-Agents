@@ -18,6 +18,14 @@ export function resetTimeOf(error: string, now: number): string {
   catch { return '' }
 }
 
+/** Which connection was turned down, and what fixes it. */
+function rejectedBy(error: string): string {
+  if (/certificate|self.signed/i.test(error)) return 'Xerxes could not make a secure connection to the model’s server.'
+  if (/claude.?code|please run \/login/i.test(error)) return 'You are not signed in to your Claude account, or that sign-in has ended. Sign in again, use an API key, or choose another model.'
+  if (/openai.?codex|chatgpt/i.test(error)) return 'You are not signed in to your ChatGPT account, or that sign-in has ended. Sign in again, use an API key, or choose another model.'
+  return 'The model’s provider did not accept your key or sign-in. Check it, connect another way, or choose another model.'
+}
+
 export function failureView(error: string, now: number): FailureView {
   if (error.startsWith('Automatic context compaction failed:')) {
     return { kind: 'compaction', summary: 'Couldn’t compact the conversation. Original history preserved; this turn has stopped.', retryIsFutile: false, offerProviderSettings: false }
@@ -35,8 +43,8 @@ export function failureView(error: string, now: number): FailureView {
   if (/openai-codex/i.test(error) && /Incorrect API key provided:\s*sk-/i.test(error)) {
     return { kind: 'provider-outage', summary: 'OpenAI’s Codex service failed on its side: its own internal key was rejected. Your ChatGPT sign-in is fine. Retry in a little while, or switch to another model.', retryIsFutile: false, offerProviderSettings: false }
   }
-  if (/authenticat|credential|api[ _-]?key|certificate|self.signed|provider.*config|\b401\b|\b403\b|unauthorized/i.test(error)) {
-    return { kind: 'credentials', summary: 'The provider rejected this app’s credentials.', retryIsFutile: true, offerProviderSettings: true }
+  if (/authenticat|credential|api[ _-]?key|certificate|self.signed|provider.*config|\b401\b|\b403\b|unauthorized|not logged in|please run \/login/i.test(error)) {
+    return { kind: 'credentials', summary: rejectedBy(error), retryIsFutile: true, offerProviderSettings: true }
   }
   return { kind: 'unknown', summary: '', retryIsFutile: false, offerProviderSettings: false }
 }

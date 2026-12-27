@@ -5,7 +5,9 @@ import { expect, test } from 'bun:test'
 
 import { sessionHistoryActions } from '../src/daemon/historyPage.js'
 import { BlockBuilder } from '../src/desktop/renderer/blocks.js'
+import { projectedHistoryPage } from '../src/daemon/server.js'
 import { historyBlocks } from '../src/desktop/renderer/history.js'
+import { sensitiveRefusal } from '../src/security/sensitiveAccess.js'
 
 test('paged history has unique stable keys and does not replace live streaming output', () => {
   const ids = new Map<string, number>()
@@ -17,6 +19,19 @@ test('paged history has unique stable keys and does not replace live streaming o
   expect(blocks).toHaveLength(201); expect(new Set(blocks.map(b => b.id)).size).toBe(201)
   expect(blocks.at(-1)).toMatchObject({ text: 'Still streaming after paging', streaming: true })
   expect(historyBlocks(page(100), ids).map(b => b.id)).toEqual(tail.map(b => b.id))
+})
+
+test('a refused step comes back as refused when the chat is opened again', () => {
+  const refusal = sensitiveRefusal({ files: [{ path: '/w/Taxes/W-2.txt', name: 'Taxes/W-2.txt', says: 'is in the folder “Taxes”' }] }, 'person')
+  const call = (id: string) => ({ id, type: 'function', function: { name: 'ReadFile', arguments: { file_path: 'x' } } }), ran = (toolCallId: string, permitted: boolean, result: string) => ({ toolCallId, name: 'ReadFile', inputs: { file_path: 'x' }, permitted, result, durationMs: 0 })
+  const session = {
+    id: 's1', thinkingContent: [], toolExecutions: [ran('c1', true, 'text'), ran('c2', false, refusal), ran('c3', false, 'Permission denied for ReadFile.')],
+    messages: [{ role: 'user', content: 'Read them' }, { role: 'assistant', content: '', tool_calls: ['c1', 'c2', 'c3'].map(call) }, ...[['c1', 'text'], ['c2', refusal], ['c3', 'Permission denied for ReadFile.']].map(([tool_call_id, content]) => ({ role: 'tool', tool_call_id, content })), { role: 'assistant', content: 'Done.' }],
+  }
+  const page = projectedHistoryPage(session as never, 100)
+  expect(page.actions.flatMap(a => a.executions as Array<Record<string, unknown>>).map(e => e.permitted)).toEqual([undefined, false, false])
+  const steps = historyBlocks({ before: null, has_more: false, actions: page.actions }).flatMap(b => (b.kind === 'tools' ? b.items : []))
+  expect(steps.map(s => [s.state, s.error])).toEqual([['done', undefined], ['failed', refusal], ['failed', 'Permission denied for ReadFile.']])
 })
 
 test('flat assistant turns place thinking and tool calls above the final message in both daemon and legacy-remote history replay', () => {

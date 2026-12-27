@@ -13,6 +13,8 @@ export interface DaemonQuestion {
   /** Only model questions can be delegated. Sign-ins and outbound consent use this board too. */
   readonly delegable?: boolean
   readonly autoAnswer?: { readonly afterMs: number; readonly answer: string }
+  /** It stands beside work that goes on: once `signal` aborts there is nothing left to ask, and every client takes the card away. */
+  readonly withdrawable?: boolean
 }
 export interface DaemonAnswer { readonly answer: string; readonly auto: boolean; readonly answeredBy?: 'superagent' }
 export interface DaemonInteractionBoardOptions { readonly approvalStore?: ApprovalStore; readonly onApprovalStoreError?: (error: unknown) => void }
@@ -22,6 +24,8 @@ interface PendingPermission {
   readonly description: string; readonly abort: () => void; readonly argsHash: string
   readonly resolve: (decision: PermissionDecision) => void; readonly sessionId: string
   readonly signal: AbortSignal | undefined; readonly toolCallId: string; readonly toolName: string
+  /** Asks whether a cloud model may read a file. The answer is kept by the data boundary and says nothing about the tool. */
+  readonly sensitive?: true
 }
 interface PendingQuestion {
   readonly delegable: boolean
@@ -90,7 +94,11 @@ export class DaemonInteractionBoard {
     const delegable = request.delegable === true && !needsConsent
     const auto = needsConsent ? undefined : request.autoAnswer
     return new Promise(resolve => {
-      const abort = () => this.finishQuestion(requestId, '')
+      const abort = () => {
+        const open = this.questions.has(requestId)
+        this.finishQuestion(requestId, '')
+        if (open && request.withdrawable) (this.bindings.get(sessionId) ?? binding).emit({ type: 'question_response', payload: { id: requestId, answers: {}, withdrawn: true } })
+      }
       const timer = auto && auto.afterMs > 0
         ? setTimeout(() => {
           if (!this.questions.has(requestId)) return
@@ -136,7 +144,7 @@ export class DaemonInteractionBoard {
   respondPermission(requestId: string, response: string): boolean {
     const pending = this.permissions.get(requestId)
     if (!pending) return false
-    const raw = permissionResolution(response)
+    const raw = pending.sensitive ? { decision: permissionResolution(response).decision } : permissionResolution(response)
     // Older clients may still offer session/always. Honor only this exact pending call.
     const parsed: { readonly decision: PermissionDecision; readonly scope?: ApprovalScope } = PER_INVOCATION_APPROVAL_TOOLS.has(pending.toolName) || /^(ExitPlanMode(Tool)?|SetInteractionModeTool)$/.test(pending.toolName)
       ? { decision: raw.decision === 'reject' ? 'reject' : 'approve' }
@@ -144,7 +152,7 @@ export class DaemonInteractionBoard {
     // Shared sessions cannot mint durable machine-wide ALWAYS grants.
     const resolution = this.isShared(pending.sessionId) && parsed.scope === ApprovalScope.ALWAYS ? { ...parsed, scope: ApprovalScope.SESSION } : parsed
     this.permissions.delete(requestId); pending.signal?.removeEventListener('abort', pending.abort)
-    if (resolution.decision === 'approve_for_session') {
+    if (resolution.decision === 'approve_for_session' && !pending.sensitive) {
       const tools = this.approvedTools.get(pending.sessionId) ?? new Set<string>()
       tools.add(sessionGrantKey(resolution.scope ?? ApprovalScope.SESSION, pending.toolName, pending.argsHash))
       this.approvedTools.set(pending.sessionId, tools)
@@ -177,7 +185,7 @@ export class DaemonInteractionBoard {
     const toolName = request.toolCall.function.name, argsHash = approvalArgumentsHash(request.toolCall.function.arguments), shared = this.isShared(sessionId)
     const perInvocation = PER_INVOCATION_APPROVAL_TOOLS.has(toolName)
     if (perInvocation && !this.bindings.has(sessionId)) return Promise.resolve('reject')
-    const freshDecision = perInvocation || /^(ExitPlanMode(Tool)?|SetInteractionModeTool)$/.test(toolName)
+    const freshDecision = request.sensitive !== undefined || perInvocation || /^(ExitPlanMode(Tool)?|SetInteractionModeTool)$/.test(toolName)
     let remembered: boolean | undefined, storeFailed = false
     try { if (!freshDecision) remembered = this.approvalStore?.check(toolName, sessionId, argsHash, shared ? { skipAlways: true } : {}) }
     catch (error) { this.onApprovalStoreError(error); storeFailed = true }
@@ -186,7 +194,7 @@ export class DaemonInteractionBoard {
     if (signal?.aborted) return Promise.resolve('reject')
     return new Promise(resolve => {
       const abort = () => this.finishPermission(request.requestId, 'reject')
-      this.permissions.set(request.requestId, { description: request.description.slice(0, 240), abort, argsHash, resolve, sessionId, signal, toolCallId: request.toolCall.id, toolName, ...(onPlanRevision ? { onPlanRevision } : {}) })
+      this.permissions.set(request.requestId, { description: request.description.slice(0, 240), abort, argsHash, resolve, sessionId, signal, toolCallId: request.toolCall.id, toolName, ...(request.sensitive ? { sensitive: true as const } : {}), ...(onPlanRevision ? { onPlanRevision } : {}) })
       signal?.addEventListener('abort', abort, { once: true })
       if (signal?.aborted) abort()
     })

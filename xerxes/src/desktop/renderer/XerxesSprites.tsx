@@ -425,8 +425,7 @@ export const XerxesBrandEmblem = memo(function XerxesBrandEmblem(props: {
       style={{
         display: 'inline-block',
         flexShrink: 0,
-        objectFit: 'cover',
-        borderRadius: Math.max(4, Math.round(size * 0.22)),
+        objectFit: 'contain',
       }}
     />
   )
@@ -638,8 +637,7 @@ export const AgentBrandGlyph = memo(function AgentBrandGlyph(
         style={{
           display: 'block',
           flexShrink: 0,
-          objectFit: 'cover',
-          borderRadius: Math.max(3, Math.round(size * 0.22)),
+          objectFit: 'contain',
         }}
       />
     )

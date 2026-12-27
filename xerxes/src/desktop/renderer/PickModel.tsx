@@ -12,8 +12,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEven
 
 import { Icon } from './Icon.js'
 import {
-  ALL_SOURCES, byMaker, findModel, modelKey, modelRows, shortlist, sourceChoices, sourceName, sourceProfileName, sourcesFor, tidyEndpoint,
-  type FeaturedMaker, type ModelRow, type SourceModels, type SourceOption, type WantedModel,
+  ALL_SOURCES, byMaker, findModel, modelKey, modelRows, shortlist, sourceChoices, sourceIdentity, sourceName, sourceProfileName, sourcesFor, tidyEndpoint,
+  type FeaturedMaker, type ModelRow, type SignedOutSource, type SourceModels, type SourceOption, type WantedModel,
 } from './modelSources.js'
 import { desktopError } from './desktopRpc.js'
 import { store, type PickerProfile } from './store.js'
@@ -31,6 +31,8 @@ export type ChooserStep =
 
 interface PickModelProps {
   readonly featured: readonly FeaturedMaker[]; readonly sources: readonly SourceModels[]; readonly loading: boolean
+  /** Accounts set up here whose sign-in is missing or has ended. */
+  readonly signedOut?: readonly SignedOutSource[]
   readonly providers: readonly ProviderRow[]; readonly providerTypes: readonly ProviderTypeRow[]
   /** The model in use, by `modelKey`, and the source it runs through. */
   readonly inUse?: string; readonly inUseProfile?: string
@@ -47,18 +49,18 @@ interface PickModelProps {
 }
 
 /** The connected cloud sources with their models, loaded while `active`. With `ask` off they are only named: none of them is contacted. */
-export function useConnectedSources(active: boolean, scope: string, ask = true): { readonly sources: readonly PickerProfile[]; readonly loading: boolean; readonly error: string; readonly reload: () => void } {
-  const [sources, setSources] = useState<readonly PickerProfile[]>([]), [loading, setLoading] = useState(false), [error, setError] = useState(''), [revision, setRevision] = useState(0)
+export function useConnectedSources(active: boolean, scope: string, ask = true): { readonly sources: readonly PickerProfile[]; readonly signedOut: readonly SignedOutSource[]; readonly loading: boolean; readonly error: string; readonly reload: () => void } {
+  const [sources, setSources] = useState<readonly PickerProfile[]>([]), [signedOut, setSignedOut] = useState<readonly SignedOutSource[]>([]), [loading, setLoading] = useState(false), [error, setError] = useState(''), [revision, setRevision] = useState(0)
   useEffect(() => {
     if (!active) return
     const request = new AbortController()
     setLoading(true); setError('')
-    void store.loadPickerProfiles(request.signal, setSources, false, { connectedOnly: true, listOnly: !ask })
+    void store.loadPickerProfiles(request.signal, (rows, out) => { setSources(rows); setSignedOut(out) }, false, { connectedOnly: true, listOnly: !ask })
       .catch(e => { if (!request.signal.aborted) setError(desktopError(e)) })
       .finally(() => { if (!request.signal.aborted) setLoading(false) })
     return () => request.abort()
   }, [active, scope, revision, ask])
-  return { sources, loading, error, reload: useCallback(() => setRevision(r => r + 1), []) }
+  return { sources, signedOut, loading, error, reload: useCallback(() => setRevision(r => r + 1), []) }
 }
 
 const TITLES: Readonly<Record<ChooserStep['at'], string>> = { models: 'Choose a model', sources: 'How do you want to connect?', connect: 'Connect', offer: 'Choose a model', connected: 'Connected' }
@@ -126,7 +128,8 @@ function ModelList({ featured, sources, loading, inUse = '', inUseProfile = '', 
     return [...shortlist(connected, sources, featured, inUse), ...open].sort((a, b) => (order.get(a.key) ?? 1_000) - (order.get(b.key) ?? 1_000))
   }, [featured, sources, query, inUse])
   const groups = useMemo(() => byMaker(rows), [rows])
-  const choose = (row: ModelRow): void => row.sources.length && !alwaysAskSource ? pick(row) : ask({ key: row.key, name: row.name, maker: row.maker })
+  const askHow = (row: ModelRow): void => ask({ key: row.key, name: row.name, maker: row.maker })
+  const choose = (row: ModelRow): void => row.sources.length && !alwaysAskSource ? pick(row) : askHow(row)
   return (
     <>
       <label className="chooser__search"><Icon name="search" size={13} /><input role="searchbox" value={query} placeholder="Search models" aria-label="Search models" onChange={e => setQuery(e.currentTarget.value)} /></label>
@@ -138,12 +141,12 @@ function ModelList({ featured, sources, loading, inUse = '', inUseProfile = '', 
               const on = row.key === inUse, via = row.sources.find(s => on && s.profile === inUseProfile) ?? row.sources[0]
               return (
                 <div key={row.key} className={`chooser__row${on ? ' is-on' : ''}`}>
-                  <button type="button" className="chooser__pick" disabled={busy} aria-pressed={on} onClick={() => { if (!on) choose(row) }}>
+                  <button type="button" className="chooser__pick" disabled={busy} aria-pressed={on} onClick={() => { if (on) askHow(row); else choose(row) }}>
                     <span className="chooser__name">{row.name}</span>
                     <span className="chooser__via">{via ? via.name : loading ? 'Checking…' : 'Connect'}</span>
                     {on && <Icon name="check" size={13} />}
                   </button>
-                  {row.sources.length > 1 && !alwaysAskSource && <button type="button" className="chooser__switch" disabled={busy} aria-label={`Change how ${row.name} connects`} onClick={() => ask({ key: row.key, name: row.name, maker: row.maker })}>Change</button>}
+                  {row.sources.length > 0 && !alwaysAskSource && <button type="button" className="chooser__switch" disabled={busy} aria-label={`Change how ${row.name} connects`} onClick={() => askHow(row)}>Change</button>}
                 </div>
               )
             })}
@@ -166,42 +169,66 @@ export function moreProviders(types: readonly ProviderTypeRow[]): SourceOption[]
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
-function SourceList({ sources, featured, wanted, providerTypes, busy, pick, connect, browse }: PickModelProps & {
+/** What clicking a way to connect does next. */
+const connectVerb = (option: SourceOption): string => option.kind === 'key' ? 'Add key' : option.kind === 'custom' ? 'Add address' : 'Sign in'
+
+/**
+ * Every way to reach a model, in two groups: what is connected, naming the account or key it is, and what can
+ * be added. A model that has only one connection still shows the others, so changing it never needs a hunt.
+ */
+function SourceList({ sources, signedOut = [], featured, wanted, providerTypes, busy, inUse = '', inUseProfile = '', loading, pick, connect, browse }: PickModelProps & {
   readonly wanted?: WantedModel; readonly pick: (row: ModelRow, source: ModelRow['sources'][number]) => void
   readonly connect: (option: SourceOption) => void; readonly browse: (source: SourceModels) => void
 }): ReactElement {
   const [more, setMore] = useState(false)
   const cloud = sources.filter(s => !s.local), row = wanted && modelRows(cloud, featured).find(r => r.key === wanted.key), serving = row?.sources ?? []
-  const options = wanted ? sourcesFor(wanted.maker) : ALL_SOURCES
-  // A connected source that serves the model is offered as it is; the others stay as ways to connect.
-  const connected = new Set(serving.map(s => cloud.find(p => p.name === s.profile)?.provider)), others = options.filter(o => o.kind === 'custom' || !connected.has(optionProvider(o)))
-  const signedIn = (option: SourceOption): SourceModels | undefined => option.kind === 'claude' || option.kind === 'chatgpt' ? cloud.find(s => s.provider === optionProvider(option)) : undefined
+  const isAccount = (option: SourceOption): boolean => option.kind === 'claude' || option.kind === 'chatgpt'
+  const connectedTo = (option: SourceOption): SourceModels | undefined => cloud.find(s => s.provider === optionProvider(option))
+  // A second key replaces the first, so a connected key is only offered once; a second account stands beside the first.
+  const others = (wanted ? sourcesFor(wanted.maker) : ALL_SOURCES).filter(o => o.kind === 'custom' || isAccount(o) || (wanted ? !serving.some(s => cloud.find(p => p.name === s.profile)?.provider === optionProvider(o)) : !connectedTo(o)))
+  const add = (option: SourceOption): ReactElement => {
+    const account = isAccount(option) ? connectedTo(option) : undefined, ended = !account && isAccount(option) && signedOut.some(s => s.provider === optionProvider(option))
+    return (
+      <button key={option.id} type="button" className="chooser__source" disabled={busy} onClick={() => connect(option)}>
+        <span className="chooser__name">{account ? `Another ${option.name}` : option.name}</span>
+        <span className="chooser__detail">{account ? 'Sign in with a different one' : option.detail}{ended ? '. You are not signed in.' : ''}</span>
+        <span className="chooser__use">{connectVerb(option)}</span>
+      </button>
+    )
+  }
+  // Signed in, yet without this model: say so, or the account someone knows they have would seem to be missing.
+  const without = wanted ? cloud.filter(s => sourcesFor(wanted.maker).some(o => isAccount(o) && optionProvider(o) === s.provider) && !serving.some(r => r.profile === s.name)) : []
+  const whyNot = (source: SourceModels): string => loading ? 'Checking its models…' : source.warning ? 'Signed in, but Xerxes could not get its models just now' : `Signed in, but it does not offer ${wanted?.name}`
+  const ready = wanted ? serving.length > 0 : cloud.length > 0
   return (
     <div className="chooser__list" role="group" aria-label="Ways to connect">
-      {row && serving.map(source => (
-        <button key={source.profile} type="button" className="chooser__source is-ready" disabled={busy} onClick={() => pick(row, source)}>
-          <span className="chooser__name">{source.name}</span><span className="chooser__detail">Already connected</span><span className="chooser__use">Use this</span>
-        </button>
-      ))}
-      {!wanted && cloud.map(source => (
-        <button key={source.name} type="button" className="chooser__source is-ready" disabled={busy} onClick={() => browse(source)}>
-          <span className="chooser__name">{sourceName(source)}</span><span className="chooser__detail">Connected. See all its models</span><Icon name="chevron" size={12} />
-        </button>
-      ))}
-      {others.filter(o => wanted || !signedIn(o)).map(option => {
-        const account = signedIn(option)
-        return (
-          <button key={option.id} type="button" className="chooser__source" disabled={busy} onClick={() => account ? browse(account) : connect(option)}>
-            <span className="chooser__name">{option.name}</span>
-            <span className="chooser__detail">{account && wanted ? `Signed in, but it does not offer ${wanted.name}. See what it has` : option.detail}</span><Icon name="chevron" size={12} />
+      {ready && <section aria-label="Connected">
+        <h4>Connected</h4>
+        {row && serving.map(source => {
+          const full = cloud.find(p => p.name === source.profile), current = row.key === inUse && source.profile === inUseProfile
+          return (
+            <button key={source.profile} type="button" className="chooser__source is-ready" disabled={busy || current} {...(current ? { 'aria-current': true } : {})} onClick={() => pick(row, source)}>
+              <span className="chooser__name">{source.name}</span><span className="chooser__detail">{(full && sourceIdentity(full)) || 'Ready to use'}</span><span className="chooser__use">{current ? 'In use' : 'Use this'}</span>
+            </button>
+          )
+        })}
+        {!wanted && cloud.map(source => (
+          <button key={source.name} type="button" className="chooser__source is-ready" disabled={busy} onClick={() => browse(source)}>
+            <span className="chooser__name">{sourceName(source)}</span><span className="chooser__detail">{sourceIdentity(source) || 'Ready to use'}</span><span className="chooser__use">See its models</span>
           </button>
-        )
-      })}
-      {!wanted && (more ? moreProviders(providerTypes).map(option => (
-        <button key={option.id} type="button" className="chooser__source" disabled={busy} onClick={() => connect(option)}>
-          <span className="chooser__name">{option.name}</span><span className="chooser__detail">{option.detail}</span><Icon name="chevron" size={12} />
-        </button>
-      )) : providerTypes.length > 0 && <button type="button" className="chooser__other" onClick={() => setMore(true)}>More providers</button>)}
+        ))}
+      </section>}
+      <section aria-label={ready ? 'Connect another way' : 'Choose one'}>
+        {ready && <h4>Connect another way</h4>}
+        {!ready && loading && <p className="chooser__note" role="status">Checking which accounts you are signed in to…</p>}
+        {without.map(source => (
+          <button key={source.name} type="button" className="chooser__source" disabled={busy} onClick={() => browse(source)}>
+            <span className="chooser__name">{sourceName(source)}</span><span className="chooser__detail">{source.account?.email ? `${source.account.email} · ` : ''}{whyNot(source)}</span><span className="chooser__use">See its models</span>
+          </button>
+        ))}
+        {others.map(add)}
+        {!wanted && (more ? moreProviders(providerTypes).map(add) : providerTypes.length > 0 && <button type="button" className="chooser__other" onClick={() => setMore(true)}>More providers</button>)}
+      </section>
     </div>
   )
 }
@@ -255,7 +282,8 @@ function SignIn({ option, arrived, cancel }: { readonly option: SourceOption; re
   )
   return (
     <div className="chooser__panel">
-      <p role="status">{loading ? 'Signed in. Getting your models…' : url ? 'Finish signing in in your browser. This page moves on by itself.' : option.kind === 'claude' ? 'Getting ready to sign in. The first time can take a minute.' : 'Opening your browser…'}</p>
+      <p role="status">{loading ? 'Signed in. Getting your models…' : url ? 'Finish signing in in your browser, then come back here. This page moves on by itself.' : option.kind === 'claude' ? 'Getting ready to sign in. The first time can take a minute.' : 'Opening your browser…'}</p>
+      {url && !loading && <p className="chooser__note">Your browser may already be signed in. Check that the account it shows is the one you want before you allow access.</p>}
       <div className="chooser__actions">
         <button type="button" className="btn" onClick={cancel} disabled={loading}>Cancel</button>
         {url && !loading && <button type="button" className="btn btn--ghost" onClick={() => { void window.xerxes.accounts?.('copy-login-link', { url }); setCopied(true) }}>{copied ? 'Copied' : 'Copy sign-in link'}</button>}

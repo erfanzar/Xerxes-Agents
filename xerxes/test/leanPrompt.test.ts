@@ -107,6 +107,14 @@ test('lean prompt plus real tool schemas, with a full instruction block, stays w
   expect(size.estimatedTokens - Math.ceil(prompt.length / 4)).toBeLessThan(leanPromptSize('', REAL_DEFINITIONS).estimatedTokens)
 })
 
+test('work in a plain folder is told where finished files go; a code project is not', () => {
+  const base = { cwd: '/work/proj', model: 'bonsai-8b', date: '2026-11-02', toolNames: ['ReadFile', 'WriteFile'] }
+  expect(buildLeanSystemPrompt({ ...base, documentFolder: true })).toContain('Save finished files straight in the working directory')
+  expect(buildLeanSystemPrompt({ ...base, documentFolder: false })).not.toContain('finished files')
+  const tools = selectLeanTools([...REAL_DEFINITIONS, advisor()])
+  expect(leanPromptSize(buildLeanSystemPrompt({ ...base, documentFolder: true, toolNames: tools.map(t => t.function.name), projectInstructions: 'y'.repeat(1500) }), tools).estimatedTokens).toBeLessThanOrEqual(3200)
+})
+
 test('the coder agent local workers run as can use the Excel tools', () => {
   const coder = loadBuiltinAgentDefinitions().get('coder')
   if (coder === undefined) throw new Error('coder agent profile is missing')

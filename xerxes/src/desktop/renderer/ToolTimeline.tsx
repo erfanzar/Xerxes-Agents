@@ -4,7 +4,7 @@
 import { memo, useMemo, useState, type ReactElement } from 'react'
 import type { Block, ToolItem } from './types.js'
 import { Icon } from './Icon.js'
-import { ToolCallRow, classifyToolItem, toolHasFailed } from './Execution.js'
+import { ToolCallRow, classifyToolItem, keptOnComputer, toolHasFailed, toolState } from './Execution.js'
 import { ToolTimelineDiffContext, fileToolOf, fileToolStats, type ToolTimelineDiffCommand } from './FileToolRow.js'
 import { ArtifactCard, artifactOfTool, type ArtifactRef } from './ArtifactCard.js'
 import { ImmortalsBoardLink, SwarmToolCard, isSwarmToolName, swarmPreviewOf, swarmSpawnSummaryOf } from './SwarmToolCard.js'
@@ -12,6 +12,7 @@ import { AgentsCard } from './AgentsCard.js'
 import { OutputViewer } from './OutputViewer.js'
 import { liveActivityPhrase, thinkingHeadingOf } from './activityPhrase.js'
 import { commandGist } from './commandGist.js'
+import { localMachineLabel } from './runModeView.js'
 import { XerxesThinkingMark } from './XerxesSprites.js'
 
 export interface ToolTimelineStats {
@@ -122,10 +123,11 @@ function buildSettledHeadline(blocks: readonly Block[], tools: readonly ToolItem
     if (blocks.some(b => b.kind === 'thinking')) return 'Thought it through'
     return blocks.some(b => b.kind === 'notice' && b.error) ? 'Runtime error' : 'Runtime notice'
   }
-  const buckets = new Map<TimelineBucket, Set<string>>()
+  const buckets = new Map<TimelineBucket, Set<string>>(), kept = new Set<string>()
   let spawnedByCalls = 0, workers = 0, target = ''
   for (let i = 0; i < tools.length; i++) {
-    const item = tools[i]!
+    const item = tools[i]!, notRead = keptOnComputer(item)
+    if (notRead !== undefined) { kept.add(notRead); continue }
     const { bucket, distinctKey, weight } = bucketOfTool(item)
     if (bucket === 'swarm' && !toolHasFailed(item) && item.state === 'done') {
       const spawn = swarmSpawnSummaryOf(item)
@@ -150,6 +152,7 @@ function buildSettledHeadline(blocks: readonly Block[], tools: readonly ToolItem
       : formatBucketPhrase(bucket, count))
   const overflow = ranked.slice(3).reduce((sum, [, count]) => sum + count, 0)
   if (overflow > 0) parts.push(`+${overflow} more`)
+  if (kept.size > 0) parts.push(`${parts.length ? 'kept' : 'Kept'} ${kept.size === 1 ? [...kept][0] || 'a result' : `${kept.size} files`} on ${localMachineLabel()}`)
   return parts.join(' · ')
 }
 
@@ -216,7 +219,7 @@ function selectLivePreviewEntries(tools: readonly ToolItem[]): PreviewEntry[] {
     const semantic = classifyToolItem(item, toolLabelOf(item.verb))
     return {
       key: item.id,
-      state: toolHasFailed(item) ? 'failed' : item.state,
+      state: toolState(item),
       category: semantic.category,
       icon: semantic.icon,
       badge: semantic.badge,
@@ -254,8 +257,7 @@ const TimelineBlockStep = memo(function TimelineBlockStep({ block }: { readonly 
   if (block.kind === 'tools') {
     return <>
       {block.items.map(item => {
-        const failed = toolHasFailed(item)
-        const state = failed ? 'failed' : item.state
+        const failed = toolHasFailed(item), state = toolState(item)
         return <StepRow key={item.id} kind="tool" state={state} dot={state === 'working' || state === 'failed'}>
           {isSwarmToolName(item.name) ? <SwarmToolCard item={item} failed={failed} inTimeline /> : <ToolCallRow item={item} label={toolLabelOf(item.verb)} />}
         </StepRow>

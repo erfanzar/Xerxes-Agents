@@ -16,6 +16,7 @@ import { chatImageTypeOf } from '../chatMediaShared.js'
 import { ArtifactCard, artifactOfTool } from './ArtifactCard.js'
 import { SwarmToolCard, isSwarmToolName, swarmPreviewOf } from './SwarmToolCard.js'
 import { commandGist } from './commandGist.js'
+import { localMachineLabel } from './runModeView.js'
 
 function parseRecord(text: string | undefined): Record<string, unknown> | null {
   if (typeof text !== 'string' || !text) return null
@@ -35,9 +36,21 @@ export function stripAgyCommandEnvelope(raw: string): { readonly stripped: boole
 const exitCodeOf = (o: Record<string, unknown> | null): number | null =>
   typeof o?.exitCode === 'number' ? o.exitCode : typeof o?.exit_code === 'number' ? o.exit_code : null
 
+// What the boundary tells the cloud model in place of a file the person keeps from it (`sensitiveRefusal`, `DataBoundary`).
+const KEPT_RE = /The person keeps (.+?) on this computer, so you do not get |would expose private data \((.+?)\) to a cloud model|references a private path \((.+?)\) and this agent runs on a cloud model/
+/** The file or files a step did not get because the person keeps them on this computer; empty for a result without a name. */
+export function keptOnComputer(item: ToolItem): string | undefined {
+  const kept = item.state === 'failed' ? KEPT_RE.exec(item.error || item.output) : null
+  if (!kept) return undefined
+  const names = kept[1] ?? kept[2] ?? kept[3] ?? ''
+  return names === 'this result' ? '' : names.replace(/[“”]/g, '')
+}
+/** A step the person said no to went as they asked, so it is not a failure. */
+export const toolState = (item: ToolItem): 'working' | 'done' | 'failed' => (toolHasFailed(item) ? 'failed' : item.state === 'failed' ? 'done' : item.state)
+
 const failureByItem = new WeakMap<ToolItem, boolean>()
 export function toolHasFailed(item: ToolItem): boolean {
-  if (item.state === 'failed') return true
+  if (item.state === 'failed') return keptOnComputer(item) === undefined
   const cached = failureByItem.get(item)
   if (cached !== undefined) return cached
   const parsed = parseRecord(item.output)
@@ -145,6 +158,8 @@ export function classifyToolItem(item: ToolItem, fallbackLabel?: string): Semant
   const rawName = item.name || item.verb || ''
   const tail = normalizedTail(rawName)
   const args = parseToolArgs(item.input)
+  const kept = keptOnComputer(item)
+  if (kept !== undefined) return { category: 'file', icon: 'shield', badge: `Kept on ${localMachineLabel()}`, target: clipText(kept) }
   const failed = toolHasFailed(item)
   const countIf = (unit: 'match' | 'file' | 'item' | 'result') => {
     const c = item.state === 'done' && !failed ? countOutputMatches(item.output, unit) : undefined
@@ -263,7 +278,7 @@ export function ToolCallsSection({ items, label = 'Tool calls' }: { items: reado
         {opened && (
           <div className="toolcalls__list tool-timeline__rail">
             {items.map(item => {
-              const stepState = toolHasFailed(item) ? 'failed' : item.state
+              const stepState = toolState(item)
               return (
                 <div key={item.id} className="tool-timeline__step" data-kind="tool" data-state={stepState}>
                   {(stepState === 'working' || stepState === 'failed') && <span className="tool-timeline__node" aria-hidden="true" />}
@@ -297,6 +312,7 @@ export function ToolCallsSection({ items, label = 'Tool calls' }: { items: reado
 export const ToolCallRow = memo(function ToolCallRow({ item, label }: { item: ToolItem; label: string }): ReactElement {
   const artifact = artifactOfTool(item)
   if (artifact) return <ArtifactCard artifact={artifact} />
+  if (keptOnComputer(item) !== undefined) return <GenericToolRow item={item} label={label} />
   if (isSwarmToolName(item.name)) return <SwarmToolCard item={item} failed={toolHasFailed(item)} />
   const file = fileToolOf(item)
   if (file?.kind === 'read' && chatImageTypeOf(file.path)) return <GenericToolRow item={item} label={label} />
@@ -313,7 +329,7 @@ const GenericToolRow = memo(function GenericToolRow({ item, label }: { item: Too
   const targetText = isShell ? (view.command || semantic.target) : semantic.target
 
   return (
-    <details className="toolrow execution-row" data-category={semantic.category} data-state={failed ? 'failed' : item.state} data-command={view.command ? '' : undefined} onToggle={e => { if (e.currentTarget.open) setInspected(true) }}>
+    <details className="toolrow execution-row" data-category={semantic.category} data-state={toolState(item)} data-command={view.command ? '' : undefined} onToggle={e => { if (e.currentTarget.open) setInspected(true) }}>
       <summary>
         <span className="execution-row__main">
           <span className="execution-row__label" data-category={semantic.category} title={label}>

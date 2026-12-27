@@ -325,7 +325,7 @@ export interface DaemonServerOptions {
   readonly relayClientFactory?: RelayClientFactory;
   readonly providerReadiness?: SignInReadinessProbe;
   readonly localSetup?: LocalCommandRunner;
-  readonly modeSettings?: { readonly file: RuntimeSettingsFile; readonly loaded: Readonly<Record<string, unknown>>; readonly env?: Readonly<Record<string, string | undefined>> };
+  readonly modeSettings?: { readonly file: RuntimeSettingsFile; /** What the service works by; the boundary settings in it change while it runs. */ readonly loaded: Record<string, unknown>; readonly env?: Readonly<Record<string, string | undefined>> };
   readonly workspaceResources?: (cwd: string) => Promise<WorkspaceResources>;
   readonly peekWorkspaceResources?: (cwd: string) => WorkspaceResources | undefined;
   readonly workspaceRelease?: (cwd: string) => Promise<void>;
@@ -1079,7 +1079,7 @@ export class DaemonServer {
       hasPendingAcpInteraction: (id) => self.hasPendingAcpInteraction(id),
       interactionAudience: (o, c) => self.interactionAudience(o, c),
       isAntigravitySession: (s) => self.isAntigravitySession(s),
-      externalAgentRefusal: (agentId) => self.externalAgentRefusal(agentId),
+      externalAgentRefusal: (agentId, cwd) => self.externalAgentRefusal(agentId, cwd),
       isHubOwnerHuman: (h) => self.isHubOwnerHuman(h),
       mcpStatusRecord: (s) => self.mcpStatusRecord(s),
       notifySessionStateChanged: (id) => self.notifySessionStateChanged(id),
@@ -2275,6 +2275,7 @@ export class DaemonServer {
     ["skill_suggestions", (s, c, p) => s.rpcSkillSuggestions(c, p)],
     ["run_mode.get", (s) => s.rpcRunModeGet()],
     ["run_mode.set", (s, c, p) => s.setRunMode(c, p)],
+    ["private_folders.set", (s, _c, p) => s.rpcPrivateFoldersSet(p)],
     ["local.status", (s, c, p, m) => s.rpcLocalSetup(c, m, p)],
     ["local.setup", (s, c, p, m) => s.rpcLocalSetup(c, m, p)],
     ["local.setup.cancel", (s, c, p, m) => s.rpcLocalSetup(c, m, p)],
@@ -2574,10 +2575,11 @@ export class DaemonServer {
   private async rpcFilePreview(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
     const session = this.resolveRequestedSession(connection, params);
     if (!session) return { ok: false, error: "Select a session before previewing workspace files" };
-    const { previewOptionsOf, previewWorkspaceFile, previewWorkspaceFileRich } = await import("./filePreview.js");
+    const { previewOptionsOf, previewWorkspaceFile, previewWorkspaceFileRich, thumbnailWorkspaceFile } = await import("./filePreview.js");
     const options = previewOptionsOf(params);
     const allowed = await this.resolveAllowedPreviewReadRootsForSession(session);
     const policy = params.allow_global === true ? { allowGlobalRead: true, blockedExternalRoots: this.listProtectedExternalPreviewRoots() } : undefined;
+    if (params.thumbnail === true) return await thumbnailWorkspaceFile(session.cwd, params.path, allowed, policy) as JsonRpcPayload;
     return options ? await previewWorkspaceFileRich(session.cwd, params.path, options, allowed, policy) : await previewWorkspaceFile(session.cwd, params.path, allowed, policy);
   }
 
@@ -3531,7 +3533,7 @@ export class DaemonServer {
     let images: readonly TurnImage[];
     try { images = mD_images().validateTurnImages(params.images); } catch (e) { return { ok: false, error: errorMessage(e) }; }
     const isExternalAcp = Boolean(session && this.isExternalAcpSession(session));
-    const processed = session && content.trim() && !isExternalAcp ? await (await import("./atMentions.js")).processAtMentions(content, session.cwd) : { enhancedMessage: content, mentionedFiles: [] };
+    const processed = session && content.trim() && !isExternalAcp ? await (await import("./atMentions.js")).processAtMentions(content, session.cwd, undefined, path => this.runtime.mayAttachFile?.(session, path) ?? true) : { enhancedMessage: content, mentionedFiles: [] };
     let steerText = processed.enhancedMessage;
     if (session && !isExternalAcp && extractImmortalsTaskPrompt(content)) {
       await this.refreshSkills(session);
@@ -3681,7 +3683,12 @@ export class DaemonServer {
       const p = list[idx];
       return probe(String(row.provider), { ...(p?.oauth_account_id ? { oauthAccountId: p.oauth_account_id } : {}), ...(p?.isolated_auth ? { isolatedAuth: true } : {}) }).catch((): SignInReadiness => ({ state: "unknown" }));
     }));
-    return { ok: true, active_chosen: activeChosen, readiness_supported: true, profiles: rows.map((row, idx) => { const f = readiness[idx]; return f ? { ...row, ready: f.state === "ready", ready_state: f.state, ...(f.reason ? { ready_reason: f.reason } : {}) } : row; }) };
+    return { ok: true, active_chosen: activeChosen, readiness_supported: true, profiles: rows.map((row, idx) => {
+      const f = readiness[idx], key = list[idx]?.api_key.trim() ?? "";
+      // The end of a key tells two keys apart, as the provider's own site shows it.
+      if (!f) return key.length >= 16 ? { ...row, key_hint: key.slice(-4) } : row;
+      return { ...row, ready: f.state === "ready", ready_state: f.state, ...(f.reason ? { ready_reason: f.reason } : {}), ...(f.account ? { account: { ...f.account } } : {}), ...(list[idx]?.oauth_account_id ? { account_id: list[idx]!.oauth_account_id } : {}) };
+    }) };
   }
 
   private async rpcProviderRemote(connection: DaemonTransportConnection, method: string, params: JsonRpcPayload): Promise<JsonRpcPayload> {
@@ -5481,7 +5488,7 @@ export class DaemonServer {
 
   private async slashSteer(connection: DaemonTransportConnection, key: string, session: DaemonSession | undefined, args: string): Promise<JsonRpcPayload> {
     if (!args) { this.emitSlash(connection, "Usage: `/steer <hint>`.", "warning"); return { ok: false, error: "steer text is required" }; }
-    const processed = session && !this.isExternalAcpSession(session) ? await (await import("./atMentions.js")).processAtMentions(args, session.cwd) : { enhancedMessage: args, mentionedFiles: [] };
+    const processed = session && !this.isExternalAcpSession(session) ? await (await import("./atMentions.js")).processAtMentions(args, session.cwd, undefined, path => this.runtime.mayAttachFile?.(session, path) ?? true) : { enhancedMessage: args, mentionedFiles: [] };
     if (session && this.acpBridgeHost.hasActiveBridge(session.id) && (this.acpBridgeHost.hasActiveTurn(session.id) || this.sessionBusy(key, session))) {
       if (session.cancelRequested) { this.emitSlash(connection, "Turn was cancelled.", "warning"); return { ok: false, error: "Turn was cancelled" }; }
       const outcome = await this.queueDurableSteer({ session, text: processed.enhancedMessage, images: [], hub: undefined, submissionId: undefined, digest: mD_collaboration().submissionDigest(processed.enhancedMessage, "", "steer", []) });
@@ -7469,7 +7476,8 @@ export class DaemonServer {
       if (!isRecord(option)) return { ok: false, error: "This permission option is no longer available." };
       const expected = option.kind === "allow_always" ? "approve_for_session" : option.kind === "reject_once" || option.kind === "reject_always" ? "reject" : "approve";
       if (response !== expected) return { ok: false, error: "Permission response does not match the selected option." };
-      this.acpApprovalOptionChoices.set(requestId, optionId);
+      // Only an external agent's own prompt waits to hear which of its options was picked.
+      if (this.pendingInteractionFrames.get(requestId)?.payload.sensitive_files === undefined) this.acpApprovalOptionChoices.set(requestId, optionId);
     }
     const ok = this.interactions.respondPermission(requestId, response);
     if (!ok) { this.acpApprovalOptionChoices.delete(requestId); }
@@ -7855,21 +7863,49 @@ export class DaemonServer {
   }
 
   /**
-   * Why an external agent may not start, or undefined when it may. Hybrid
-   * promises your files stay on this machine; an external agent (Claude Code,
-   * Codex, Antigravity, a custom command) runs its own model calls outside
-   * Xerxes, so Hybrid refuses it as soon as Hybrid is chosen, before a restart.
+   * Why an external agent may not work in this folder, or undefined when it may.
+   * It (Claude Code, Codex, Antigravity, a custom command) runs its own model
+   * calls outside Xerxes, which cannot keep a file from it. So Hybrid refuses
+   * it, and so does any mode in a folder that is private or holds a private one.
    * Private refuses it in the bridge itself, from fully local mode.
    */
-  async externalAgentRefusal(agentId: string): Promise<string | undefined> {
-    if ((await this.runModeState()).mode !== "hybrid") return undefined;
-    return `Hybrid keeps your files on this machine, so it does not start the external agent ${agentId}: that agent sends its work to its own model provider. Switch Xerxes to Cloud to use it.`;
+  async externalAgentRefusal(agentId: string, cwd: string): Promise<string | undefined> {
+    const { mode, privateFolders } = await this.runModeState();
+    if (mode === "hybrid") return `Xerxes cannot keep private files from ${agentId}, which sends what it reads to its own model provider, so Hybrid does not start it. Switch Xerxes to Cloud to use it.`;
+    if (!privateFolders.length || !(await import("../security/dataBoundary.js")).nearPrivateFolder(cwd, privateFolders)) return undefined;
+    return `This folder has files you keep private, and ${agentId} sends what it reads to its own model provider, so it does not run here. Use it in another folder, or take this one off your private folders.`;
+  }
+
+  /** Puts the saved boundary settings to work without a restart: the next message of every chat reads them. */
+  private useBoundarySettings(next: Readonly<Record<string, unknown>>, keys: readonly string[]): void {
+    const change: Record<string, unknown> = {}, loaded = this.modeSettings!.loaded;
+    for (const key of keys) {
+      if (next[key] === undefined) { delete loaded[key]; change[key] = null; }
+      else change[key] = loaded[key] = next[key];
+    }
+    this.runtime.reload(change);
+  }
+
+  private async rpcPrivateFoldersSet(params: Record<string, unknown>): Promise<JsonRpcPayload> {
+    const settings = this.modeSettings;
+    if (!settings) return { ok: false, code: "unsupported", error: "This runtime cannot keep folders private." };
+    const { changePrivateFolders, LIVE_BOUNDARY_KEYS, runModePayload } = await import("./runMode.js");
+    const list = (value: unknown): readonly string[] | undefined => value === undefined ? [] : Array.isArray(value) && value.every(v => typeof v === "string") ? value : undefined;
+    const add = list(params.add), remove = list(params.remove);
+    if (!add || !remove || !(add.length + remove.length)) return { ok: false, code: "invalid_request", error: "Name the folders to add or remove." };
+    const saved = settings.file.read();
+    let folders: string[];
+    try { folders = changePrivateFolders(saved, add, remove); } catch (error) { return { ok: false, code: "invalid_folder", error: errorMessage(error).replace(/^Validation error for private_folders: /, "") }; }
+    const { private_folders: _before, ...rest } = saved, next = folders.length ? { ...rest, private_folders: folders } : rest;
+    settings.file.write(next);
+    this.useBoundarySettings(next, LIVE_BOUNDARY_KEYS.filter(key => key === "private_folders"));
+    return { ok: true, ...runModePayload(await this.runModeState()) };
   }
 
   private async setRunMode(connection: DaemonTransportConnection, params: Record<string, unknown>): Promise<JsonRpcPayload> {
     const settings = this.modeSettings;
     if (!settings) return { ok: false, code: "unsupported", error: "This runtime cannot change its mode." };
-    const { applyRunMode, DEFAULT_HYBRID_LEAD, isLocalProfile, parseHybridLead, parseRunMode, runModePayload, runModeTiers } = await import("./runMode.js");
+    const { applyRunMode, DEFAULT_HYBRID_LEAD, isLocalProfile, LIVE_BOUNDARY_KEYS, parseHybridLead, parseRunMode, readRunModePrivacy, runModePayload, runModeTiers } = await import("./runMode.js");
     let mode: RunMode;
     try { mode = parseRunMode(params.mode); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
     const before = await this.runModeState();
@@ -7887,10 +7923,14 @@ export class DaemonServer {
       if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, code: "invalid_request", error: "privacy must be an object." };
       const fields = raw as Record<string, unknown>;
       if (fields.ask_scope !== undefined && fields.ask_scope !== "request" && fields.ask_scope !== "task") return { ok: false, code: "invalid_request", error: "privacy.ask_scope must be request or task." };
+      if (fields.all_files !== undefined && typeof fields.all_files !== "boolean") return { ok: false, code: "invalid_request", error: "privacy.all_files must be true or false." };
+      if (fields.ask_sensitive !== undefined && typeof fields.ask_sensitive !== "boolean") return { ok: false, code: "invalid_request", error: "privacy.ask_sensitive must be true or false." };
       if (fields.cloud_results !== undefined && fields.cloud_results !== "summary" && fields.cloud_results !== "withhold") return { ok: false, code: "invalid_request", error: "privacy.cloud_results must be summary or withhold." };
       privacy = {
         ...(fields.ask_scope === undefined ? {} : { askScope: fields.ask_scope as RunModePrivacy["askScope"] }),
         ...(fields.cloud_results === undefined ? {} : { cloudResults: fields.cloud_results as RunModePrivacy["cloudResults"] }),
+        ...(typeof fields.all_files === "boolean" ? { allFiles: fields.all_files } : {}),
+        ...(typeof fields.ask_sensitive === "boolean" ? { askSensitive: fields.ask_sensitive } : {}),
       };
     }
     const { LOCAL_PROFILE_NAME } = await import("../local/command.js");
@@ -7965,12 +8005,12 @@ export class DaemonServer {
       }
     }
     let tiers;
-    try { tiers = runModeTiers(mode, ownServer ? this.profileStore.get(ownServer.name) : local, this.profileStore.get(workerName)); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
+    try { tiers = runModeTiers(mode, ownServer ? this.profileStore.get(ownServer.name) : local, this.profileStore.get(workerName), lead === "cloud" && !readRunModePrivacy(next).allFiles); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
     const settingsStore = await this.ensureAgentSettingsStore();
     settingsStore.save(tiers, settingsStore.read().revision);
     settings.file.write(next);
     this.reviseLocalSetupIntent(before.mode, mode, workerName, this.profileStore.get(workerName)?.model, requested !== undefined || requestedModel !== undefined);
-    this.runtime.reload({});
+    this.useBoundarySettings(next, LIVE_BOUNDARY_KEYS);
     const state = await this.runModeState();
     return { ok: true, ...runModePayload(state), restart_required: state.restartPending, ...(chatKept ? { chat_kept: true } : {}) };
   }
@@ -8697,8 +8737,12 @@ export class DaemonServer {
         const rn = savedExternalAcp.name || savedExternalAcp.agent_id;
         refuseTurn(`${rn} is disconnected for this session — reconnect ${rn} before sending. Xerxes will not fall back to another model or provider.`); return;
       }
-      if (activeSession && acpBinding?.connected) await this.runExternalAcpTurn(activeSession, text, forward, options);
-      else {
+      if (activeSession && acpBinding?.connected) {
+        // Connected before Hybrid was chosen, or before this folder became private.
+        const refused = await this.externalAgentRefusal(acpBinding.name || acpBinding.agent_id, activeSession.cwd);
+        if (refused) { refuseTurn(refused); return; }
+        await this.runExternalAcpTurn(activeSession, text, forward, options);
+      } else {
         if (nativeOrigin && owner && owner !== nativeOrigin) this.sessionTurnOrigins.set(owner, nativeOrigin);
         if (activeSession?.model) activeSession.modelPinned = true;
         await this.runtime.submitTurn(sessionKey, text, event => {

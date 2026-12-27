@@ -431,7 +431,7 @@ terminal turn events by that identity instead of the currently selected tab.
 | ------------------ | --------------------- | --------------------------------------------------------------------------------------- |
 | `InitDone`         | `init_done`           | `model, session_id, cwd, git_branch, context_limit, agent_name, skills[]`               |
 | `TurnBegin`        | `turn_begin`          | `user_input: string \| Part[]`                                                          |
-| `TurnEnd`          | `turn_end`            | optional `stop_reason`, `cancelled`, `unstarted`, `failed`, `error`, `session_title`                                                                  |
+| `TurnEnd`          | `turn_end`            | optional `stop_reason`, `cancelled`, `unstarted`, `failed`, `error`, `session_title`, `files` (see [Files a reply made](#files-a-reply-made-additive-v35-fields)), `sent_to_cloud` (see [What a cloud model got](#what-a-cloud-model-got-from-private-files-additive-v35-fields))                                                                  |
 | `StepBegin`        | `step_begin` *(bridge only)* | `n`                                                                                     |
 | `StepEnd`          | `step_end` *(bridge only)* | `n`                                                                                     |
 | `StepInterrupted`  | `step_interrupted` *(bridge only)* | —                                                                                       |
@@ -454,10 +454,10 @@ terminal turn events by that identity instead of the currently selected tab.
 | `ToolCallPart`     | `tool_call_part` *(bridge only)* | `arguments_part` (streamed args delta)                                                  |
 | `ToolResult`       | `tool_result`         | `tool_call_id, return_value, duration_ms, display_blocks[]`                             |
 | `ToolCallRequest`  | `tool_call_request` *(bridge only)* | `id, tool_call_id, name, arguments: object`                                             |
-| `ApprovalRequest`  | `approval_request`    | `id, tool_call_id, action, description`                                                 |
+| `ApprovalRequest`  | `approval_request`    | `id, tool_call_id, action, description, sensitive_files?, options?` — `sensitive_files` (`{ files: { name, says? }[], result? }`) marks the question whether the cloud lead of Hybrid may read files that look sensitive, or, with `result`, whether text that was read here may be sent. `name` is the path inside the chat's folder or the file's name, never a full path; `says` and `result` follow it in a sentence. It comes with `options` (`allow_once`: these files; `allow_always`: any file in this chat; `reject_once`: keep them here) and never as a tool approval: the answer grants no tool, no saved grant answers it, and it is asked in every permission mode. |
 | `ApprovalResponse` | `approval_response`   | `request_id, response, feedback?`                                                       |
 | `QuestionRequest`  | `question_request`    | `id, tool_call_id, questions: QuestionItem[], can_delegate?: true, requires_consent?: true, superagent_review?: 'reviewing' or 'needs_user'` — only ordinary native model questions can be delegated.                                           |
-| `QuestionResponse` | `question_response`   | `id, answers: {string: string}, answered_by?: 'superagent', auto?: true` — `auto` when the daemon answered a model question with its recommended option after nobody answered within an explicitly configured `questionAutoAnswerMs` interval. By default, even goal and scheduled turns wait for a reply or cancellation. Clients retire only the matching request and retain any others. |
+| `QuestionResponse` | `question_response`   | `id, answers: {string: string}, answered_by?: 'superagent', auto?: true, withdrawn?: true` — `withdrawn` (with empty `answers`) when the work the question stood beside finished before anyone answered, as with the choice offered to a person who waits on the local model; `auto` when the daemon answered a model question with its recommended option after nobody answered within an explicitly configured `questionAutoAnswerMs` interval. By default, even goal and scheduled turns wait for a reply or cancellation. Clients retire only the matching request and retain any others. |
 | `StatusUpdate`     | `status_update`       | `context_tokens, max_context, mcp_status, plan_mode, mode, reasoning_effort, llm_duration_ms?, ttft_ms?, tokens_per_second?, cache_hit_rate?` |
 | `AgentPresetSelected` | `agent_preset_selected` | `session_id, agent_preset`                                                           |
 | `Notification`     | `notification`        | `id, category, type, severity, title, body, payload`                                    |
@@ -1417,7 +1417,7 @@ a whole file (not `truncated`) also carries `version`, the SHA-256 of its bytes.
 #### Rich file previews (additive)
 
 A client that can draw more than text adds `kinds`: the preview kinds it renders, from
-`table`, `image`, `pdf`, `sheet`, `document` and `html` (at most 16 names; names a
+`table`, `image`, `pdf`, `sheet`, `document`, `html`, `slides` and `page` (at most 16 names; names a
 daemon does not know are ignored, so newer clients stay compatible). Without `kinds` the
 request and reply are exactly as above. With `kinds`, the file's extension picks its
 kind; when that kind is not in `kinds`, the reply is the text preview above plus
@@ -1430,7 +1430,9 @@ Every rich reply is `{ok:true,path,kind,size,...}`:
 | --- | --- | --- |
 | `.csv` `.tsv` `.tab` | `table` | `delimiter` (sniffed for `.csv`: `,` `;` tab `\|`), `encoding` (`utf-8`, `utf-16le`, `utf-16be` or `windows-1252`), `header` (first record), `rows` (data records), `total_rows` (data records in the file), `total_columns` (widest record), `truncated` |
 | `.xlsx` `.xlsm` | `sheet` | `sheets` (`[{name,hidden}]` in workbook order), `sheet` (zero-based index shown), `rows` (dense cells from A1), `total_rows`, `total_columns` (last row and column holding a value), `truncated`, optional `notice` (why a sheet has no cells, e.g. a chart sheet) |
-| `.docx` `.docm` | `document` | `blocks`, `truncated` |
+| `.docx` `.docm` | `document` | `blocks`, `truncated`, optional `note` (a sentence to show above them) |
+| `.docx` `.docm` `.doc` | `page` | `width` (CSS pixels), `css`, `html` (one `<body>`), `images` (`{name: data URL}`) |
+| `.pptx` `.pptm` `.ppsx` `.ppt` | `slides` | `width`, `height` (CSS pixels), `css`, `slides` (markup, one string per slide), `images`, `total_slides` (all slides in the file) |
 | `.png` `.jpg` `.jpeg` `.gif` `.webp` `.svg` | `image` | `media_type` (`image/png`, `image/jpeg`, `image/gif`, `image/webp` or `image/svg+xml`, decided by the bytes for raster images), `data` (base64) |
 | `.pdf` | `pdf` | `media_type:"application/pdf"`, `data` (base64) |
 | `.html` `.htm` `.xhtml` | `html` | `content` (UTF-8 text), `truncated:false`, and `version` when the page fits the 128 KiB editor |
@@ -1445,18 +1447,34 @@ ISO `YYYY-MM-DD` / `HH:MM[:SS]`; a formula without a cached value shows as `=FOR
 `1.a)`) and `{type:"table",rows}`, where `runs` are `[{text,bold?,italic?,underline?}]`.
 Tracked deletions, hidden text and field codes are left out.
 
+`slides` and `page` show a file as it looks. macOS's own Quick Look lays it out on the
+daemon's computer; nothing is installed or sent anywhere. An `<img src>` names an entry of
+`images`. The daemon removes scripts, event handlers, links, frames and outside
+addresses, and a client must still draw the markup where scripts cannot run and nothing
+can load (Desktop uses an `<iframe sandbox="">` with `default-src 'none'; img-src data:`).
+A Word file is a `page` only for a client that lists it; where it cannot be laid out, or on
+another system, the reply is `document`. Slides that cannot be laid out come back as a
+`document` with their words and a `note`, when the client lists `document`.
+
+With `thumbnail:true` the request asks for the small picture of a file card instead, and
+`kinds` and `sheet` are ignored. The reply is `{ok:true,path,size,modified_at}` plus, when
+known, `kind:"image"`, `media_type`, `data` (base64) and `opens_with` (the name of the app
+that opens such files, such as `PowerPoint`). A file that is gone is
+`{ok:false,reason:"missing"}`.
+
 Tables and sheets carry at most 1,000 rows, 100 columns, 1,000 characters per cell and
 2 MiB of cell text; documents at most 5,000 blocks and 2 MiB of text. `truncated` is true
 when anything was left out, and the totals still count the whole file. Files larger than
 a kind's limit are not read: images and PDFs 10 MiB (one reply must fit a 16 MiB frame),
-HTML 4 MiB, tables, workbooks and documents 32 MiB, with no single archive part inflated
-past 64 MiB.
+HTML 4 MiB, tables, workbooks, documents and pages 32 MiB, slides 200 MiB, with no single
+archive part inflated past 64 MiB. A deck carries at most 200 slides, 3 MiB of markup and
+8 MiB of pictures; larger photos are shrunk.
 
 A file that cannot be shown is a typed reply, not an RPC error:
 `{ok:false,path,reason,error,size}` where `reason` is `too_large` (also `limit`, in
 bytes), `unsupported` (not text and no kind the client renders) or `unreadable` (the
 bytes do not match the extension, a damaged archive, or a password-protected or legacy
-binary Office file). Invalid `path`, containment failures, and invalid `kinds` or `sheet`
+binary Office file); for `thumbnail`, also `missing`. Invalid `path`, containment failures, and invalid `kinds` or `sheet`
 remain RPC errors. Clients must treat an unknown `kind` as unsupported.
 
 `workspace.fileWrite` accepts `{session_key,path,content,base_version}` and saves an
@@ -2228,7 +2246,10 @@ Omitting it preserves the existing v35 transcript and replay behavior. With 1–
 has_more, total_actions }` instead of `transcript`, `tool_executions` and
 `thinking_content`; initialize does not additionally emit the full historical
 replay. Each action contains an `id`, ordered `messages`, `executions`, and
-`thinking`. One complete tool call/result pair is one action.
+`thinking`. One complete tool call/result pair is one action. An execution
+leaves out its result, which is in the tool message, and carries
+`permitted: false` when the step was refused; a step that ran has no
+`permitted` field. The same holds for `tool_executions`.
 
 The `session.history` RPC accepts `{ session_key?, before?, history_limit? }`
 and returns `{ ok, session_id, history }`. Limits default to 100 (maximum 100);
@@ -2557,6 +2578,35 @@ not an empty assistant reply. Old records remain readable and have unknown
 outcomes. Compaction archives retain outcome metadata; a summary does not invent
 an outcome for the turns it replaces. A process crash before final persistence
 can still leave an unknown outcome.
+
+### Files a reply made (additive v35 fields)
+
+`turn_end` carries `files` when the turn used tools and left finished documents:
+`[{"path","size","modified_at","status":"new"|"updated"}]`, at most 12, the main one first.
+`path` is relative to the session's folder, or absolute for a file saved somewhere else;
+`modified_at` is in epoch milliseconds. They are found by looking at what changed during
+the turn, so it does not matter which tool or script wrote them. Hidden folders (such as
+`.work/`) are never listed, files in `Attachments/` only when the reply names them, and
+pictures, tables and notes beside a document only when the reply names them. In a code
+project only documents such as PDF, Word, PowerPoint and Excel files count. While another
+session works in the same folder, only files this turn mentions are listed. Absence means
+there is nothing to show.
+
+The list is stored with the session, not in its messages, and never reaches a model.
+Paged history represents it as its own action after the turn's outcome: an empty
+assistant record carrying `made_files` with the same entries. Clients that do not know
+either field can ignore it.
+
+### What a cloud model got from private files (additive v35 fields)
+
+`turn_end` carries `sent_to_cloud` when local agents answered a cloud lead from files the person
+keeps on this computer, or the person let the lead read such a file:
+`[{"title","text","bytes","kept","file"}]`, at most 12. `text` is the answer as the cloud model
+got it, `bytes` its size, and `kept` how many more bytes of that answer stayed here; `file: true`
+names a file the person let the cloud model read, with an empty `text`. It is read from the
+results handed to the lead, so paged history gives the same entries from the stored messages: an
+empty assistant record carrying `sent_to_cloud`, after the turn's outcome and files. Absence means
+that no private file was used.
 
 Session/init payloads may include `local_provider_label`, a nonsecret requirement
 label rather than a connectivity claim. An empty string clears a previous label.
@@ -3161,7 +3211,7 @@ Private, Hybrid and Cloud are combinations of existing settings, so these method
 add no new runtime state. A daemon started without the host ports answers each
 with `{ ok: false, code: "unsupported" }`.
 
-- `run_mode.get` `{}` → `{ ok, mode, worker, lead, advisor, privacy, local_only,
+- `run_mode.get` `{}` → `{ ok, mode, worker, lead, advisor, privacy, private_folders, local_only,
   restart_pending, running_mode, locked_by }`. `mode` is `private` (local main profile, fully
   local mode on), `hybrid` or `cloud` (cloud main profile), and null until a main
   profile is chosen or when the settings match no mode. Hybrid has a `lead`:
@@ -3169,15 +3219,21 @@ with `{ ok: false, code: "unsupported" }`.
   through the escalation card) or `cloud` (cloud main profile leading,
   `data_boundary: hybrid`); `lead` is null in the other modes. `advisor` is
   `{ profile, model }` when the lead is local, else null. `privacy` is Hybrid's
-  `{ ask_scope, cloud_results }`: `ask_scope` (`request`, the default, or `task`:
+  `{ ask_scope, cloud_results, all_files, ask_sensitive }`: `ask_scope` (`request`, the default, or `task`:
   the first "Send to cloud" on a task covers its later requests) is saved in
   `runtime.escalation.ask_scope` and kept across modes; `cloud_results` (`summary`,
   the default, or `withhold`: a cloud lead learns only that a local agent's work
-  finished) is saved in Hybrid's boundary while the cloud leads. `worker` is the main
+  finished) is saved in Hybrid's boundary while the cloud leads; `all_files` (false by
+  default, kept across modes as `runtime.private_all_files`) keeps every file from a cloud lead, not
+  only the private folders. A Hybrid saved before private folders existed reads as `all_files: true`.
+  `ask_sensitive` (true by default, kept across modes as `runtime.sensitive_files`: `ask` or `allow`) has a
+  cloud lead ask before it reads a file that looks sensitive (`approval_request` with `sensitive_files`).
+  `private_folders` lists `runtime.private_folders`, by full path. `worker` is the main
   profile `{ profile, model, local }`.
   `restart_pending` says the saved settings differ from the ones the daemon started
   with, and `running_mode` is then the mode still at work (else the same as `mode`): a
-  client holds new messages until the restart; `locked_by` lists environment variables that override them.
+  client holds new messages until the restart. Private folders and Hybrid's boundary are read anew for
+  each message, so changing them, or going between Cloud and Hybrid led from the cloud, needs none; `locked_by` lists environment variables that override them.
 - `run_mode.set` `{ mode, worker_profile?, worker_model?, lead?, privacy?, move_chat? }` → the same
   fields plus `restart_required`. The open chat moves to the model that now does the work or
   leads. One that already has messages and ran on this machine does not follow to a cloud
@@ -3197,16 +3253,23 @@ with `{ ok: false, code: "unsupported" }`.
   the same cloud model between advising and leading. Elsewhere, without
   `worker_profile` it keeps the current main profile when it fits the mode, else
   uses `bonsai-local` for Private; Cloud needs a cloud profile. Hybrid, and Private
-  without such a server, need `bonsai-local`. `privacy` (`{ ask_scope?, cloud_results? }`) changes either
-  choice and leaves the other as saved; an unknown value is `invalid_request`.
+  without such a server, need `bonsai-local`. `privacy` (`{ ask_scope?, cloud_results?, all_files?, ask_sensitive? }`) changes the
+  choices named and leaves the others as saved; an unknown value is `invalid_request`.
   Refusals carry a
   `code`: `needs_local_setup`, `needs_cloud_profile`, `wrong_location`,
   `unknown_profile`, `invalid_request` or `worker_not_selected`. The main profile is
   selected as by `provider_select` (emitting `InitDone`); the settings are written to
   the `runtime` section of `daemon/config.json`, and the Agent intelligence tiers
   are saved as `agent.settings.save` would (all on the local model in use in Private and in Hybrid
-  led locally; light and balanced on local-model with `reasoning_effort: off` in both,
-  and smart on the lead in Hybrid led from the cloud; none in Cloud).
+  led locally; in Hybrid led from the cloud light on local-model with `reasoning_effort: off`, balanced
+  and smart on the lead and the default `inherit`, or with `all_files` light and balanced on local-model;
+  none in Cloud).
+- `private_folders.set` `{ add?, remove? }` (full paths) → the fields of `run_mode.get`. No cloud model
+  opens, lists or searches a private folder or runs a command that can, in any mode; an external agent
+  does not start or answer in a chat whose folder is one, is in one or holds one. An added folder must
+  exist and is saved by its real path; the home folder and those above it are refused (`invalid_folder`).
+  No folder named, or a value that is not a list of strings, is `invalid_request`. In use from the next
+  message of each chat; a reply under way in a chat that had no boundary finishes without it.
 - `local.status` `{}` → `{ ok, status, job, then }`: `xerxes local doctor --json` as one
   shape, `status: { ready, engine: { name, label, found, version, new_enough },
   model: { id, label, bytes, downloaded }, server: { running, port, context_length },
@@ -3238,6 +3301,14 @@ message }`) or `cancelled`.
 `provider_list` adds `active_chosen` (false while only the built-in Claude Code
 fallback is active, which nothing runs on) and a per-profile `local` flag (data
 trust local: a Private or Hybrid worker).
+
+With `with_readiness: true` a profile that signs in also has `account`
+`{ email?, plan?, via }` once `ready` is true: whose account it is and what keeps
+the sign-in (`claude_code`, `codex` or `xerxes`). `account_id` names an account
+signed in to through Xerxes, which a client can remove. `ready` for Claude Code is
+its own `auth status`, asked without the person's settings, so an ended login or a
+key helper is `not_signed_in`. A profile with a saved key has `key_hint`, the last
+four characters of that key. No token or whole key is ever sent.
 
 ### Xerxes Immortals (additive v35)
 

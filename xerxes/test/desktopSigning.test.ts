@@ -19,3 +19,10 @@ test('no local identity, or a similarly named one, means no local signing', () =
   expect(parseLocalSigningIdentity('  Matching identities\n     0 identities found\n')).toBeUndefined()
   expect(parseLocalSigningIdentity(`  1) ${'C'.repeat(40)} "${LOCAL_SIGNING_NAME} copy"`)).toBeUndefined()
 })
+
+test('macOS may ask the user before a skill works with Notes or Reminders', async () => {
+  const file = (name: string): Promise<string> => Bun.file(new URL(`../scripts/${name}`, import.meta.url)).text()
+  // Without both, a signed app is refused and the user is never asked.
+  expect(await file('desktop.entitlements.plist')).toContain('<key>com.apple.security.automation.apple-events</key>\n  <true/>')
+  expect(await file('packageDesktopMac.ts')).toContain("'NSAppleEventsUsageDescription'")
+})

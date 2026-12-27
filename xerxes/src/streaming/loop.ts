@@ -24,6 +24,10 @@ import { parseTodoList } from '../runtime/todoSnapshot.js'
 import type { RunSafetyPort } from '../runtime/runSafety.js'
 import type { WorkflowEvidence } from '../runtime/workflowLearning.js'
 import type { AutoReviewer } from '../security/autoReview.js'
+import { folderShield } from '../security/commandSandbox.js'
+import type { BoundaryPermissionPort } from '../security/dataBoundary.js'
+import { runBoundary } from '../security/runBoundary.js'
+import { sensitiveQuestion, type SensitiveAsk } from '../security/sensitiveAccess.js'
 import { withoutXerxesAnnotations, type ThinkingBlock, type ChatMessage, type MessageContent, type HarnessOrigin, type UserMessage, type XerxesActor } from '../types/messages.js'
 import { setTurnOutcome } from '../types/turnOutcome.js'
 import { isJsonObject, type ToolCall, type ToolDefinition } from '../types/toolCalls.js'
@@ -31,6 +35,7 @@ import { appendInjection } from './attachments.js'
 import { steerMessage, steerText, type SteerInput } from './steer.js'
 import { repairToolCall } from './toolCallRepair.js'
 import { NO_PROGRESS_LOOP_PATTERN, NoProgressGuard, noProgressNudge, noProgressStopText } from './noProgress.js'
+import { TurnEffort } from './turnEffort.js'
 import { projectToolSearchHistory } from './toolSearchHistory.js'
 import { settleToolSearch, type ToolSearchScope } from './toolSearchResult.js'
 export type { SteerInput } from './steer.js'
@@ -42,6 +47,7 @@ import {
   permissionDisposition,
   permissionDescription,
   type PermissionBroker,
+  type PermissionDecision,
   type PermissionDisposition,
   type PermissionGateOptions,
   type PermissionMode,
@@ -280,6 +286,8 @@ type ToolDecision =
       readonly call: ToolCall
       readonly detail?: string
       readonly kind: 'denied'
+      /** A file the person keeps here: `detail` is the whole answer to the model. */
+      readonly kept?: true
       readonly reason: 'permission_rejected' | 'policy_denied'
       readonly hook?: boolean
       readonly reviewer?: boolean
@@ -428,6 +436,11 @@ export interface PrivateTurnContext {
 }
 
 export interface TurnDependencies {
+  /**
+   * A reply that was stopped or broke off after it had begun. The model did the work, and no provider reports it:
+   * what it did report is used, and the rest is about four characters a token.
+   */
+  readonly unfinishedReply?: (usage: TokenUsage & { readonly model: string }) => void
   readonly workflowEvidence?: WorkflowEvidence
   readonly privateContext?: PrivateTurnContext
   readonly auditToolLoopBlock?: (input: ToolLoopBlockAuditInput) => void
@@ -458,7 +471,8 @@ export interface TurnDependencies {
   readonly dataBoundary?: {
     toolDisposition(call: Pick<ToolCall, 'function'>, agentId?: string): PermissionDisposition | undefined
     reason?(call: Pick<ToolCall, 'function'>, agentId?: string): string | undefined
-  }
+    hiddenFolders?(agentId?: string): readonly string[]
+  } & Pick<BoundaryPermissionPort, 'lentFiles' | 'sensitiveAsk' | 'sensitiveResult' | 'answerSensitive' | 'newTurn'>
   readonly runSafety?: RunSafetyPort
   readonly autoReviewer?: AutoReviewer
   readonly reduceContext?: ContextReducer
@@ -478,10 +492,15 @@ export interface TurnDependencies {
 /** Drive a complete agent turn yielding serializable StreamEvents. */
 export async function* runTurn(
   request: TurnRequest,
-  dependencies: TurnDependencies,
+  given: TurnDependencies,
   signal?: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
   const state = request.state
+  const dataBoundary = given.dataBoundary ?? runBoundary(projectRootOf(state) ?? process.cwd())
+  const dependencies: TurnDependencies = dataBoundary === given.dataBoundary ? given : { ...given, ...(dataBoundary ? { dataBoundary } : {}) }
+  // Known before the first command is judged: with private folders hidden from it, a command needs no question of its own.
+  if (dataBoundary?.hiddenFolders?.(request.agentId).length) await folderShield()
+  dataBoundary?.newTurn?.()
   const permissionMode = request.permissionMode ?? DEFAULT_PERMISSION_MODE
   const maxToolTurns = request.maxToolTurns ?? DEFAULT_MAX_TOOL_TURNS
   const maxModelTurns = request.maxModelTurns ?? Number.POSITIVE_INFINITY
@@ -590,10 +609,27 @@ export async function* runTurn(
     return recorded
   }
 
+  /** Shows the person a card and waits for the answer; no one to ask is a no. */
+  const askPerson = async function* (permissionRequest: PermissionRequest, onRevision?: (feedback: string) => void): AsyncGenerator<StreamEvent, PermissionDecision> {
+    const broker = dependencies.permissionBroker
+    const registered = broker?.isPending ? broker.request(permissionRequest, signal, onRevision) : undefined
+    if (!registered || broker?.isPending?.(permissionRequest.requestId)) yield { type: 'permission_request', request: permissionRequest }
+    return (await (registered ?? broker?.request(permissionRequest, signal))) ?? 'reject'
+  }
+
+  /** What of a result may go to the model: all of it, or, when the person keeps it here, a line that says so. */
+  const releaseResult = async function* (call: ToolCall, text: string): AsyncGenerator<StreamEvent, string> {
+    const held = dependencies.dataBoundary?.sensitiveResult?.(call, text, request.agentId)
+    if (held === undefined) return text
+    if (held.refusal !== undefined) return held.refusal
+    const decision = signal?.aborted ? 'reject' : yield* askPerson(createPermissionRequest(call, held.ask))
+    return dependencies.dataBoundary?.answerSensitive?.(held.ask, signal?.aborted ? 'reject' : decision, request.agentId) ?? text
+  }
+
   let consecutiveUnconfiguredOnlyRounds = 0
   let lastFailedRoundSignature: string | undefined
   let consecutiveIdenticalFailedRounds = 0
-  const noProgress = new NoProgressGuard()
+  const noProgress = new NoProgressGuard(), effort = new TurnEffort()
   let terminalProviderFailure = false
   let stopReason: TurnStopReason = signal?.aborted ? 'aborted' : 'tool_budget_exhausted'
   let contextReductionAttempted = false
@@ -655,9 +691,11 @@ export async function* runTurn(
         }
       }
       if (humanSteeredThisRound) {
+        dependencies.dataBoundary?.newTurn?.()
         lastFailedRoundSignature = undefined
         consecutiveIdenticalFailedRounds = 0
         noProgress.reset()
+        effort.reset()
       }
       const observedForRound = observedPromptTokens
       observedPromptTokens = undefined
@@ -768,7 +806,7 @@ export async function* runTurn(
         const attemptSignal = linkAttemptSignal(signal)
         let attemptCredential: string | undefined
         let recordUsage: ReturnType<typeof chargeModelCall>
-        let attemptCompleted = false
+        let attemptCompleted = false, attemptPromptTokens = 0
         let attemptStreamed = false
         let attemptRejected = false
         let replyActing = false
@@ -786,7 +824,7 @@ export async function* runTurn(
           roundFirstStreamTokenAt = undefined
           roundFirstContentAt = undefined
           roundCompletedAt = 0
-          const promptTokens = roughPromptTokens(
+          const promptTokens = attemptPromptTokens = roughPromptTokens(
             providerMessages,
             visibleTools,
             request.systemPromptRequestOnly ? request.systemPrompt : undefined,
@@ -1092,7 +1130,13 @@ export async function* runTurn(
           await (dependencies.delay ?? defaultDelay)(delay, signal)
         } finally {
           try { recordUsage?.(attemptRejected ? REJECTED_REQUEST_USAGE : lastUsage, attemptCompleted || attemptRejected) }
-          finally { attemptSignal.release() }
+          finally {
+            attemptSignal.release()
+            if (!attemptCompleted && !attemptRejected && roundFirstStreamTokenAt !== undefined && dependencies.unfinishedReply) {
+              const written = [...textParts, ...thinkingParts].reduce((n, part) => n + part.length, 0) + [...roundToolCallMap.values()].reduce((n, c) => n + JSON.stringify(c.function.arguments).length, 0)
+              dependencies.unfinishedReply({ model: request.model, inputTokens: attemptPromptTokens, ...lastUsage, outputTokens: Math.max(lastUsage?.outputTokens ?? 0, Math.ceil(written / 4)) })
+            }
+          }
         }
       }
 
@@ -1377,7 +1421,7 @@ export async function* runTurn(
       const decisions: ToolDecision[] = []
       const schemaByName = visibleTools?.length ? new Map(visibleTools.map(t => [t.function.name, t.function.parameters])) : undefined
       denialBudget.beginRound()
-      for (const call of roundToolCalls) {
+      for (const [index, call] of roundToolCalls.entries()) {
         if (!call) continue
         if (signal?.aborted) { decisions.push({ call, kind: 'cancelled' }); continue }
         if (call === truncatedCall) { decisions.push({ call, kind: 'truncated' }); continue }
@@ -1403,7 +1447,7 @@ export async function* runTurn(
         const blockPlanDelegation = liveMode === 'plan' && request.blockPlanDelegation?.(effectiveCall.function.name) === true
         const planAcceptAll = liveMode === 'plan' && request.planAcceptAll?.() === true
         const gate = permissionGateOptions(dependencies, liveMode)
-        const permission = permissionDisposition(
+        const decide = () => permissionDisposition(
           effectiveCall,
           liveMode,
           dependencies.policy,
@@ -1412,6 +1456,18 @@ export async function* runTurn(
             ? { ...gate, ...(blockPlanDelegation ? { blockPlanDelegation } : {}), ...(planAcceptAll ? { planAcceptAll } : {}) }
             : gate,
         )
+        let permission = decide()
+        // Whether a cloud model may read a file is a question of its own: a yes leaves the tool to the usual rules.
+        const sensitive = permission === 'prompt'
+          ? dependencies.dataBoundary?.sensitiveAsk?.(effectiveCall, roundToolCalls.slice(index + 1).filter(c => c !== undefined && c !== truncatedCall && c.argumentsError === undefined), request.agentId)
+          : undefined
+        if (sensitive !== undefined) {
+          const decision = yield* askPerson(createPermissionRequest(effectiveCall, sensitive))
+          if (signal?.aborted) { decisions.push({ call, kind: 'cancelled' }); continue }
+          const refusal = dependencies.dataBoundary?.answerSensitive?.(sensitive, decision, request.agentId)
+          if (refusal !== undefined) { decisions.push({ call, kind: 'denied', reason: 'permission_rejected', detail: refusal, kept: true }); continue }
+          permission = decide()
+        }
         if (permission === 'deny') {
           const detail = buildDenyDetail(dependencies, request, state, effectiveCall, liveMode, gate, blockPlanDelegation, planAcceptAll)
           decisions.push({ call, kind: 'denied', reason: 'policy_denied', ...(detail === undefined ? {} : { detail }) })
@@ -1435,12 +1491,8 @@ export async function* runTurn(
               continue
             }
           }
-          const permissionRequest = createPermissionRequest(effectiveCall)
-          const broker = dependencies.permissionBroker
           let revision: string | undefined
-          const registered = broker?.isPending ? broker.request(permissionRequest, signal, feedback => { revision = feedback }) : undefined
-          if (!registered || broker?.isPending?.(permissionRequest.requestId)) yield { type: 'permission_request', request: permissionRequest }
-          const decision = (await (registered ?? broker?.request(permissionRequest, signal))) ?? 'reject'
+          const decision = yield* askPerson(createPermissionRequest(effectiveCall), feedback => { revision = feedback })
           if (signal?.aborted) { decisions.push({ call, kind: 'cancelled' }); continue }
           if (decision === 'reject') {
             decisions.push({ call, kind: 'denied', reason: 'permission_rejected', ...(revision ? { detail: `XERXES sent the plan back: ${revision}` } : {}) })
@@ -1481,9 +1533,10 @@ export async function* runTurn(
         }
         const steerWakeSignal = dependencies.steerWake?.()
         const liveGroupMode = request.permissionModeProvider?.() ?? permissionMode
-        const commandSandbox = liveGroupMode === 'auto' || localOnlyActive() ? dependencies.runSafety?.commandSandbox() : undefined
-        const roundContext: ToolExecutionContext = steerWakeSignal || commandSandbox
-          ? { ...toolContext, ...(steerWakeSignal ? { wakeSignal: steerWakeSignal } : {}), ...(commandSandbox ? { commandSandbox } : {}) }
+        const hiddenFolders = dependencies.dataBoundary?.hiddenFolders?.(request.agentId), lentFiles = dependencies.dataBoundary?.lentFiles?.()
+        const commandSandbox = liveGroupMode === 'auto' || localOnlyActive() ? dependencies.runSafety?.commandSandbox(hiddenFolders) : undefined
+        const roundContext: ToolExecutionContext = steerWakeSignal || commandSandbox || hiddenFolders
+          ? { ...toolContext, ...(steerWakeSignal ? { wakeSignal: steerWakeSignal } : {}), ...(commandSandbox ? { commandSandbox } : {}), ...(hiddenFolders ? { hiddenFolders } : {}), ...(lentFiles?.length ? { lentFiles } : {}) }
           : toolContext
         const outcomes = await executeToolGroup(group, roundContext, toolContext, dependencies, request, signal)
         for (let member = 0; member < group.length; member += 1) {
@@ -1520,7 +1573,7 @@ export async function* runTurn(
           if (decision.kind === 'denied') {
             denialBudget.record(decision.reason, decision.call.function.name)
             const source: DenialSource = decision.hook ? 'hook' : decision.reviewer ? 'reviewer' : decision.reason === 'permission_rejected' ? 'user' : 'policy'
-            yield { type: 'tool_end', result: await recordToolResult(makeToolResult(decision.call, deniedResult(decision.call, source, decision.detail), false), decision.call) }
+            yield { type: 'tool_end', result: await recordToolResult(makeToolResult(decision.call, decision.kept && decision.detail ? decision.detail : deniedResult(decision.call, source, decision.detail), false), decision.call) }
             continue
           }
           const effectiveCall = decision.effectiveCall
@@ -1530,8 +1583,9 @@ export async function* runTurn(
           const reasoning = roundCallReasoning.get(effectiveCall.id)
           if (!outcome || outcome.kind === 'failure') {
             roundExecutionFailures += 1
-            const failure = `Tool execution failed: ${errorMessage(outcome?.error)}`
+            const failure = yield* releaseResult(effectiveCall, `Tool execution failed: ${errorMessage(outcome?.error)}`)
             noProgress.ran(effectiveCall, failure, { failed: true, readOnly: false })
+            effort.ran(effectiveCall, true)
             const result = await recordToolResult(makeToolResult(effectiveCall, failure, true, performance.now() - (outcome?.startedAt ?? 0)), effectiveCall)
             yield { type: 'tool_end', result, ...(reasoning ? { reasoning } : {}) }
             continue
@@ -1566,6 +1620,8 @@ export async function* runTurn(
               result = { ...result, result: mutatedOutput }
             }
           }
+          const released = yield* releaseResult(effectiveCall, result.result)
+          if (released !== result.result) { dependencies.workflowEvidence?.invalidate(); result = { ...result, result: released } }
           if (effectiveCall.function.name === 'ToolSearchTool') {
             const settled = settleToolSearch(result.result, {
               visible: (visibleTools ?? []).map(t => t.function.name),
@@ -1576,6 +1632,7 @@ export async function* runTurn(
             noProgress.searched(settled.loadedNew)
           } else {
             noProgress.ran(effectiveCall, result.result, { failed: false, readOnly: capabilitiesFor(dependencies, request, effectiveCall).readOnly === true })
+            effort.ran(effectiveCall, isStructuredToolFailure(effectiveCall.function.name, result.result))
           }
           const recorded = await recordToolResult(result, effectiveCall)
           if (recorded.name === 'TodoWriteTool' && recorded.permitted) {
@@ -1627,6 +1684,8 @@ export async function* runTurn(
         }
         state.messages.push({ role: 'user', content: noProgressNudge(stuck, (visibleTools ?? []).map(t => t.function.name), stuck.kind === 'search' ? dependencies.toolSearchScope?.()?.loadable : undefined), origin: 'harness' })
       }
+      const enough = effort.endRound()
+      if (enough) state.messages.push({ role: 'user', content: enough, origin: 'harness' })
       if (toolTurn + 1 >= turnLimit) {
         const appendedAgentEvents = appendAgentEventMessage(state, await dependencies.awaitAgentEvents?.(signal) ?? [])
         if (signal?.aborted) { stopReason = 'aborted'; break }
@@ -2048,12 +2107,13 @@ function mergeUsage(existing: TokenUsage | undefined, incoming: TokenUsage): Tok
   }
 }
 
-function createPermissionRequest(call: ToolCall): PermissionRequest {
+function createPermissionRequest(call: ToolCall, sensitive?: SensitiveAsk): PermissionRequest {
   return {
     requestId: `${call.id}:${crypto.randomUUID()}`,
     toolCall: call,
     inputs: call.function.arguments,
-    description: permissionDescription(call),
+    description: sensitive ? sensitiveQuestion(sensitive) : permissionDescription(call),
+    ...(sensitive ? { sensitive } : {}),
   }
 }
 
@@ -2087,9 +2147,12 @@ function appendToolResult(
 
 /** On-disk check for verify-on-stop: absolute paths always, relative ones against the session's project root when known. */
 function verifyEditOptions(state: AgentState): UnverifiedEditOptions {
-  const root = [state.metadata.project_root, state.metadata.workspaceDir].find((v): v is string => typeof v === 'string' && v.trim() !== '')
+  const root = projectRootOf(state)
   return { exists: existsSync, ...(root ? { root } : {}) }
 }
+
+const projectRootOf = (state: AgentState): string | undefined =>
+  [state.metadata.project_root, state.metadata.workspaceDir].find((v): v is string => typeof v === 'string' && v.trim() !== '')
 
 /** Anthropic-style redacted reasoning arrives as a JSON signature `{type:'redacted_thinking',data}`. */
 function redactedThinkingData(signature: string): string | undefined {

@@ -79,6 +79,20 @@ describe('Store workspace folds', () => {
     expect(snap().blocks.filter(b => b.kind === 'user' && b.text === 'review this')).toHaveLength(2)
   })
 
+  test('a reply that made files shows them under it and names the one to open; a stopped one opens nothing', async () => {
+    await tick()
+    const file = (path: string) => ({ path, size: 10, modified_at: 5, status: 'new' })
+    bridge.push('turn_begin', { text: 'make it' }); bridge.push('text_part', { text: 'Done.' })
+    bridge.push('turn_end', { stop_reason: 'completed', files: [file('Talk.key'), file('Plan.pptx')] })
+    expect(snap().blocks.at(-1)).toMatchObject({ kind: 'files', files: [{ path: 'Talk.key' }, { path: 'Plan.pptx' }] })
+    const finished = snap().finished!
+    expect(finished).toMatchObject({ path: 'Plan.pptx', sessionId: snap().currentId })
+    bridge.push('turn_begin', { text: 'again' }); bridge.push('turn_end', { cancelled: true, files: [file('Half.pdf')] })
+    expect(snap().finished).toBe(finished)
+    bridge.push('turn_begin', { text: 'thanks' }); bridge.push('turn_end', { stop_reason: 'completed' })
+    expect(snap().finished).toMatchObject({ revision: finished.revision + 1 }); expect(snap().finished!.path).toBeUndefined()
+  })
+
   test("a new task never shows the session it left: a late goal reply and that session's totals stay out", async () => {
     await tick()
     const oldGoal = Promise.withResolvers<Record<string, unknown>>()

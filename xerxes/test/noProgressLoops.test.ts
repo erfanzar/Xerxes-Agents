@@ -18,7 +18,7 @@ import type { JsonObject } from '../src/types/toolCalls.js'
 
 type Call = readonly [name: string, args?: JsonObject]
 const READ_ONLY = ['ReadFile', 'GrepTool', 'GlobTool', 'ListDir', 'check_command', 'agent_memory_status', 'agent_memory_list', 'agent_memory_search']
-const WRITERS = ['exec_command', 'WriteFile', 'ApplyPatchTool', 'SkillTool']
+const WRITERS = ['exec_command', 'WriteFile', 'ApplyPatchTool', 'SkillTool', 'PdfWriter']
 
 function registry(outputs: (name: string, args: JsonObject, nth: number) => string, deferred = false): ToolRegistry {
   // Under deferred loading the registry's core set, not each tool's `defer`, decides what is loaded; keep these fixtures loaded.
@@ -224,3 +224,9 @@ for (const deferred of [false, true]) for (const start of ['code', 'plan'] as co
     expect(session.messages.some(m => Array.isArray(m.added_tool_names))).toBe(false)
   })
 }
+
+test('a turn that keeps remaking one document is told to finish, and goes on', async () => {
+  const run = await play(i => i < 6 ? [['WriteFile', { file_path: 'a.md' }], ['PdfWriter', { path: 'check.pdf' }]] : undefined, () => '{"success":true}')
+  expect(run).toMatchObject({ rounds: 7, reason: 'completed', blocked: [] })
+  expect(run.notes.map(n => /"check\.pdf" (\d+) times/.exec(n)?.[1])).toEqual(['3', '5'])
+})

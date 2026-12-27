@@ -43,6 +43,11 @@ export class WorkspaceTurnRunner implements TurnRunner {
     return (this.runners.get(root) ?? this.create(root, resources))?.toolInventory?.(session) ?? []
   }
 
+  /** The first message of a chat may come before its folder is set up, so that is done here: the answer must never be a guess. */
+  async mayAttachFile(session: DaemonSession, path: string): Promise<boolean | 'ask'> {
+    return await this.runner(session.cwd, await this.workspaces.get(session.cwd)).mayAttachFile?.(session, path) ?? true
+  }
+
   liveMessages(session: DaemonSession) { return this.runners.get(resolve(session.cwd))?.liveMessages?.(session) }
   dropSession(sessionId: string): void { for (const r of this.runners.values()) r.dropSession?.(sessionId) }
   dropWorkspace(cwd: string): void { this.runners.delete(resolve(cwd)) }

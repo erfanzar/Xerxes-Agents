@@ -34,7 +34,7 @@ export async function loginWithChatGpt(options: CodexLoginOptions = {}): Promise
   options.onAuthorizationUrl?.(authorizeUrl)
 
   const cb = runLoopbackCallback<string>({
-    port, timeoutMs: options.timeoutMs ?? CODEX_LOGIN_TIMEOUT_MS, forceStop: false,
+    port, timeoutMs: options.timeoutMs ?? CODEX_LOGIN_TIMEOUT_MS,
     ...(options.signal ? { signal: options.signal } : {}),
     onTimeout: () => new ProviderError(CODEX_PROVIDER, 'ChatGPT sign-in timed out before the browser returned'),
     onAbort: () => new ProviderError(CODEX_PROVIDER, 'ChatGPT sign-in was cancelled'),

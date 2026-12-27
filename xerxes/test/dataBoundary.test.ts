@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { afterEach, expect, test } from 'bun:test'
 
 import { ValidationError } from '../src/core/errors.js'
-import { HYBRID_BOUNDARY, HYBRID_BOUNDARY_DEFAULTS } from '../src/daemon/runMode.js'
+import { ALL_FILES_BOUNDARY, HYBRID_BOUNDARY, HYBRID_BOUNDARY_DEFAULTS } from '../src/daemon/runMode.js'
 import { DataBoundaryError, type OutboundRequestSummary } from '../src/security/boundaryTypes.js'
 import { DataBoundary, boundaryPermissionPort, deriveDataTrust, parseDataBoundaryConfig } from '../src/security/dataBoundary.js'
 import { DisclosureLog } from '../src/security/disclosureLog.js'
@@ -37,7 +37,7 @@ const summary = (ov: Partial<OutboundRequestSummary> = {}): OutboundRequestSumma
 }
 
 test('config defaults keep the boundary off and the env var wins', () => {
-  expect(parseDataBoundaryConfig({}, {})).toEqual({ mode: 'off', approveOutbound: 'off', readOnlyInputs: false, privatePaths: [], outputDir: 'out', cloudResults: 'withhold', summaryMaxBytes: 8000 })
+  expect(parseDataBoundaryConfig({}, {})).toEqual({ mode: 'off', approveOutbound: 'off', readOnlyInputs: false, privatePaths: [], outputDir: 'out', cloudResults: 'withhold', summaryMaxBytes: 8000, privateFolders: [], commands: 'ask', askSensitive: false })
   const hybrid = parseDataBoundaryConfig({ data_boundary: 'cloud' }, { XERXES_DATA_BOUNDARY: 'hybrid' })
   expect(hybrid).toMatchObject({ mode: 'hybrid', approveOutbound: 'first', readOnlyInputs: true })
   expect(parseDataBoundaryConfig({ data_boundary: 'private' }, {}).approveOutbound).toBe('off')
@@ -227,8 +227,8 @@ test('Hybrid saved by an earlier build follows today\'s rules, and a boundary wr
   expect(read(saved, 'cloud')).toMatchObject({ readOnlyInputs: true })
 })
 
-test('in Hybrid a local agent creates and edits files in the chat folder, and the cloud lead touches none', () => {
-  const b = new DataBoundary(parseDataBoundaryConfig({ data_boundary: 'hybrid', boundary: { ...HYBRID_BOUNDARY_DEFAULTS, ...HYBRID_BOUNDARY } }, {}), '/tmp/x')
+test('in Hybrid with every file private a local agent creates and edits files in the chat folder, and the cloud lead touches none', () => {
+  const b = new DataBoundary(parseDataBoundaryConfig({ data_boundary: 'hybrid', boundary: { ...HYBRID_BOUNDARY_DEFAULTS, ...ALL_FILES_BOUNDARY } }, {}), '/tmp/x')
   const write = (trust: 'local' | 'cloud') => b.toolDisposition({ function: { name: 'WriteFile', arguments: { file_path: 'report.md', content: 'x' } } }, { trust, agentId: 'worker' })
   expect(write('local')).toBeUndefined(); expect(write('cloud')).toBe('deny')
   expect(b.toolDisposition({ function: { name: 'ReadFile', arguments: { file_path: 'invoice.pdf' } } }, { trust: 'cloud' })).toBe('deny')

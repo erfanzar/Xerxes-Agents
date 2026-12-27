@@ -104,9 +104,12 @@ export function localAvailability(snap: Pick<Snapshot, 'localSetup'>): LocalAvai
 }
 
 export interface ModeText { readonly mode: RunModeName; readonly title: string; readonly summary: string; readonly privacy: string }
-export const modeTexts = (machine = localMachineLabel()): readonly ModeText[] => [
+/** `allFiles`: Hybrid as someone set it who keeps every file, not only some folders, from the cloud model. `asks`: it asks before it opens a sensitive one. */
+export const modeTexts = (machine = localMachineLabel(), allFiles = false, asks = true): readonly ModeText[] => [
   { mode: 'cloud', title: 'Cloud', summary: 'A cloud model, such as Claude or GPT, does the work.', privacy: 'What you type and the files it reads go to that model’s provider.' },
-  { mode: 'hybrid', title: 'Hybrid', summary: `A cloud model leads. A model on ${machine} reads your files and does the file work.`, privacy: `What you type, file names and short extracts go to the cloud. The files themselves stay on ${machine}.` },
+  allFiles
+    ? { mode: 'hybrid', title: 'Hybrid', summary: `A cloud model leads. A model on ${machine} reads your files and does the file work.`, privacy: `What you type, file names and short extracts go to the cloud. The files themselves stay on ${machine}.` }
+    : { mode: 'hybrid', title: 'Hybrid', summary: `A cloud model does the work.${asks ? ' It asks before it opens a file that looks sensitive.' : ''} A model on ${machine} handles what you keep private.`, privacy: 'What you type and the files it reads go to that model’s provider.' },
   { mode: 'private', title: 'Local', summary: `A model on ${machine} does all the work. No account needed.`, privacy: `Nothing you type leaves ${machine}.` },
 ]
 export const thisMachine = (): string => `This ${localMachineNoun()}`
@@ -162,7 +165,7 @@ export function downloadProgress(snap: Pick<Snapshot, 'localSetup'>, now = Date.
 /** The line shown while the local model downloads: how far, what answers meanwhile, and what that means for files. */
 export function setupLine(snap: ModeSnapshot, then: LocalSetupThenView | null, name = localName(snap)): string {
   const job = snap.localSetup.job, at = job?.percent == null ? '' : ` (${job.percent}%)`, cloud = cloudModel(snap)
-  if (then?.mode === 'hybrid' && cloud) return `Getting ${name} ready for Hybrid${at}. Until then ${cloud.name} does everything in the cloud, including reading your files.`
+  if (then?.mode === 'hybrid' && cloud) return `Getting ${name} ready for Hybrid${at}. Until then ${cloud.name} does everything in the cloud${snap.runMode?.privacy.allFiles ? ', including reading your files' : ', except what you keep private'}.`
   if (then?.mode === 'private' && cloud && snap.runMode?.mode !== null) return `Getting ${name} ready${at}. Until then ${cloud.name} answers in the cloud.`
   if (then?.mode === 'private') return `Getting ${name} ready${at}. You can write your first message now; it is sent when the model is ready.`
   return `Getting ${name} ready${at}.`

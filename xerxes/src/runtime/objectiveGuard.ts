@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { existsSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import { isRecord, optionalString, stringArray } from '../core/parse.js'
@@ -161,6 +162,9 @@ function inCodeProject(path: string, options: UnverifiedEditOptions): boolean {
     if (dir === dirname(dir)) return false
   }
 }
+
+/** True when a folder is, or sits in, a code project, where pages, tables and pictures are source and not finished work. */
+export const isCodeProjectFolder = (folder: string): boolean => inCodeProject(join(folder, '_'), { exists: existsSync })
 
 const editedFile = (path: string, options: UnverifiedEditOptions): string => resolve(options.root ?? '/', path.trim())
 

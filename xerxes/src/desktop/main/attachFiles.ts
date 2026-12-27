@@ -18,6 +18,8 @@ function reasonOf(error: unknown): string {
   return code === 'ENOSPC' ? 'This disk is full.' : 'It could not be copied into this chat’s folder.'
 }
 
+const isInside = (folder: string, path: string): boolean => { const inner = relative(folder, path); return !inner || (!isAbsolute(inner) && inner.split(sep)[0] !== '..') }
+
 /** A name that is safe on every system and cannot leave the folder. */
 export function attachmentName(name: string): string {
   const clean = basename(name.replaceAll('\\', '/')).replace(/[<>:"|?*\x00-\x1f\x7f]/g, '-').replace(/^\.+/, '').trim()
@@ -34,6 +36,9 @@ export async function attachFile(request: AttachFileRequest): Promise<AttachFile
       const source = await realpath(request.source), inside = relative(root, source), info = await stat(source)
       if (inside && !isAbsolute(inside) && inside.split(sep)[0] !== '..') return { ok: true, file: { name, path: inside.split(sep).join('/') } }
       if (info.isDirectory()) return { ok: false, error: `“${name}” is a folder. Open it as this chat’s folder instead, from the folder name below the message box.` }
+      // The copy would sit in a folder the cloud model works in. A chat in the private folder itself needs none.
+      const kept = (await Promise.all((request.privateFolders ?? []).map(f => realpath(f).catch(() => undefined)))).find(f => f !== undefined && isInside(f, source) && !isInside(f, root))
+      if (kept !== undefined) return { ok: false, error: `“${name}” is in a folder you keep private, so it was not copied into this chat’s folder, where the cloud model can open files. Start a chat in “${basename(kept)}” to work with it.` }
       if (!info.isFile()) return { ok: false, error: `“${name}” is not a file Xerxes can attach.` }
     }
     const folder = join(root, ATTACHMENTS_FOLDER)

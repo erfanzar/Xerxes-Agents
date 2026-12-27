@@ -2,11 +2,11 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { applyRunMode, HYBRID_BOUNDARY, readRunMode, runModeTiers, runtimeSettingsFile, type RunModeProfile } from '../src/daemon/runMode.js'
+import { ALL_FILES_BOUNDARY, applyRunMode, changePrivateFolders, HYBRID_BOUNDARY, readRunMode, runModeTiers, runtimeSettingsFile, type RunModeProfile } from '../src/daemon/runMode.js'
 
 const bonsai: RunModeProfile = { name: 'bonsai-local', model: 'ternary-bonsai-2-27b', base_url: 'http://127.0.0.1:11581/v1', data_trust: 'local' }
 const claude: RunModeProfile = { name: 'claude-code', model: 'claude-code/opus', base_url: 'claude-code://local' }
@@ -54,7 +54,7 @@ test('a mode change writes only its own settings and keeps the rest', () => {
   const hybrid = applyRunMode({ ...saved, local_only: true }, 'hybrid')
   expect(hybrid).toEqual({
     model_card: 'x', advisor: { max_calls: 3 }, escalation: { mode: 'on' },
-    data_boundary: 'hybrid', boundary: { read_only_inputs: false, output_dir: 'results', summary_max_bytes: 3000, private_paths: ['**'], cloud_results: 'summary', approve_outbound: 'off' },
+    data_boundary: 'hybrid', boundary: { read_only_inputs: false, output_dir: 'results', summary_max_bytes: 3000, commands: 'hide', cloud_results: 'summary', approve_outbound: 'off' },
   })
   // Leaving Hybrid takes its boundary off; a boundary someone set in another mode is left alone.
   expect(applyRunMode(hybrid, 'cloud')).toEqual({ model_card: 'x', advisor: { max_calls: 3 }, escalation: { mode: 'on' } })
@@ -71,6 +71,9 @@ test('a mode change writes only its own settings and keeps the rest', () => {
 test('each mode places subagents: Bonsai answering directly for light and balanced work, smart on the lead in Hybrid', () => {
   const fast = { model: 'ternary-bonsai-2-27b', provider_profile: 'bonsai-local', reasoning_effort: 'off' }
   expect(runModeTiers('hybrid', bonsai, claude)).toEqual({ default: 'balanced', light: fast, balanced: fast, smart: { model: 'claude-code/opus', provider_profile: 'claude-code' } })
+  // Where the cloud model works on files itself, only the light tier stays here.
+  const cloud = { model: 'claude-code/opus', provider_profile: 'claude-code' }
+  expect(runModeTiers('hybrid', bonsai, claude, true)).toEqual({ default: 'inherit', light: { model: 'ternary-bonsai-2-27b', provider_profile: 'bonsai-local' }, balanced: cloud, smart: cloud })
   expect(runModeTiers('private', bonsai, bonsai)).toEqual({ default: 'balanced', light: fast, balanced: fast, smart: { model: 'ternary-bonsai-2-27b', provider_profile: 'bonsai-local' } })
   expect(runModeTiers('cloud', undefined, claude)).toEqual({})
   expect(() => runModeTiers('hybrid', undefined, claude)).toThrow('hybrid needs local-model set up on this machine')
@@ -99,7 +102,7 @@ test('the settings file keeps other sections, starts empty when missing and is o
 })
 
 test('Hybrid privacy: how long a yes lasts, and what a cloud lead gets back, are saved and kept', () => {
-  expect(read({}, bonsai).privacy).toEqual({ askScope: 'request', cloudResults: 'summary' })
+  expect(read({}, bonsai).privacy).toEqual({ askScope: 'request', cloudResults: 'summary', allFiles: false, askSensitive: true })
   // Led locally: the ask scope goes in the escalation settings and survives a change of mode.
   const local = applyRunMode({}, 'hybrid', { lead: 'local', advisor: { profile: 'claude-code', model: 'claude-code/opus' } }, { askScope: 'task' })
   expect(local.escalation).toEqual({ ask_scope: 'task' })
@@ -113,4 +116,38 @@ test('Hybrid privacy: how long a yes lasts, and what a cloud lead gets back, are
   expect(read(strict, claude).privacy.cloudResults).toBe('withhold')
   expect((applyRunMode(strict, 'hybrid').boundary as Record<string, unknown>).cloud_results).toBe('withhold')
   expect((applyRunMode(strict, 'hybrid', { lead: 'cloud' }, { cloudResults: 'summary' }).boundary as Record<string, unknown>).cloud_results).toBe('summary')
+})
+
+test('Hybrid that kept every file private keeps doing so until the person chooses otherwise, and across modes', () => {
+  const old = { data_boundary: 'hybrid', boundary: { ...ALL_FILES_BOUNDARY } }
+  expect(read(old, claude).privacy.allFiles).toBe(true)
+  const again = applyRunMode(old, 'hybrid')
+  expect(again.boundary).toMatchObject({ private_paths: ['**'] }); expect((again.boundary as Record<string, unknown>).commands).toBeUndefined()
+  // Through Cloud and back it is still there.
+  const back = applyRunMode(applyRunMode(old, 'cloud'), 'hybrid')
+  expect(back.boundary).toMatchObject({ private_paths: ['**'] }); expect(read(back, claude).privacy.allFiles).toBe(true)
+  // Whether it asks about sensitive files is kept through the other modes too.
+  const quiet = applyRunMode({}, 'hybrid', { lead: 'cloud' }, { askSensitive: false }), returned = applyRunMode(applyRunMode(quiet, 'cloud'), 'hybrid')
+  expect(quiet.sensitive_files).toBe('allow'); expect(read(returned, bonsai).privacy.askSensitive).toBe(false); expect(applyRunMode(returned, 'hybrid', { lead: 'cloud' }, { askSensitive: true })).not.toHaveProperty('sensitive_files')
+  const open = applyRunMode(back, 'hybrid', { lead: 'cloud' }, { allFiles: false })
+  expect(open.boundary).toMatchObject({ commands: 'hide' }); expect((open.boundary as Record<string, unknown>).private_paths).toBeUndefined()
+  expect(open.private_all_files).toBeUndefined(); expect(read(open, claude).privacy.allFiles).toBe(false)
+})
+
+test('private folders are full paths of real folders inside the home folder, and stay through every mode', async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-private-')))
+  try {
+    await mkdir(join(home, 'Clients', 'Acme'), { recursive: true }); await writeFile(join(home, 'note.txt'), 'x')
+    const clients = join(home, 'Clients'), acme = join(clients, 'Acme')
+    expect(changePrivateFolders({}, [clients], [], home)).toEqual([clients])
+    // The inner folder stays on the list, so opening the outer one again does not open it.
+    const both = changePrivateFolders({ private_folders: [acme] }, [clients], [], home)
+    expect(both).toEqual([clients, acme]); expect(changePrivateFolders({ private_folders: both }, [], [clients], home)).toEqual([acme])
+    for (const [folder, why] of [[join(home, 'gone'), 'no such folder'], [join(home, 'note.txt'), 'no such folder'], [home, 'inside your home folder'], ['/', 'inside your home folder'], ['Clients', 'full path']] as const) {
+      expect(() => changePrivateFolders({}, [folder], [], home)).toThrow(why)
+    }
+    const saved = { private_folders: [clients] }
+    for (const mode of ['private', 'hybrid', 'cloud'] as const) expect(applyRunMode(saved, mode).private_folders).toEqual([clients])
+    expect(read(saved, claude)).toMatchObject({ mode: 'cloud', privateFolders: [clients], restartPending: false })
+  } finally { await rm(home, { recursive: true, force: true }) }
 })

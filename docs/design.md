@@ -77,7 +77,7 @@ Hierarchy is conveyed through **weight and color, not oversized fonts**.
 
 ### Hover Safety (Zero Flicker, Zero Layout Shift)
 - Never change a hover target's outer `width`, `height`, `padding`, or `border-width` on hover.
-- Hover-revealed actions (Pin, Snooze, Settle, kebab menus) swap in inside a fixed-height slot using `opacity` + `pointer-events`, never conditional DOM mounting that reflows the row.
+- Hover-revealed actions (Pin, Archive, kebab menus) swap in inside a fixed-height slot using `opacity` + `pointer-events`, never conditional DOM mounting that reflows the row.
 - When a hover-revealed trigger opens a menu or popover, keep the trigger visible (`.has-menu`) until the menu closes so moving the cursor onto the menu never unmounts its own owner.
 - Touch and narrow panes always expose a non-hover path (`@media (hover: none)` or direct row controls).
 

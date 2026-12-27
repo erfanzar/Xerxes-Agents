@@ -10,8 +10,10 @@ import { OfficeZipEntryTooLargeError, UnsupportedOfficeZipError } from '../skill
 import { openOfficeZip } from '../skills/powerpoint/zip.js'
 import { readDelimited } from './previews/delimited.js'
 import { PREVIEW_FILE_LIMITS } from './previews/limits.js'
+import { opensWith, readPaper, readSlides, readThumbnail, type QuickLookOptions } from './previews/quickLook.js'
+import { readSlideText } from './previews/slideText.js'
 import { readWorkbook, WorkbookFormatError } from './previews/spreadsheet.js'
-import { DocumentFormatError, readWordDocument } from './previews/wordDocument.js'
+import { defaultSpaceAfter, DocumentFormatError, readWordDocument } from './previews/wordDocument.js'
 import { XmlTooComplexError } from './previews/xmlTree.js'
 
 const MAX_BYTES = 128 * 1024
@@ -19,10 +21,10 @@ const PREVIEW_LIMIT_MSG = 'File preview is limited to the selected workspace'
 const EDIT_LIMIT_MSG = 'File editing is limited to the selected workspace'
 const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true }), LATIN1 = new TextDecoder('latin1'), ENCODER = new TextEncoder()
 
-export const PREVIEW_KINDS = ['table', 'image', 'pdf', 'sheet', 'document', 'html'] as const
+export const PREVIEW_KINDS = ['table', 'image', 'pdf', 'sheet', 'document', 'html', 'slides', 'page'] as const
 export type PreviewKind = (typeof PREVIEW_KINDS)[number]
-export interface PreviewOptions { readonly kinds: ReadonlySet<PreviewKind>; readonly sheet: number }
-export type PreviewUnavailableReason = 'too_large' | 'unsupported' | 'unreadable'
+export interface PreviewOptions { readonly kinds: ReadonlySet<PreviewKind>; readonly sheet: number; readonly quickLook?: QuickLookOptions }
+export type PreviewUnavailableReason = 'too_large' | 'unsupported' | 'unreadable' | 'missing'
 export interface ResolvedPreviewPath { readonly file: string; readonly local: string; readonly readOnly: boolean }
 export interface PreviewAccessPolicy { readonly allowGlobalRead?: boolean; readonly blockedExternalRoots?: readonly string[] }
 
@@ -30,10 +32,11 @@ const EXTENSION_KINDS: Readonly<Record<string, PreviewKind>> = {
   '.csv': 'table', '.tsv': 'table', '.tab': 'table',
   '.png': 'image', '.jpg': 'image', '.jpeg': 'image', '.gif': 'image', '.webp': 'image', '.svg': 'image',
   '.pdf': 'pdf', '.xlsx': 'sheet', '.xlsm': 'sheet', '.docx': 'document', '.docm': 'document',
+  '.doc': 'page', '.pptx': 'slides', '.pptm': 'slides', '.ppsx': 'slides', '.ppt': 'slides',
   '.html': 'html', '.htm': 'html', '.xhtml': 'html',
 }
 const KIND_LABELS: Readonly<Record<PreviewKind, string>> = {
-  table: 'tables', image: 'images', pdf: 'PDFs', sheet: 'workbooks', document: 'documents', html: 'web pages',
+  table: 'tables', image: 'images', pdf: 'PDFs', sheet: 'workbooks', document: 'documents', html: 'web pages', slides: 'presentations', page: 'documents',
 }
 const SENSITIVE_SYSTEM_PATHS: ReadonlySet<string> = new Set([
   '/etc/passwd', '/etc/shadow', '/etc/master.passwd', '/etc/sudoers',
@@ -214,6 +217,12 @@ export async function previewWorkspaceFileRich(
   const limit = PREVIEW_FILE_LIMITS[kind]
   const tooLarge = (n: number) => ({ ...unavailable(local, n, 'too_large', `This file is ${formatBytes(n)}. Previews of ${KIND_LABELS[kind]} are limited to ${formatBytes(limit)}.`), limit })
   if (size > limit) return tooLarge(size)
+  if (kind === 'page' || (kind === 'document' && options.kinds.has('page'))) {
+    const page = await paperPreview(file, kind, options)
+    if (page) return { ok: true as const, path: local, size, ...(readOnly ? { read_only: true as const } : {}), kind: 'page' as const, ...page }
+    if (kind === 'page') return unavailable(local, size, 'unreadable', 'This document cannot be shown here. Open the file in its default app to read it.')
+  }
+  if (kind === 'slides') return slidesPreview({ ok: true as const, path: local, size, ...(readOnly ? { read_only: true as const } : {}) }, file, options)
   const bytes = new Uint8Array(await Bun.file(file).slice(0, limit + 1).arrayBuffer())
   if (bytes.byteLength > limit) return tooLarge(bytes.byteLength)
   const base = { ok: true as const, path: local, size: bytes.byteLength, ...(readOnly ? { read_only: true as const } : {}) }
@@ -265,6 +274,46 @@ export async function previewWorkspaceFileRich(
       }
     }
   }
+}
+
+/** A Word file as its pages look, where the computer can draw them. The caller falls back to its text. */
+async function paperPreview(file: string, kind: PreviewKind, options: PreviewOptions) {
+  let spaceAfter = 0
+  if (kind === 'document') { try { spaceAfter = defaultSpaceAfter(openOfficeZip(new Uint8Array(await Bun.file(file).arrayBuffer()))) } catch { return undefined } }
+  return readPaper(file, spaceAfter, options.quickLook)
+}
+
+/** The slides as they look where the computer can draw them, else their words, else a plain reason. */
+async function slidesPreview(base: { readonly ok: true; readonly path: string; readonly size: number }, file: string, options: PreviewOptions) {
+  const deck = await readSlides(file, options.quickLook)
+  if (deck) return { ...base, kind: 'slides' as const, width: deck.width, height: deck.height, css: deck.css, slides: deck.slides, images: deck.images, total_slides: deck.totalSlides }
+  const unreadable = unavailable(base.path, base.size, 'unreadable', 'These slides cannot be shown here. Open the file in its default app to see them.')
+  if (!options.kinds.has('document') || base.size > PREVIEW_FILE_LIMITS.document) return unreadable
+  try {
+    const { blocks, truncated } = readSlideText(openOfficeZip(new Uint8Array(await Bun.file(file).arrayBuffer())))
+    return { ...base, kind: 'document' as const, blocks, truncated, note: 'These are the words on the slides. Open the file in its default app to see how they look.' }
+  } catch { return unreadable }
+}
+
+const THUMBNAIL_PIXELS = 720, thumbnails = new Map<string, { readonly data: string; readonly media_type: string } | null>()
+
+/** A small picture of a file for its card, and the app that opens it. Kept in memory until the file changes. */
+export async function thumbnailWorkspaceFile(cwd: string, path: unknown, allowedReadRoots?: readonly string[], policy?: PreviewAccessPolicy, quickLook?: QuickLookOptions) {
+  let resolved: ResolvedPreviewPath
+  try { resolved = await resolvePreviewPath(cwd, path, allowedReadRoots, policy) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; return { ...unavailable(String(path), 0, 'missing', 'This file was moved or deleted.') } }
+  const { file, local } = resolved, info = await stat(file), key = `${file}\0${info.mtimeMs}\0${info.size}`
+  let picture = thumbnails.get(key)
+  if (picture === undefined) {
+    const drawn = await readThumbnail(file, THUMBNAIL_PIXELS, quickLook)
+    const bytes = drawn ?? (EXTENSION_KINDS[extname(file).toLowerCase()] === 'image' && info.size <= 2 * 1024 * 1024 ? new Uint8Array(await Bun.file(file).arrayBuffer()) : undefined)
+    const type = bytes && sniffImageMediaType(bytes)
+    picture = bytes && type ? { data: b64(bytes), media_type: type } : null
+    thumbnails.set(key, picture)
+    if (thumbnails.size > 60) thumbnails.delete(thumbnails.keys().next().value!)
+  }
+  const app = await opensWith(file, quickLook)
+  return { ok: true as const, path: local, size: info.size, modified_at: Math.round(info.mtimeMs), ...(picture ? { kind: 'image' as const, ...picture } : {}), ...(app ? { opens_with: app } : {}) }
 }
 
 export function formatBytes(bytes: number): string {

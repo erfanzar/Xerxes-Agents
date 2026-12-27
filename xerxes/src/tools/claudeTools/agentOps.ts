@@ -99,8 +99,10 @@ export interface ClaudeAgentToolsOptions {
   readonly estimateCostUsd?: (model: string, usage: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number }, providerProfile?: string) => number | undefined
   readonly workflowPreflight?: WorkflowPreflightPorts
   readonly backgroundAgents?: { consume(snapshots: readonly SpawnedAgentSnapshot[]): void; deliveredState?(): readonly PersistedSubagentDelivery[]; track(snapshots: readonly SpawnedAgentSnapshot[]): void; trackedIds?(sourceAgentId: string): readonly string[] }
-  readonly dataBoundary?: ClaudeAgentDataBoundary
+  readonly dataBoundary?: ClaudeAgentDataBoundary; readonly privateWait?: PrivateWaitPort
 }
+/** Gives the person who waits on the model of their computer a choice, and tells what they chose. */
+export interface PrivateWaitPort { begin(chatId: string): () => void; holds(chatId: string): boolean; decision(agentId: string): string | undefined }
 
 const titleSchema = (d: string): JsonSchema => sStr(`${d} A few words; one longer than ${MAX_AGENT_TITLE_LENGTH} characters is shortened.`, { minLength: 1 })
 const PROMPT_S = sStr('Complete brief for an agent that sees none of this conversation: goal, relevant paths, constraints, what is already known, and the result shape you want.')
@@ -381,19 +383,21 @@ export class ClaudeAgentTools {
     const finish = (reason: AwaitWakeReason, snaps: readonly SpawnedAgentSnapshot[]) => {
       if (snaps.length <= MAX_INLINE_BATCH_RECEIPT_AGENTS) this.observeBackgroundState(snaps)
       else { const t = new Set(tracked), kept = snaps.filter(s => t.has(s.id)); if (kept.length) this.options.backgroundAgents?.track(kept) }
-      return awaitResult(reason, wakeOn, started, this.now(), snaps)
+      return awaitResult(reason, wakeOn, started, this.now(), snaps.map(s => this.decided(s)))
     }
     if (!targets.length) return finish(wakeOn === 'none' ? 'timeout' : 'agents_done', [])
-    for (;;) {
+    const endWait = context.sessionId ? this.options.privateWait?.begin(context.sessionId) : undefined
+    try { for (;;) {
       this.capture()
       const snaps = targets.map(t => this.requireSnapshot(t, context, 'agent_ids'))
       if (signal?.aborted) return finish('cancelled', snaps)
       if (agentsSatisfied(snaps, wakeOn)) return finish('agents_done', snaps)
       if (context.wakeSignal?.aborted) return finish('steer', snaps)
       const elapsed = this.now() - started
-      if (elapsed >= timeout) return finish('timeout', snaps)
-      await sleep(Math.min(POLL_INTERVAL_MS, timeout - elapsed))
-    }
+      const held = elapsed >= timeout && context.sessionId !== undefined && this.options.privateWait?.holds(context.sessionId) === true
+      if (elapsed >= timeout && !held) return finish('timeout', snaps)
+      await sleep(held ? POLL_INTERVAL_MS : Math.min(POLL_INTERVAL_MS, timeout - elapsed))
+    } } finally { endWait?.() }
   }
 
   private async resetAgent(inputs: JsonObject, context: ToolExecutionContext): Promise<Record<string, unknown>> {
@@ -572,11 +576,22 @@ export class ClaudeAgentTools {
     heartbeat?.unref?.()
     const current = () => { const w = new Set(ids), s = this.options.manager.listHandles().filter(h => w.has(h.id)); return { completed: s.filter(isTerminal), pending: s.filter(h => !isTerminal(h)) } }
     let result: Awaited<ReturnType<SpawnedAgentManagerPort['wait']>>
-    try { result = await abortable(wakeable(this.options.manager.wait(ids, timeout), context?.wakeSignal, current), signal) }
-    finally { if (heartbeat !== undefined) clearInterval(heartbeat) }
+    const chat = context?.sessionId ?? '', endWait = chat ? this.options.privateWait?.begin(chat) : undefined
+    try {
+      result = await abortable(wakeable(this.options.manager.wait(ids, timeout), context?.wakeSignal, current), signal)
+      while (result.pending.length && !context?.wakeSignal?.aborted && this.options.privateWait?.holds(chat)) {
+        result = await abortable(wakeable(this.options.manager.wait(ids, 1_000), context?.wakeSignal, current), signal)
+      }
+    } finally { endWait?.(); if (heartbeat !== undefined) clearInterval(heartbeat) }
     this.capture(); if (context !== undefined) this.persistContext(context)
     const snapshots = new Map([...result.completed, ...result.pending].map(s => [s.id, s]))
-    return ids.map(id => snapshots.get(id)).filter((s): s is SpawnedAgentSnapshot => s !== undefined)
+    return ids.map(id => snapshots.get(id)).filter((s): s is SpawnedAgentSnapshot => s !== undefined).map(s => this.decided(s))
+  }
+
+  /** An agent the person stopped, or took a file from, says so where the model looks for what went wrong. */
+  private decided(s: SpawnedAgentSnapshot): SpawnedAgentSnapshot {
+    const decision = s.status === 'cancelled' ? this.options.privateWait?.decision(s.id) : undefined
+    return decision === undefined ? s : { ...s, error: decision }
   }
 
   private keepAfterAbort(ids: readonly string[], context: ToolExecutionContext): void {
@@ -760,7 +775,7 @@ function compactAgentSnapshotWire(s: SpawnedAgentSnapshot): Record<string, unkno
     id: s.id, name: s.name, title: s.title, status: s.status, has_output: s.lastOutput !== undefined,
     ...(s.historySessionId === undefined ? {} : { history_session_id: s.historySessionId }), ...(s.toolCalls === undefined ? {} : { tool_count: s.toolCalls }),
     ...(s.apiCalls === undefined ? {} : { api_calls: s.apiCalls }), ...(tokenCount ? { token_count: tokenCount } : {}),
-    ...(s.error ? { error: s.error.length <= 240 ? s.error : `${s.error.slice(0, 239)}…` } : {}),
+    ...(s.error ? { error: s.error.length <= 600 ? s.error : `${s.error.slice(0, 599)}…` } : {}),
   }
 }
 const boundedOutput = (value: string, limit = MAX_WIRE_OUTPUT_CHARS): string => value.length <= limit ? value : `${value.slice(0, limit)}… [truncated ${value.length - limit} chars]`

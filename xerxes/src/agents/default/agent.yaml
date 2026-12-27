@@ -44,6 +44,10 @@ agent:
     - XlsxWriter
     - XlsxConvert
     - PdfWriter
+    - PdfEditor
+    - DocxWriter
+    - SlidesWriter
+    - OfficeEditor
     - computer_use
     - agent_memory_status
     - agent_memory_read

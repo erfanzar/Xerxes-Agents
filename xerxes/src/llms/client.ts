@@ -41,7 +41,7 @@ import { assertOutputTokenLimit, type OutputTokenBound } from './outputTokenLimi
 import { DEFAULT_MAX_OUTPUT_TOKENS, isOpenAiOutputTokenProvider, resolveMaxOutputTokens } from './outputTokens.js'
 import { PiMessagesClient } from './piMessages.js'
 import {
-  ambientApiKeyWithheldHint, bareModel, connectTimeoutFor, getApiKey, getProviderConfig, isLoopbackBaseUrl,
+  ambientApiKeyWithheldHint, bareModel, connectTimeoutFor, getApiKey, getProviderConfig, isLoopbackBaseUrl, LOCAL_PROVIDER_CONNECT_TIMEOUT_MS,
   isProviderName, parseProviderNetworkConfig, providerDefaultHeaders, providerModel, resolveProvider,
   type ProviderConfig, type ProviderName, type ProviderOverrides,
 } from './providerRegistry.js'
@@ -100,6 +100,8 @@ export interface CompletionRequest extends OutputTokenBound {
 
 export interface ThinkingRequest {
   readonly budgetTokens?: number
+  /** For a llama.cpp server on this computer: put in the model's thoughts where the budget ends them, so it goes on to act. */
+  readonly wrapUp?: string
   readonly effort?: string
 }
 
@@ -153,7 +155,10 @@ export class ProviderConnectTimeoutError extends Error {
   readonly timeoutMs: number
   constructor(host: string, timeoutMs: number, options?: { readonly cause?: unknown }) {
     const s = timeoutMs / 1_000
-    super(`cannot reach ${host} within ${Number.isInteger(s) ? s : Number(s.toFixed(2))}s`, options)
+    // A server here that is not running refuses at once, so one that stays silent this long is at work on something else.
+    super(timeoutMs >= LOCAL_PROVIDER_CONNECT_TIMEOUT_MS && isLoopbackBaseUrl(`http://${host}`)
+      ? `the model on this computer (${host}) is running but did not start on this request within ${Math.round(s / 60)} minutes; it is probably still busy with earlier work`
+      : `cannot reach ${host} within ${Number.isInteger(s) ? s : Number(s.toFixed(2))}s`, options)
     this.name = 'ProviderConnectTimeoutError'
     this.host = host
     this.timeoutMs = timeoutMs
@@ -1488,6 +1493,8 @@ function addSampling(payload: Record<string, unknown>, request: CompletionReques
     }
     if (request.thinking?.budgetTokens !== undefined && enabled && !STRICT_OPENAI_NO_THINKING_BUDGET.has(providerName)) {
       payload.thinking_budget = request.thinking.budgetTokens
+      // llama.cpp has its own names for the limit and ignores the one above.
+      if (request.thinking.wrapUp !== undefined) { payload.thinking_budget_tokens = request.thinking.budgetTokens; payload.reasoning_budget_message = request.thinking.wrapUp }
     }
   }
   if (request.extraBody) {

@@ -81,6 +81,9 @@ test('a malformed boundary setting fails closed', () => {
 test('/boundary shows status, switches mode and respects the env override', () => {
   const root = workspace(); let mode = ''; const status = boundaryCommand('', { cwd: root, runtime: {}, env: {}, setMode: next => { mode = next } })
   expect(status.ok).toBe(true); expect(status.report).toContain('OFF')
+  // Private folders hold with the boundary off, and the status says so.
+  const kept = boundaryCommand('', { cwd: root, runtime: { data_boundary: 'off', private_folders: ['/srv/clients'] }, env: {}, setMode: () => {} })
+  expect(kept.report).toContain('Private folders: /srv/clients (no cloud model opens them, in any mode)')
   const switched = boundaryCommand('hybrid', { cwd: root, runtime: {}, env: {}, setMode: next => { mode = next } }); expect(switched.ok).toBe(true)
   expect(mode).toBe('hybrid'); mode = ''
   const refused = boundaryCommand('off', { cwd: root, runtime: {}, env: { XERXES_DATA_BOUNDARY: 'private' }, setMode: next => { mode = next } })

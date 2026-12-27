@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 import { clearProjectIconCacheForTests, extractDeclaredIconHref, resolveProjectIconDataUrl } from '../src/desktop/main/projectFavicon.js'
 import { loadDesktopWorkspaces, rememberDesktopWorkspace, removeDesktopWorkspace, saveDesktopWorkspace } from '../src/desktop/main/workspaceSettings.js'
+import { SUPERAGENT_IN_APP } from '../src/desktop/superagentSwitch.js'
 import { recentWorkspaces } from '../src/desktop/renderer/workspaceGroups.js'
 import { FailedCard, FilesChangedCard, Shell, Sidebar, Stream } from '../src/desktop/renderer/App.js'
 import { DesktopPage, DesktopRail, RAIL_PANELS } from '../src/desktop/renderer/DesktopPanels.js'
@@ -26,7 +27,7 @@ import { FAVORITE_EFFORTS_KEY, T3ModelPicker, compactModelTriggerName, favoriteE
 import { T3Sidebar, brandProviderOf, groupSectionsByMachine } from '../src/desktop/renderer/T3Sidebar.js'
 import { TerminalDrawer, TERMINAL_DRAWER_DEFAULT_HEIGHT, TERMINAL_DRAWER_MAX_HEIGHT, TERMINAL_DRAWER_MIN_HEIGHT, clampTerminalDrawerHeight } from '../src/desktop/renderer/TerminalDrawer.js'
 import { ThreadDetailsCard } from '../src/desktop/renderer/ThreadDetailsCard.js'
-import { formatSnoozeRemaining, hideWorkspaceInState, isSnoozedActive, monogramForProject, parseThreadInboxState, partitionInboxThreads, recordThreadMetaObservations, resetThreadInboxCacheForTests, setSettledInState, setSnoozedInState, snoozePresets, togglePinInState, unhideWorkspaceInState } from '../src/desktop/renderer/threadInbox.js'
+import { followChats, forgetChatInState, groupChats, hideWorkspaceInState, monogramForProject, parseThreadInboxState, partitionChats, recordThreadMetaObservations, resetThreadInboxCacheForTests, setArchivedInState, togglePinInState, unhideWorkspaceInState } from '../src/desktop/renderer/threadInbox.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
 import { withTempDir } from './support/tempWorkspace.js'
 
@@ -55,42 +56,63 @@ const makeSnapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
 
 const renderSidebar = (props: Partial<ComponentProps<typeof T3Sidebar>>): string => render(createElement(T3Sidebar, {
   snap: makeSnapshot(), page: null, sections: [], allRows: [], filter: '', setFilter: noop,
-  inbox: parseThreadInboxState(null), undo: null, onUndo: noop, onDismissUndo: noop, onSetViewMode: noop,
-  onToggleProjectScope: noop, onClearProjectScope: noop, onTogglePin: noop, onSnooze: noop,
-  onToggleShelf: noop, canGoBack: false, canGoForward: false, onGoBack: noop, onGoForward: noop, onOpen: noop,
+  inbox: parseThreadInboxState(null), undo: null, onUndo: noop, onDismissUndo: noop, onSetGrouping: noop,
+  onToggleProjectScope: noop, onClearProjectScope: noop, onTogglePin: noop, onArchive: noop,
+  canGoBack: false, canGoForward: false, onGoBack: noop, onGoForward: noop, onOpen: noop,
   sidebarToggle: createElement('button', { type: 'button' }, 'Toggle'), runtimeStatus: createElement('span', null, 'Connected'),
   ...props,
 }))
 
-describe('T3 Code Sidebar V2 inbox logic', () => {
-  test('partitions threads into pinned, active, snoozed and settled while keeping working threads visible', () => {
-    const now = 1_700_000_000_000
-    let state = parseThreadInboxState(null)
-    state = togglePinInState(state, 't-pin')
-    state = setSnoozedInState(state, 't-snooze', now + 60 * 60_000)
-    state = setSnoozedInState(state, 't-expired', now - 1_000)
-    state = setSettledInState(state, 't-settled', true)
-    state = setSettledInState(state, 't-settled-working', true)
+const DAY = 86_400_000
+const noon = new Date(2026, 10, 18, 12).getTime()
+
+describe('Chat list logic', () => {
+  test('a chat leaves the list only when it is archived, however it ended', () => {
+    let state = togglePinInState(parseThreadInboxState(null), 'pin')
+    for (const id of ['away', 'away-running']) state = setArchivedInState(state, id, true)
     const rows = [
-      { id: 't-active', status: 'running' }, { id: 't-wait', status: 'waiting' }, { id: 't-idle', status: 'idle' },
-      { id: 't-off', status: 'working', offline: true }, { id: 't-error', status: 'failed' }, { id: 't-pin', status: 'idle' }, { id: 't-snooze', status: 'idle' },
-      { id: 't-expired', status: 'idle' }, { id: 't-settled', status: 'idle' }, { id: 't-settled-working', status: 'working' },
+      { id: 'finished', status: 'idle', activeAt: noon - 3 * DAY }, { id: 'failed', status: 'failed', activeAt: noon - DAY }, { id: 'running', status: 'working', activeAt: noon },
+      { id: 'offline', status: 'working', offline: true, activeAt: noon - 2 * DAY }, { id: 'pin', status: 'idle' }, { id: 'away', status: 'idle' }, { id: 'away-running', status: 'working', activeAt: noon - 1 },
+      { id: 'new', status: 'idle', current: true }, { id: 'undated', status: 'idle' },
     ]
-    const result = partitionInboxThreads(rows, state, now)
-    expect(result.pinned.map(r => r.id)).toEqual(['t-pin'])
-    expect(result.active.map(r => r.id)).toEqual(['t-active', 't-wait', 't-settled-working'])
-    expect(result.snoozed.map(r => r.id)).toEqual(['t-snooze'])
-    expect(result.settled.map(r => r.id)).toEqual(['t-idle', 't-off', 't-error', 't-expired', 't-settled'])
-    expect(isSnoozedActive(state.snoozed, 't-snooze', now)).toBe(true)
-    expect(isSnoozedActive(state.snoozed, 't-expired', now)).toBe(false)
+    const list = partitionChats(rows, state)
+    expect(list.pinned.map(r => r.id)).toEqual(['pin'])
+    expect(list.recent.map(r => r.id)).toEqual(['new', 'running', 'away-running', 'failed', 'offline', 'finished', 'undated'])
+    expect(list.archived.map(r => r.id)).toEqual(['away'])
   })
 
-  test('snooze presets and remaining time formatter produce readable labels', () => {
-    const now = new Date('2026-11-22T14:00:00Z').getTime()
-    expect(snoozePresets(now).map(p => p.id)).toEqual(['1h', '3h', 'tomorrow', 'week'])
-    expect(formatSnoozeRemaining(now + 45 * 60_000, now)).toBe('45m')
-    expect(formatSnoozeRemaining(now + 3 * 60 * 60_000, now)).toBe('3h')
-    expect(formatSnoozeRemaining(now + 48 * 60 * 60_000, now)).toBe('2d')
+  test('chats are grouped by calendar day or by what they need', () => {
+    const rows = [
+      { id: 'now', status: 'idle', activeAt: noon }, { id: 'midnight', status: 'working', activeAt: new Date(2026, 10, 18).getTime() }, { id: 'last-night', status: 'waiting', activeAt: new Date(2026, 10, 17, 23, 59).getTime() },
+      { id: 'week', status: 'failed', activeAt: noon - 5 * DAY }, { id: 'old', status: 'idle', activeAt: noon - 30 * DAY }, { id: 'open', status: 'idle', current: true },
+    ]
+    const shape = (by: 'date' | 'status') => groupChats(rows, by, noon).map(g => [g.label, g.rows.map(r => r.id)])
+    expect(shape('date')).toEqual([['Today', ['now', 'midnight', 'open']], ['Yesterday', ['last-night']], ['Previous 7 days', ['week']], ['Older', ['old']]])
+    expect(shape('status')).toEqual([['Needs you', ['last-night', 'week']], ['Working', ['midnight']], ['Finished', ['now', 'old', 'open']]])
+    expect(groupChats([], 'date', noon)).toEqual([])
+  })
+
+  test('a chat that finishes out of sight is unread until it is opened, and an archived one that restarts comes back', () => {
+    const start = setArchivedInState(parseThreadInboxState(null), 'away', true), busy = new Set(['a', 'open', 'gone'])
+    const done = followChats(start, [{ id: 'a', status: 'idle' }, { id: 'open', status: 'idle', current: true }, { id: 'gone', status: 'idle', offline: true }, { id: 'quiet', status: 'idle' }], busy, true)
+    expect(done.unreadIds).toEqual(['a'])
+    // The open chat has not been read either while its window is in the background.
+    expect(followChats(start, [{ id: 'open', status: 'idle', current: true }], busy, false).unreadIds).toEqual(['open'])
+    expect(followChats(done, [{ id: 'a', status: 'idle', current: true }], new Set(), true).unreadIds).toEqual([])
+    expect(followChats(done, [{ id: 'a', status: 'working' }], new Set(), true).unreadIds).toEqual([])
+    expect(followChats(start, [{ id: 'away', status: 'working' }], new Set(), true).archivedIds).toEqual([])
+    expect(followChats(done, [{ id: 'a', status: 'idle' }], new Set(), true)).toBe(done)
+  })
+
+  test('archiving drops the pin, pinning brings a chat back, and a deleted chat leaves nothing behind', () => {
+    const pinned = togglePinInState(parseThreadInboxState(null), 'a'), archived = setArchivedInState(pinned, 'a', true)
+    expect([archived.pinnedIds, archived.archivedIds]).toEqual([[], ['a']])
+    expect([togglePinInState(archived, 'a').pinnedIds, togglePinInState(archived, 'a').archivedIds]).toEqual([['a'], []])
+    expect(setArchivedInState(archived, 'a', false).archivedIds).toEqual([])
+    expect(forgetChatInState(archived, 'a').archivedIds).toEqual([])
+    expect(forgetChatInState(archived, 'other')).toBe(archived)
+    // The old list saved "done" and "snoozed" chats. Those are ordinary chats now.
+    expect(parseThreadInboxState({ settledIds: ['a'], snoozed: { b: 1 } })).toEqual(parseThreadInboxState(null))
   })
 
   test('ProjectMonogram shows real discovered project logos and renders nothing (pure text) when absent', async () => {
@@ -142,38 +164,36 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     ], [])).toEqual([{ cwd: '/repo', host: 'This Mac', contextId: 9 }])
   })
 
-  test('settled follows live activity and remains searchable when the shelf is closed', () => {
-    const row = { id: 'auto', title: 'One old task', key: 'k', cwd: '/repo', age: '1h', current: false, status: 'idle', turns: 1 }
-    const inbox = parseThreadInboxState({ viewMode: 'inbox', settledOpen: false })
+  test('a finished chat stays where it was; an archived one is found by search', () => {
+    const row = { id: 'auto', title: 'One old task', key: 'k', cwd: '/repo', age: '1h', current: false, status: 'idle', turns: 1, activeAt: Date.now() }
+    const listed = renderSidebar({ allRows: [row] })
+    expectMarkupContainsAll(listed, ['data-sidebar-view="date"', 'data-chat-group="today"', 'One old task', 'aria-label="Archive One old task"'])
+    expectNone(listed, ['Done chats', 'Snooze', 'Archived chats'])
+    expect(renderSidebar({ allRows: [{ ...row, status: 'working' }] })).not.toContain('aria-label="Archive One old task"')
+    const inbox = parseThreadInboxState({ archivedIds: ['auto'] })
     expect(renderSidebar({ allRows: [row], inbox })).not.toContain('One old task')
-    const result = renderSidebar({ allRows: [row], inbox, filter: 'old' })
-    expectMarkupContainsAll(result, ['Done chats', 'Pin One old task'])
-    expect(result).not.toContain('Restore thread')
-    const resumed = renderSidebar({ allRows: [{ ...row, status: 'working' }], inbox })
-    expectMarkupContainsAll(resumed, ['Active chats', 'One old task'])
-    expect(resumed).not.toContain('Done chats')
+    expectMarkupContainsAll(renderSidebar({ allRows: [row], inbox, filter: 'old' }), ['One old task', 'aria-label="Unarchive One old task"'])
   })
 
-  test('T3Sidebar renders Inbox cards, Pinned/Snoozed/Done shelves, Undo banner, and icon footer', () => {
-    const inbox = parseThreadInboxState({ viewMode: 'inbox', pinnedIds: ['t-pin'], settledIds: ['t-done'], snoozed: { 't-later': Date.now() + 3_600_000 }, snoozedOpen: true, settledOpen: true })
-    const html = renderSidebar({
-      inbox, canGoBack: true, undo: { threadId: 't-done', title: 'Shipped release', verb: 'Settled', previous: inbox },
-      allRows: [
-        { id: 't-pin', key: 'k-pin', title: 'Pinned architecture spec', status: 'idle', age: '5m', current: false, turns: 2, cwd: '/workspace/Xerxes-Agents' },
-        { id: 'thr-1', key: 'key-1', title: 'Match T3 Code UI', status: 'working', age: '12s', current: true, turns: 1, cwd: '/workspace/Xerxes-Agents' },
-        { id: 't-later', key: 'k-later', title: 'Follow up tomorrow', status: 'idle', age: '2h', current: false, turns: 1, cwd: '/workspace/Xerxes-Agents' },
-        { id: 't-done', key: 'k-done', title: 'Shipped release', status: 'idle', age: '1d', current: false, turns: 4, cwd: '/workspace/Xerxes-Agents' },
-      ],
-    })
-    expectMarkupContainsAll(html, ['data-app-sidebar="true"', 'data-sidebar-view="inbox"', 'Xerxes', 'Code', 'Pinned architecture spec', 'Match T3 Code UI', 'Follow up tomorrow', 'Shipped release', 'Snoozed', 'Done chats', 'Done: “Shipped release”', 'Undo', 'aria-label="Skills"', 'aria-label="Schedules"', 'aria-label="Settings"'])
-    // The pages that manage other agents come with the agent controls in Settings.
-    expect(html).not.toContain('aria-label="Superagent"'); expect(html).not.toContain('aria-label="Agents"')
+  test('T3Sidebar renders pinned chats, date groups, status marks, the Undo banner and an icon footer', () => {
+    const inbox = parseThreadInboxState({ pinnedIds: ['t-pin'], archivedIds: ['t-away'], unreadIds: ['t-new'] }), now = Date.now(), cwd = '/workspace/Xerxes-Agents'
+    const row = (id: string, title: string, status: string, activeAt: number, current = false) => ({ id, key: id, title, status, age: '5m', current, turns: 2, cwd, activeAt })
+    const allRows = [row('t-pin', 'Pinned architecture spec', 'idle', now), row('thr-1', 'Match T3 Code UI', 'working', now, true), row('t-new', 'Board update draft', 'idle', now), row('t-ask', 'Vendor renewals', 'waiting', now), row('t-old', 'Shipped release', 'idle', now - 40 * DAY), row('t-away', 'Put away', 'idle', now)]
+    const html = renderSidebar({ inbox, canGoBack: true, undo: { threadId: 't-away', title: 'Put away', verb: 'Archived', previous: inbox }, allRows })
+    expectMarkupContainsAll(html, ['data-app-sidebar="true"', 'data-chat-group="pinned"', 'data-chat-group="today"', 'data-chat-group="older"', 'Archived “Put away”', 'Undo', 'aria-label="Skills"', 'aria-label="Schedules"', 'aria-label="Settings"', 'aria-label="Usage"'])
+    for (const [id, status] of [['t-new', 'unread'], ['thr-1', 'working'], ['t-ask', 'waiting'], ['t-old', 'idle']]) expect(html).toMatch(new RegExp(`data-thread-id="${id}"[^>]*data-thread-status="${status}"|data-thread-status="${status}"[^>]*data-thread-id="${id}"`))
+    expect(html).not.toContain('data-thread-id="t-away"')
+    // Every chat here is in one folder, so its name would only repeat.
+    expect(html).not.toContain('t3-thread__sub')
+    expect(renderSidebar({ inbox, allRows: [...allRows, { ...row('t-other', 'Budget', 'idle', now), cwd: '/workspace/finance' }] })).toContain('t3-thread__sub')
+    expectMarkupContainsAll(renderSidebar({ inbox: { ...inbox, groupBy: 'status' }, allRows }), ['data-chat-group="needs"', 'data-chat-group="working"', 'data-chat-group="idle"'])
+    // Superagent is left out of the app, and the page that manages other agents comes with the agent controls in Settings.
+    expect(html.includes('aria-label="Superagent"')).toBe(SUPERAGENT_IN_APP); expect(html).not.toContain('aria-label="Agents"')
     expectNoHex(html)
   })
 
-  test('T3Sidebar defaults to Machine + Project folder grouping across local and SSH hosts', () => {
-    const inbox = parseThreadInboxState(null)
-    expect(inbox.viewMode).toBe('folders')
+  test('T3Sidebar groups by machine and project folder across local and SSH hosts', () => {
+    const inbox = parseThreadInboxState({ groupBy: 'folder' })
     const sections = [
       {
         kind: 'here' as const, key: 'This Mac\u0000/workspace/Xerxes-Agents', host: 'This Mac', folder: 'Xerxes-Agents', label: 'This Mac · Xerxes-Agents', cwd: '/workspace/Xerxes-Agents',
@@ -197,14 +217,14 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     expectMarkupContainsAll(missing, ['No chat matches', 'Search all messages', 'Clear filter'])
     expect(missing).not.toContain('No projects yet')
 
-    const html = renderSidebar({ inbox: { ...inbox, settledOpen: true }, sections, allRows: [
+    const html = renderSidebar({ inbox, sections, allRows: [
       ...sections[0]!.rows.map(row => ({ ...row, key: row.id, age: 'now', current: false, turns: 2 })),
       { id: 'rem-1', key: 'rem-1', title: 'Swarm Bug Review', status: 'working', cwd: '/srv/demoapp', age: '1m', turns: 1, current: false, contextId: 9 },
     ] })
-    expect(html).toContain('Open This Mac · Xerxes-Agents (/workspace/Xerxes-Agents)')
+    // Finished chats stay in their folder.
+    expect(html).toContain('<span class="t3-folder__count">2</span>')
     expect(html.match(/>Match T3 Code UI</g)).toHaveLength(1)
-    expect(html.indexOf('Done chats')).toBeLessThan(html.indexOf('Match T3 Code UI'))
-    expectMarkupContainsAll(html, ['data-sidebar-view="folders"', 'data-machine-grouped="true"', 'data-machine-group="This Mac"', 'data-machine-group="v5p-128-dev"', 'data-project-folder="/workspace/Xerxes-Agents"', 'data-project-folder="/srv/demoapp"', 'Match T3 Code UI', 'Swarm Bug Review', 'data-brand-provider="xerxes"'])
+    expectMarkupContainsAll(html, ['data-sidebar-view="folder"', 'data-machine-grouped="true"', 'data-machine-group="This Mac"', 'data-machine-group="v5p-128-dev"', 'data-project-folder="/workspace/Xerxes-Agents"', 'data-project-folder="/srv/demoapp"', 'Match T3 Code UI', 'Swarm Bug Review', 'data-thread-provider="xerxes"'])
     expectNoHex(html)
   })
 
@@ -398,7 +418,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       expect(rememberDesktopWorkspace(file, wsA)).toHaveLength(2)
     }, 'xerxes-ws-remove-')
 
-    const state = hideWorkspaceInState(parseThreadInboxState(null), '/workspace/xerxes/')
+    const state = hideWorkspaceInState(parseThreadInboxState({ groupBy: 'folder' }), '/workspace/xerxes/')
     expect(state.hiddenWorkspaces).toEqual(['/workspace/xerxes'])
     const html = renderSidebar({
       snap: makeSnapshot({ workspaceDirectories: ['/workspace/xerxes', '/workspace/Xerxes-Agents'] }), inbox: state,
@@ -444,7 +464,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       acpBinding: { session_id: 'thr-active-ssh', agent_id: 'antigravity', name: 'Antigravity', provider: 'antigravity', transport: 'acp', cwd: '/srv/easydel-src', connected: true },
     })
     const html = renderSidebar({
-      snap, inbox: parseThreadInboxState({ viewMode: 'inbox', settledOpen: true, pinnedIds: ['thr-active-ssh', 'pin-remote-working', 'pin-offline-agy'] }),
+      snap, inbox: parseThreadInboxState({ pinnedIds: ['thr-active-ssh', 'pin-remote-working', 'pin-offline-agy'] }),
       allRows: [
         { id: 'thr-active-ssh', key: 'thr-active-ssh', title: 'Transforming Qwen Into Loop Transformer', status: 'working', age: '31m 11s', turnStartedAt: now - 1871_000, current: true, turns: 4, cwd: '/srv/easydel-src', host: 'demo-v5p-128_dev_1', branch: 'main', provider: 'antigravity' },
         { id: 'pin-remote-working', key: 'pin-remote-working', title: 'Update EasyDeL TPU Slice Serving', status: 'working', age: '', turnStartedAt: now - 125_000, current: false, turns: 0, cwd: '/srv/easydel-src', host: 'demo-v5p-1024_2', provider: 'antigravity', contextId: -2 },
@@ -452,16 +472,18 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
         { id: 'unpinned-local', key: 'unpinned-local', title: 'Read TPU Setup Script', status: 'idle', age: '1h', current: false, turns: 1, cwd: '/workspace/EasyDeL', host: 'This Mac', provider: 'xerxes', contextId: 1 },
       ],
     })
-    expectMarkupContainsAll(html, ['data-thread-id="thr-active-ssh"', 'data-thread-id="pin-remote-working"', 'data-thread-id="pin-offline-agy"', 'data-thread-status="offline"', 'Update EasyDeL TPU Slice Serving (offline)', 'data-brand-provider="antigravity"', 'data-brand-provider="claude-code"', 'data-brand-provider="xerxes"', '· demo-v5p-128_dev_1', '· demo-v5p-1024_2', '· demo-v5p-1024_3', '· This Mac', 'aria-label="Unpin Update EasyDeL TPU Slice Serving"', 'aria-label="Pin Read TPU Setup Script"'])
+    expectMarkupContainsAll(html, ['data-thread-id="thr-active-ssh"', 'data-thread-id="pin-remote-working"', 'data-thread-id="pin-offline-agy"', 'data-thread-status="offline"', 'Update EasyDeL TPU Slice Serving (offline)', 'data-brand-provider="antigravity"', 'data-brand-provider="claude-code"', 'data-thread-provider="xerxes"', '· demo-v5p-128_dev_1', '· demo-v5p-1024_2', '· demo-v5p-1024_3', '· This Mac', 'aria-label="Unpin Update EasyDeL TPU Slice Serving"', 'aria-label="Pin Read TPU Setup Script"'])
     expect(html).toMatch(/2m [56]s/)
     expectNoHex(html)
 
     const localOnlyHtml = renderSidebar({
-      snap: makeSnapshot({ contextHost: undefined, storageScope: 'local' }), inbox: parseThreadInboxState({ viewMode: 'inbox', settledOpen: true }),
+      snap: makeSnapshot({ contextHost: undefined, storageScope: 'local' }), inbox: parseThreadInboxState(null),
       allRows: [{ id: 'local-1', key: 'local-1', title: 'Local task', status: 'idle', age: '5m', current: true, turns: 1, cwd: '/workspace/Xerxes-Agents', host: 'This Mac', provider: 'xerxes' }],
     })
     expect(localOnlyHtml).not.toContain('· This Mac')
-    expect(localOnlyHtml).toContain('data-brand-provider="xerxes"')
+    // Only a chat run by another agent carries its logo.
+    expect(localOnlyHtml).toContain('data-thread-provider="xerxes"')
+    expect(localOnlyHtml).not.toContain('t3-thread__provider')
     expectNoHex(localOnlyHtml)
   })
 

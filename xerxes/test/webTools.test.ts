@@ -7,6 +7,7 @@ import { ConfigurationError, ValidationError, XerxesTimeoutError } from '../src/
 import { DuckDuckGoInstantAnswerProvider, DuckDuckGoSearch, type DuckDuckGoSearchProvider } from '../src/tools/duckduckgoEngine.js'
 import { GoogleCustomSearchClient, googleSearchFromEnv, googleSearchLimitations } from '../src/tools/googleSearch.js'
 import { PublicWebClient, analyzeUrl, apiRequest, readRssFeed, scrapeWebPage, type WebFetch } from '../src/tools/webTools.js'
+import { smallPdf } from './support/smallPdf.js'
 import { waitUntil } from './support/tempWorkspace.js'
 
 const PUBLIC_DNS = { dnsLookup: async () => ['93.184.216.34'] }
@@ -64,6 +65,16 @@ test('web scraper extracts static HTML without browser automation', async () => 
   expect(page.links).toEqual([{ text: 'Guide', url: 'https://docs.example.com/guide' }])
   expect(page.images).toEqual([{ alt: 'Xerxes', src: 'https://docs.example.com/logo.png' }])
 })
+
+test.skipIf(process.platform !== 'darwin')('a PDF on the web is read as its words, not its bytes', async () => {
+  const pdf = smallPdf('Rent notice: 45 days')
+  const page = await scrapeWebPage({ url: 'https://example.com/docs/Rent%20law.pdf' }, client(async () => new Response(pdf, { headers: { 'content-type': 'application/pdf' } })))
+  expect(page).toMatchObject({ title: 'Rent law.pdf', statusCode: 200 })
+  expect(page.content).toContain('Rent notice: 45 days')
+  expect(page.content).not.toContain('endobj')
+  // An address that ends in .pdf can still be a web page.
+  expect((await scrapeWebPage({ url: 'https://example.com/a.pdf' }, client(async () => new Response('<p>Sign in</p>', { headers: { 'content-type': 'text/html' } })))).content).toBe('Sign in')
+}, 20_000)
 
 test('API client serializes JSON, preserves safe query parameters, and redacts cookie headers', async () => {
   let reqUrl = ''; let reqInit: RequestInit | undefined

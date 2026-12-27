@@ -3,6 +3,7 @@
 
 /** O(1)-map synchronization of in-chat agent cards with daemon fleet snapshots and live subagent events. */
 
+import { SENT_NOTE } from '../../client/sentToCloud.js'
 import { isPlainObject } from '../../client/wireSchema.js'
 import { toolPhrase } from './activityPhrase.js'
 import type { AgentMember, SessionRow, ToolItem } from './types.js'
@@ -118,6 +119,9 @@ function readableCall(call: ToolItem): ToolItem {
 }
 
 const firstLine = (text: string | undefined): string | undefined => {
+  // Kept with the first line of the answer it stands above, or the card would have a note and no answer.
+  const note = text === undefined ? undefined : SENT_NOTE.exec(text)?.[0]
+  if (note) return `${note.trimEnd()}\n${firstLine(text!.slice(note.length)) ?? ''}`
   const line = text?.split('\n').map(v => v.trim()).find(Boolean)
   return line ? (line.length > 160 ? `${line.slice(0, 159)}…` : line) : undefined
 }

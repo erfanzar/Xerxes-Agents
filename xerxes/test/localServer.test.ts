@@ -7,14 +7,14 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createLocalServer, ServerError, type ServerPorts } from '../src/local/server.js'
+import { createLocalServer, savedConversationLimits, ServerError, type ServerPorts } from '../src/local/server.js'
 
 let dir: string
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'xerxes-local-srv-')) })
 afterEach(async () => { await rm(dir, { recursive: true, force: true }) })
 
 interface Fake {
-  readonly ports: ServerPorts; readonly spawned: { argv: string[]; logPath: string }[]; readonly signals: { pid: number; signal: string }[]
+  readonly ports: ServerPorts; readonly spawned: { argv: string[]; logPath: string; env?: Readonly<Record<string, string>> }[]; readonly signals: { pid: number; signal: string }[]
   readonly alive: Set<number>; readonly commands: Map<number, string>
   health: 'ok' | 'down'; portBusy: boolean; binary: string | undefined; ignoreSigterm: boolean
   exitImmediately: number | undefined; logLine: string; ran: string[][]; versionOutput: string | undefined
@@ -33,8 +33,8 @@ function fake(): Fake {
     fetch: async () => { if (state.health === 'down') throw new Error('ECONNREFUSED'); return { status: 200 } },
     signal(pid, signal) { state.signals.push({ pid, signal }); if (signal === 'SIGKILL' || !state.ignoreSigterm) state.alive.delete(pid) },
     run: async argv => { state.ran.push([...argv]); if (state.versionOutput === undefined) throw new Error('not found'); return { exitCode: 0, output: state.versionOutput } },
-    spawn(argv, { logPath }) {
-      state.spawned.push({ argv, logPath }); appendFileSync(logPath, `${state.logLine}\n`)
+    spawn(argv, { logPath, env }) {
+      state.spawned.push({ argv, logPath, ...(env === undefined ? {} : { env }) }); appendFileSync(logPath, `${state.logLine}\n`)
       const pid = 4242
       if (state.exitImmediately !== undefined) return { pid, exited: Promise.resolve(state.exitImmediately) }
       state.alive.add(pid); state.commands.set(pid, argv.join(' '))
@@ -55,6 +55,13 @@ describe('createLocalServer', () => {
     const state = JSON.parse(await readFile(join(dir, 'server.json'), 'utf8'))
     expect(state).toMatchObject({ pid: 4242, port: 11581, model: '/models/bonsai-9b.gguf', logPath: join(dir, 'llama-server.log') })
     expect(typeof state.startedAt).toBe('string')
+  })
+
+  test('limits what llama-server keeps of earlier conversations to a share of the memory here', async () => {
+    const f = fake(); await createLocalServer(f.ports, { stateDir: dir, totalMemBytes: 24 * 1024 ** 3 }).start(start)
+    expect(f.spawned[0]?.env).toEqual({ LLAMA_ARG_CACHE_RAM: '2048', LLAMA_ARG_CTX_CHECKPOINTS: '8', LLAMA_ARG_BATCH: '512' })
+    expect(savedConversationLimits(4 * 1024 ** 3).LLAMA_ARG_CACHE_RAM).toBe('512')
+    expect(savedConversationLimits(256 * 1024 ** 3)).toEqual({ LLAMA_ARG_CACHE_RAM: '8192', LLAMA_ARG_CTX_CHECKPOINTS: '16' })
   })
 
   test('a configured llama_server_path is used, and a missing binary is an actionable error', async () => {

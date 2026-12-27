@@ -11,7 +11,8 @@ import { memoryGuardNote } from '../runtime/memoryGuard.js'
 import { ProcessRegistry, terminateProcessSubtree, type ProcessSignal } from '../runtime/processRegistry.js'
 import { parseTerminalOutputCursor } from '../runtime/terminalOutput.js'
 import type { TerminalRegistry } from '../runtime/terminalRegistry.js'
-import type { BoundCommandSandbox, CommandSandboxRunner } from '../security/commandSandbox.js'
+import { folderShield, type BoundCommandSandbox, type CommandSandboxRunner } from '../security/commandSandbox.js'
+import { currentHiddenFolders } from '../security/hiddenFolders.js'
 import type { JsonObject, ToolDefinition } from '../types/toolCalls.js'
 import { BackgroundCommandManager, type BackgroundStartResult, MAX_CHECK_WAIT_MS } from './backgroundCommands.js'
 import { optionalBoolean, optionalInteger, optionalString, optionalStringArray, requireRange, requiredString } from './inputs.js'
@@ -107,12 +108,15 @@ export function registerProcessTools(
     const notify = optionalBoolean(inputs, 'notify_on_completion', false)
     if (notify && context.metadata.goal_turn_human !== true) throw new ValidationError('notify_on_completion', 'requires a direct user turn')
     if (notify && !completionWatch) throw new ValidationError('notify_on_completion', 'is not enabled by this host')
-    const sandbox = inputs.unsandboxed === true ? undefined : context.commandSandbox
-    if (localOnlyActive() && sandbox === undefined) {
+    const contained = inputs.unsandboxed === true ? undefined : context.commandSandbox
+    if (localOnlyActive() && contained === undefined) {
       throw localOnlyRefusal(inputs.unsandboxed === true
         ? 'running a command outside the no-network sandbox'
         : 'running a command, because no sandbox without network is available here')
     }
+    // Private folders stay hidden however else the command runs. Where they cannot be, the person was asked first.
+    const hiddenFolders = currentHiddenFolders()
+    const sandbox = contained ?? (hiddenFolders.length ? (await folderShield())?.(hiddenFolders) : undefined)
     const result = await executeCommand(inputs, paths, signal, background, terminals, owner, sandbox)
     if (!notify || !('procId' in result)) return result
     try {
@@ -266,7 +270,7 @@ export async function executeCommand(
       command: argv, cwd: await paths.relative(cwd), exitCode, stdout: stdoutResult.text,
       stderr: guardNote ? (stderrResult.text ? `${stderrResult.text}\n` : '') + guardNote : stderrResult.text,
       timedOut, truncated: stdoutResult.truncated || stderrResult.truncated,
-      ...(sandbox ? { sandbox: sandbox.runner } : {}),
+      ...(sandbox && !sandbox.shieldOnly ? { sandbox: sandbox.runner } : {}),
     }
   } finally {
     clearTimeout(timer)

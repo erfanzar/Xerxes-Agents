@@ -2,7 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { ProfileStore } from '../src/bridge/profiles.js'
@@ -20,12 +21,12 @@ type Call = (method: string, params?: JsonRpcPayload) => Promise<Record<string, 
 const bonsai = { name: 'bonsai-local', provider: 'custom', base_url: 'http://127.0.0.1:11581/v1', api_key: '', model: 'ternary-bonsai-2-27b', data_trust: 'local', model_capabilities: {}, sampling: {} }
 const openrouter = { name: 'openrouter', provider: 'openrouter', base_url: 'https://openrouter.ai/api/v1', api_key: 'or-key', model: 'deepseek/deepseek-v4.1-flash', model_capabilities: {}, sampling: {} }
 
-/** The cloud lead gets no file; local agents work in the person's own folder, and their replies are short. */
-const HYBRID = { private_paths: ['**'], read_only_inputs: false, output_dir: '.', cloud_results: 'summary', summary_max_bytes: 3000, approve_outbound: 'off' }
+/** The cloud model works on files itself; commands run without the private folders, and local agents' replies are short. */
+const HYBRID = { commands: 'hide', read_only_inputs: false, output_dir: '.', cloud_results: 'summary', summary_max_bytes: 3000, approve_outbound: 'off' }
 
 async function withDaemon(
   profiles: Record<string, unknown> | undefined, options: { localSetup?: LocalCommandRunner; loaded?: Record<string, unknown>; realSocket?: boolean },
-  body: (call: Call, ctx: { session: () => DaemonSession; configPath: string; store: ProfileStore; eventsOf: (t: string) => JsonRpcPayload[] }) => Promise<void>,
+  body: (call: Call, ctx: { session: () => DaemonSession; configPath: string; store: ProfileStore; runtime: InMemoryDaemonRuntime; eventsOf: (t: string) => JsonRpcPayload[] }) => Promise<void>,
 ): Promise<void> {
   await withTempDir(async root => {
     const profilesFile = join(root, 'profiles.json'); if (profiles) await writeFile(profilesFile, JSON.stringify({ profiles }))
@@ -39,7 +40,7 @@ async function withDaemon(
     const client = options.realSocket ? await SocketDaemonClient.connect(socketPath) : new InMemoryDaemonClient(server, 'desktop-task')
     try {
       await client.call('initialize', { session_key: 'desktop-task' })
-      await body((m, p = {}) => client.call(m, p), { session: () => runtime.listSessions()[0]!, configPath, store, eventsOf: t => client.eventsOf(t) })
+      await body((m, p = {}) => client.call(m, p), { session: () => runtime.listSessions()[0]!, configPath, store, runtime, eventsOf: t => client.eventsOf(t) })
     } finally { client.close(); await server.stop() }
   }, 'xerxes-run-mode-daemon-')
 }
@@ -75,11 +76,11 @@ test('Hybrid needs Bonsai and a cloud lead; then the lead runs the task, the bou
     // Bonsai is chosen, so no cloud model is there to lead yet.
     store.setActive('bonsai-local'); expect(await call('run_mode.set', { mode: 'hybrid', lead: 'cloud' })).toMatchObject({ ok: false, code: 'needs_cloud_profile' })
     expect(await call('run_mode.set', { mode: 'hybrid', lead: 'cloud', worker_profile: 'bonsai-local' })).toMatchObject({ ok: false, code: 'wrong_location' })
-    expect(await call('run_mode.set', { mode: 'hybrid', lead: 'cloud', worker_profile: 'openrouter' })).toMatchObject({ ok: true, mode: 'hybrid', lead: 'cloud', advisor: null, restart_required: true, worker: { profile: 'openrouter', local: false } })
+    expect(await call('run_mode.set', { mode: 'hybrid', lead: 'cloud', worker_profile: 'openrouter' })).toMatchObject({ ok: true, mode: 'hybrid', lead: 'cloud', advisor: null, restart_required: false, worker: { profile: 'openrouter', local: false } })
     expect(store.chosenActive()).toBe('openrouter')
     expect(((await call('session.status', {})).session as Record<string, unknown>).model).toBe('deepseek/deepseek-v4.1-flash')
     expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual({ runtime: { data_boundary: 'hybrid', boundary: HYBRID } })
-    expect((await call('agent.settings.get', {})).settings).toMatchObject({ default: 'balanced', balanced: { model: 'ternary-bonsai-2-27b', provider_profile: 'bonsai-local', reasoning_effort: 'off' }, smart: { model: 'deepseek/deepseek-v4.1-flash', provider_profile: 'openrouter' } })
+    expect((await call('agent.settings.get', {})).settings).toMatchObject({ default: 'inherit', light: { model: 'ternary-bonsai-2-27b', provider_profile: 'bonsai-local' }, balanced: { provider_profile: 'openrouter' }, smart: { model: 'deepseek/deepseek-v4.1-flash', provider_profile: 'openrouter' } })
     expect((await call('provider_list', {})).active_chosen).toBe(true)
   })
 })
@@ -127,7 +128,7 @@ test('Hybrid is led from the cloud unless asked otherwise, keeps the lead it has
     // An external agent runs its own model calls outside Xerxes: Hybrid does not start it.
     const refused = await call('acp.connect', { agent_id: 'claude-code' })
     expect(refused.ok).toBe(false)
-    expect(String(refused.error)).toContain('Hybrid keeps your files on this machine')
+    expect(String(refused.error)).toContain('cannot keep private files from claude-code')
   })
 })
 
@@ -137,7 +138,7 @@ test('mode, source and model change in one call: the open chat and new ones star
       ok: true, mode: 'hybrid', lead: 'cloud', worker: { profile: 'openrouter', model: 'anthropic/claude-opus-5.6', local: false },
     })
     expect(store.get('openrouter')).toMatchObject({ model: 'anthropic/claude-opus-5.6', api_key: 'or-key' })
-    expect((await call('agent.settings.get', {})).settings).toMatchObject({ smart: { model: 'anthropic/claude-opus-5.6' }, balanced: { provider_profile: 'bonsai-local' } })
+    expect((await call('agent.settings.get', {})).settings).toMatchObject({ smart: { model: 'anthropic/claude-opus-5.6' }, light: { provider_profile: 'bonsai-local' } })
     // Without a source it is a model of the current one.
     expect(await call('run_mode.set', { mode: 'cloud', worker_model: 'z-ai/glm-5' })).toMatchObject({ ok: true, mode: 'cloud', worker: { profile: 'openrouter', model: 'z-ai/glm-5' } })
     // Led locally it is the advisor's model, and the source keeps its own.
@@ -362,3 +363,35 @@ test('a daemon without the ports says so instead of pretending', () =>
       expect(await c.call('local.status', {})).toMatchObject({ ok: false, code: 'unsupported' })
     } finally { c.close(); await server.stop() }
   }, 'xerxes-run-mode-bare-'))
+
+test('a folder is kept private at once: saved, reported, in use without a restart, and closed to external agents', () =>
+  withDaemon({ 'bonsai-local': bonsai, openrouter }, {}, async (call, { configPath, runtime, session }) => {
+    const home = await realpath(await mkdtemp(join(homedir(), '.xerxes-kept-test-'))), other = join(home, 'Taxes')
+    await mkdir(other)
+    try {
+      const saved = async () => (JSON.parse(await readFile(configPath, 'utf8')) as { runtime: Record<string, unknown> }).runtime
+      expect(await call('run_mode.set', { mode: 'cloud', worker_profile: 'openrouter' })).toMatchObject({ ok: true, private_folders: [], privacy: { all_files: false } })
+      expect(await call('private_folders.set', { add: [home] })).toMatchObject({ ok: true, mode: 'cloud', private_folders: [home], restart_pending: false })
+      expect(await saved()).toEqual({ private_folders: [home] }); expect(runtime.settings().private_folders).toEqual([home])
+      // Hybrid from the cloud and back is in use at once too, and the folder stays.
+      expect(await call('run_mode.set', { mode: 'hybrid' })).toMatchObject({ ok: true, restart_required: false, restart_pending: false, running_mode: 'hybrid', private_folders: [home] })
+      expect(runtime.settings()).toMatchObject({ data_boundary: 'hybrid', boundary: HYBRID, private_folders: [home] })
+      expect(await call('run_mode.set', { mode: 'hybrid', privacy: { all_files: true } })).toMatchObject({ ok: true, restart_pending: false, privacy: { all_files: true } })
+      expect((await saved()).boundary).toMatchObject({ private_paths: ['**'] })
+      expect((await call('agent.settings.get', {})).settings).toMatchObject({ balanced: { provider_profile: 'bonsai-local' } })
+      expect(await call('run_mode.set', { mode: 'hybrid', privacy: { all_files: false } })).toMatchObject({ ok: true, privacy: { all_files: false } })
+      expect(await call('run_mode.set', { mode: 'cloud' })).toMatchObject({ ok: true, restart_pending: false })
+      expect(await saved()).toEqual({ private_folders: [home] }); expect(runtime.settings().data_boundary).toBeUndefined()
+      // An external agent reads files on its own, so it does not work beside one.
+      session().cwd = home
+      expect(String((await call('acp.connect', { agent_id: 'claude-code' })).error)).toContain('files you keep private')
+      // Refusals name the reason and change nothing.
+      for (const [params, code, why] of [[{ add: [join(home, 'gone')] }, 'invalid_folder', 'no such folder'], [{ add: [homedir()] }, 'invalid_folder', 'inside your home folder'], [{}, 'invalid_request', 'Name the folders'], [{ add: 'x' }, 'invalid_request', 'Name the folders'], [{ add: [3] }, 'invalid_request', 'Name the folders']] as const) {
+        const refused = await call('private_folders.set', params as JsonRpcPayload)
+        expect(refused).toMatchObject({ ok: false, code }); expect(String(refused.error)).toContain(why)
+      }
+      expect(await call('private_folders.set', { add: [other], remove: [home] })).toMatchObject({ ok: true, private_folders: [other] })
+      expect(await call('private_folders.set', { remove: [other] })).toMatchObject({ ok: true, private_folders: [] })
+      expect(await saved()).toEqual({}); expect(runtime.settings().private_folders).toBeUndefined()
+    } finally { await rm(home, { recursive: true, force: true }) }
+  }))

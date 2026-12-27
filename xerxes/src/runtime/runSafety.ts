@@ -17,7 +17,8 @@ const GIT_TIMEOUT_MS = 15_000
 const PROTECTED_FOLDER_NAMES = new Set(['.git', '.hg', '.svn', 'node_modules', '.venv', 'venv'])
 const FILE_WRITERS: Readonly<Record<string, string>> = {
   Write: 'file_path', WriteFile: 'file_path', AppendFile: 'file_path', Edit: 'file_path',
-  FileEditTool: 'file_path', XlsxWriter: 'path', XlsxConvert: 'output_path', PdfWriter: 'path', find_and_replace: 'file_path',
+  FileEditTool: 'file_path', XlsxWriter: 'path', XlsxConvert: 'output_path', PdfWriter: 'path',
+  PdfEditor: 'output_path', DocxWriter: 'path', SlidesWriter: 'path', OfficeEditor: 'output_path', find_and_replace: 'file_path',
 }
 const CODING_FILE_TARGETS: Readonly<Record<string, readonly string[]>> = {
   delete_file: ['path'], move_file: ['source', 'destination'], copy_file: ['destination'], find_and_replace: ['file_path'],
@@ -33,7 +34,8 @@ export interface RunSafetyPort {
   toolDisposition(call: Pick<ToolCall, 'function'>): 'allow' | undefined
   /** A file tool writing an input or a protected folder; asked under `accept-all` in Private mode. */
   writesLockedPath?(call: Pick<ToolCall, 'function'>): boolean
-  commandSandbox(): BoundCommandSandbox | undefined
+  /** `hiddenFolders`: private folders its commands may not see at all. */
+  commandSandbox(hiddenFolders?: readonly string[]): BoundCommandSandbox | undefined
   approved(call: Pick<ToolCall, 'function'>): void
 }
 
@@ -121,6 +123,7 @@ export class RunSafety implements RunSafetyPort {
   readonly #tempFolder: string
   readonly #sandbox: CommandSandbox | undefined
   #bound: BoundCommandSandbox | undefined
+  #boundWithout = ''
 
   private constructor(outputFolder: string, snapshot: InputSnapshot, tempFolder: string, options: RunSafetyOptions) {
     this.outputFolder = outputFolder
@@ -177,11 +180,13 @@ export class RunSafety implements RunSafetyPort {
     return written.sort((a, b) => b.modifiedAt - a.modifiedAt || a.path.localeCompare(b.path))
   }
 
-  commandSandbox(): BoundCommandSandbox | undefined {
+  commandSandbox(hiddenFolders: readonly string[] = []): BoundCommandSandbox | undefined {
     if (!this.#sandbox) return undefined
+    const without = hiddenFolders.join('\0')
+    if (without !== this.#boundWithout) { this.#bound = undefined; this.#boundWithout = without }
     return (this.#bound ??= this.#sandbox.bind({
       writable: [this.outputFolder, this.#tempFolder], readOnlyFolders: this.#protectedFolders,
-      readOnlyFiles: [...this.#inputs.keys()], tempFolder: this.#tempFolder,
+      readOnlyFiles: [...this.#inputs.keys()], tempFolder: this.#tempFolder, ...(hiddenFolders.length ? { hiddenFolders } : {}),
     }))
   }
 

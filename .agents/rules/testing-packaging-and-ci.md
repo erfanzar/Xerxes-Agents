@@ -34,7 +34,7 @@ Applies across all repository changes, release/packaging edits, `.github/workflo
 ## 4. Bundled Skills, Harness Lint, Docs, Examples & Playground
 
 - **Strict `SKILL.md` & harness rules (`skillLint.ts`, `harnessLint.ts`, `promptScanner.ts`)**:
-  - Start YAML frontmatter at byte 0 (`---` ... `---`) using only the 14 `SKILL_FRONTMATTER_KEYS`; keep `description` single-line (no `|`/`>-` block scalars, multiline lists, or nested mappings); match `name` to parent dir; avoid collisions with `COMMAND_REGISTRY` or the 119 bundled skills; never cite unshipped relative `scripts/...` paths.
+  - Start YAML frontmatter at byte 0 (`---` ... `---`) using only the 14 `SKILL_FRONTMATTER_KEYS`; keep `description` single-line (no `|`/`>-` block scalars, multiline lists, or nested mappings); match `name` to parent dir; avoid collisions with `COMMAND_REGISTRY` or the 57 bundled skills; never cite unshipped relative `scripts/...` paths.
   - Keep `AGENTS.md`, rules, skills, commands, and agents free of prompt-scanner threat phrases, credential shapes, hostile/oversized HTML comments, and invisible Unicode characters.
   - Respect runtime budgets: root `AGENTS.md` `< 16 KiB` (repo target `< 14,500 B`; universal rules inside first 1,500 chars for `leanPrompt.ts`), rules/workspace `.md` files `< 6,000 B` (repo target `< 5,800 B`), skill index cap 128 entries / 16 KiB.
 - **Docs**: `docs/bun-docs.json` rejects retired `legacy` keys; build with `bun run docs:build` into manifest-owned `docs/_bun/`.

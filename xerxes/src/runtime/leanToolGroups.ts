@@ -14,7 +14,7 @@ const LEAN_TOOL_GROUPS: readonly LeanToolGroup[] = Object.freeze([
   { label: 'schedules and watchers (timers, recurring jobs, watch files, terminals, feeds)', names: ['schedule', 'manage_schedule', 'list_schedules', 'manage_task', 'list_monitors', 'stop_monitor', 'list_monitor_sources', 'read_terminal_output'], pattern: /^monitor_|schedul/iu },
   { label: 'planning (todo list, documents, modes, goals)', names: ['TodoWriteTool', 'ArtifactTool', 'EnterPlanModeTool', 'ExitPlanModeTool', 'SetInteractionModeTool'], pattern: /goal/iu },
   { label: 'files and code (list, outline, patch, copy, move, delete, worktrees)', names: ['AppendFile', 'ListDir', 'FileOutlineTool', 'ApplyPatchTool', 'NotebookEditTool', 'copy_file', 'move_file', 'delete_file', 'analyze_code_structure', 'create_diff', 'apply_diff', 'EnterWorktreeTool', 'ExitWorktreeTool', 'ReadFile', 'WriteFile', 'FileEditTool', 'GlobTool', 'GrepTool'], pattern: /^lsp|file|diff/iu },
-  { label: 'data (JSON, CSV, text, dates, encodings, Excel, PDF)', names: ['JSONProcessor', 'CSVProcessor', 'TextProcessor', 'DataConverter', 'DateTimeProcessor', 'PdfWriter'], pattern: /^Xlsx/u },
+  { label: 'data (JSON, CSV, text, dates, encodings, Excel, Word, PowerPoint, PDF)', names: ['JSONProcessor', 'CSVProcessor', 'TextProcessor', 'DataConverter', 'DateTimeProcessor', 'PdfWriter', 'PdfEditor', 'DocxWriter', 'SlidesWriter', 'OfficeEditor'], pattern: /^Xlsx/u },
   { label: 'commands (background jobs, interactive terminals)', names: ['exec_command', 'check_command', 'kill_command', 'list_commands', 'write_stdin'], pattern: /^pty_/u },
   { label: 'git (status, diff, log, stage)', pattern: /^git_/u },
   { label: 'images and media', pattern: /image|media|audio|video|speech/iu },

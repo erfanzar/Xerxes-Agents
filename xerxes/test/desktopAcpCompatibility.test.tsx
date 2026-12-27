@@ -18,6 +18,7 @@ import { Store, parseAcpSessionBinding, type AcpSessionBinding, type PickerProfi
 import { T3ModelPicker } from '../src/desktop/renderer/T3ModelPicker.js'
 import { toolImagesOf } from '../src/desktop/renderer/toolImages.js'
 import type { ToolItem } from '../src/desktop/renderer/types.js'
+import { SUPERAGENT_IN_APP } from '../src/desktop/superagentSwitch.js'
 import { SHEETS, VscodeChat } from '../src/vscode/ui/VscodeApp.js'
 import { FakeDesktopBridge, expectMarkupContainsAll } from './support/desktopHarness.js'
 
@@ -493,8 +494,8 @@ describe('Desktop & VS Code ACP Compatibility + Antigravity Wire Hygiene', () =>
   })
 })
 
-test('a native question offers Superagent only when the daemon allows delegation', () => {
+test('a native question offers Superagent only when it is in the app and the daemon allows delegation', () => {
   const question = { requestId: 'native', toolCallId: 'ask', items: [{ id: 'format', question: 'Format?', options: ['Plain', 'Rich'], allowFreeform: true }] }
-  expect(render(createElement(QuestionCard, { question: { ...question, canDelegate: true }, plan: null }))).toContain('Ask Superagent')
+  expect(render(createElement(QuestionCard, { question: { ...question, canDelegate: true }, plan: null })).includes('Ask Superagent')).toBe(SUPERAGENT_IN_APP)
   expect(render(createElement(QuestionCard, { question, plan: null }))).not.toContain('Ask Superagent')
 })

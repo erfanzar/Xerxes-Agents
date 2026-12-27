@@ -35,6 +35,17 @@ test('folders, missing files and a linked Attachments folder are refused with a 
   expect(await attachFile({ cwd: chat, source: join(elsewhere, 'a.txt'), name: 'a.txt' })).toMatchObject({ ok: false, error: expect.stringContaining('is not a folder') })
 }))
 
+test('a file from a private folder is not copied to where a cloud model could open it', () => withFolders(async (chat, elsewhere) => {
+  await writeFile(join(elsewhere, 'fees.csv'), 'a'); await mkdir(join(elsewhere, 'inner'))
+  const from = { source: join(elsewhere, 'fees.csv'), name: 'fees.csv', privateFolders: [join(elsewhere, 'gone'), elsewhere] }
+  expect(await attachFile({ ...from, cwd: chat })).toMatchObject({ ok: false, error: expect.stringContaining('is in a folder you keep private') })
+  expect(await Bun.file(join(chat, 'Attachments', 'fees.csv')).exists()).toBe(false)
+  // A chat in the private folder works with it as with any other, and so does one whose other folders are private.
+  expect(await attachFile({ ...from, cwd: elsewhere })).toEqual({ ok: true, file: { name: 'fees.csv', path: 'fees.csv' } })
+  expect(await attachFile({ ...from, cwd: join(elsewhere, 'inner') })).toMatchObject({ ok: true })
+  expect(await attachFile({ ...from, cwd: chat, privateFolders: [chat] })).toMatchObject({ ok: true })
+}))
+
 test('a name cannot leave the folder or hide the file', () => {
   expect(attachmentName('../../etc/passwd')).toBe('passwd')
   expect(attachmentName('..\\..\\boot.ini')).toBe('boot.ini')
@@ -46,7 +57,7 @@ test('a name cannot leave the folder or hide the file', () => {
 test('only a well-formed request from the window is acted on', () => {
   const good = { cwd: '/chat', source: '/tmp/a.csv', name: 'a.csv' }
   expect(attachFileRequestOf(good)).toEqual(good)
-  for (const bad of [null, [], {}, { ...good, cwd: 'chat' }, { ...good, source: 'a.csv' }, { ...good, name: '' }, { ...good, name: 'a\0b' }, { ...good, source: new Uint8Array(MAX_PASTED_BYTES + 1) }]) {
+  for (const bad of [null, [], {}, { ...good, cwd: 'chat' }, { ...good, source: 'a.csv' }, { ...good, name: '' }, { ...good, name: 'a\0b' }, { ...good, privateFolders: 'x' }, { ...good, privateFolders: [3] }, { ...good, source: new Uint8Array(MAX_PASTED_BYTES + 1) }]) {
     expect(attachFileRequestOf(bad)).toHaveProperty('error')
   }
 })

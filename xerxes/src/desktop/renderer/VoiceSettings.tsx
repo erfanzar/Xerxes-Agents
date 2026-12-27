@@ -11,7 +11,7 @@ import type { SpeechModelState } from '../main/speechModel.js'
 import { desktopError } from './desktopRpc.js'
 import { Dictation, voiceHint, type VoicePhase } from './Dictation.js'
 import { isMacPlatform } from './runModeView.js'
-import { useShowsAgentChoices } from './agentChoices.js'
+import { SUPERAGENT_IN_APP } from '../superagentSwitch.js'
 import { preferencesKey, readVoicePreferences, saveVoicePreferences, voiceChange, type VoicePreferences } from './voiceInput.js'
 
 const languages: Record<string, string> = {
@@ -151,8 +151,8 @@ function ArtemisShortcut(): ReactElement | null {
   </div>
 }
 
-export function VoiceSettings(): ReactElement {
-  const wakeStatus = useContext(WakeStatus), superagent = useShowsAgentChoices()
+export function VoiceSettings({ superagent = SUPERAGENT_IN_APP }: { superagent?: boolean }): ReactElement {
+  const wakeStatus = useContext(WakeStatus)
   const lastEngine = useRef<VoicePreferences['engine']>(isMacPlatform() ? 'apple' : 'provider')
   const [prefs, setPrefs] = useState(readVoicePreferences), [options, setOptions] = useState<{ apple: boolean; parakeet: boolean; host: string; model: string } | null>(null)
   const [model, setModel] = useState<SpeechModelState | null>(null)
@@ -193,8 +193,8 @@ export function VoiceSettings(): ReactElement {
     : parakeet ? (options && !options.parakeet ? 'This build does not include the Parakeet speech engine.' : 'English only. See live text as you speak. Audio stays on this device.')
     : options?.host ? 'Recordings go to ' + options.host + ' after you stop. Model · ' + options.model
     : 'Set XERXES_DICTATION_BASE_URL and XERXES_DICTATION_API_KEY in the desktop environment and relaunch.'
-  // Live voice and the wake word talk to Superagent, which is shown with the agent controls. Someone who has the wake word on can always turn it off.
-  const shows = (name: string): boolean => superagent || (name === 'wake' ? Boolean(prefs.wake) : name !== 'live')
+  // The wake word belongs to Superagent. Someone who has it on can always turn it off.
+  const shows = (name: string): boolean => name !== 'wake' || superagent || Boolean(prefs.wake)
   return <div className="voice-settings">
     <nav className="voice-jumps" aria-label="Voice sections">
       {Object.entries(sections).filter(([name]) => shows(name)).map(([name, title]) => <button key={name} type="button" aria-controls={`voice-heading-${name}`} onClick={() => {
@@ -203,10 +203,10 @@ export function VoiceSettings(): ReactElement {
         heading?.scrollIntoView({ block: 'start' })
       }}>{title}</button>)}
     </nav>
-    {shows('live') && <Section name="live" hint="Choose Live voice in Superagent to start a call.">
-      <ArtemisShortcut />
+    <Section name="live" hint={superagent ? 'Choose Live voice in Superagent to start a call.' : 'Press the sound wave in the message box to talk with the chat you have open. It replies in this voice.'}>
+      {superagent && <ArtemisShortcut />}
       <SpeakerPicker />
-    </Section>}
+    </Section>
     {shows('wake') && <Section name="wake" hint="Say the name on its own, with or without “Hey”. Wake detection stays on this Mac.">
       <div className="rowlist settings-group">
       <FieldRow id="voice-wake" title="Listen for a wake word" hint={wakeStatus === 'Storage error' ? 'Mute could not be saved. Wake is paused until you quit. Turn it off here before restarting.' : wakeStatus === 'Mic error' ? 'Check microphone access and on-device English Speech.' : wakeStatus === 'Headset only' ? 'Paused so your Bluetooth headphones keep full audio quality. Connect another microphone to resume.' : 'While Xerxes is in front, unless you enable background wake.'}>

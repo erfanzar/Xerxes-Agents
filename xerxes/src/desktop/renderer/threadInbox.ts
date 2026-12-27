@@ -21,7 +21,13 @@ export interface ThreadMetaEntry {
   readonly updatedAt: number
 }
 export type ThreadMetaMap = Readonly<Record<string, ThreadMetaEntry>>
+/** VS Code's task switcher: one list, or running tasks first. */
 export type SidebarViewMode = 'inbox' | 'folders'
+/** How the desktop chat list is divided. */
+export type ChatGrouping = 'date' | 'folder' | 'status'
+export const CHAT_GROUPINGS: ReadonlyArray<{ readonly value: ChatGrouping; readonly label: string }> = [
+  { value: 'date', label: 'Date' }, { value: 'folder', label: 'Folder' }, { value: 'status', label: 'Status' },
+]
 
 export const PROJECT_MONOGRAM_COLORS = [
   'blue', 'indigo', 'violet', 'purple', 'pink', 'rose', 'orange', 'amber', 'emerald', 'teal', 'cyan', 'sky',
@@ -30,24 +36,25 @@ export type ProjectMonogramColor = typeof PROJECT_MONOGRAM_COLORS[number]
 
 export interface ThreadInboxState {
   readonly viewMode: SidebarViewMode
+  readonly groupBy: ChatGrouping
   readonly projectScope: readonly string[]
   readonly hiddenWorkspaces: readonly string[]
   readonly pinnedIds: readonly string[]
-  readonly settledIds: readonly string[]
-  readonly snoozed: Readonly<Record<string, number>>
-  readonly snoozedOpen: boolean
-  readonly settledOpen: boolean
+  /** Chats the user put away. Only the user archives one; a new message brings it back. */
+  readonly archivedIds: readonly string[]
+  /** Chats that finished while another one was open, until they are opened. */
+  readonly unreadIds: readonly string[]
 }
 
 export interface InboxUndoEntry {
   readonly threadId: string
   readonly title: string
-  readonly verb: 'Settled' | 'Restored' | 'Snoozed' | 'Woke' | 'Pinned' | 'Unpinned' | 'Removed'
+  readonly verb: 'Archived' | 'Restored' | 'Pinned' | 'Unpinned' | 'Removed'
   readonly previous: ThreadInboxState
 }
 
 const DEFAULT_INBOX_STATE: ThreadInboxState = {
-  viewMode: 'folders', projectScope: [], hiddenWorkspaces: [], pinnedIds: [], settledIds: [], snoozed: {}, snoozedOpen: false, settledOpen: true,
+  viewMode: 'folders', groupBy: 'date', projectScope: [], hiddenWorkspaces: [], pinnedIds: [], archivedIds: [], unreadIds: [],
 }
 
 interface StorageLike { getItem(key: string): string | null; setItem(key: string, value: string): void }
@@ -74,24 +81,14 @@ export function normalizeWorkspacePath(cwd: string): string {
 
 export function parseThreadInboxState(value: unknown): ThreadInboxState {
   const r = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
-  const snoozed: Record<string, number> = {}
-  if (r.snoozed && typeof r.snoozed === 'object' && !Array.isArray(r.snoozed)) {
-    let count = 0
-    for (const [id, wakeAt] of Object.entries(r.snoozed as Record<string, unknown>)) {
-      if (!id || id.length > 256 || typeof wakeAt !== 'number' || !Number.isFinite(wakeAt) || wakeAt <= 0) continue
-      snoozed[id] = wakeAt
-      if (++count >= 500) break
-    }
-  }
   return {
     viewMode: r.viewMode === 'inbox' ? 'inbox' : 'folders',
+    groupBy: r.groupBy === 'folder' || r.groupBy === 'status' ? r.groupBy : 'date',
     projectScope: uniqueStrings(r.projectScope, 200),
     hiddenWorkspaces: uniqueStrings(Array.isArray(r.hiddenWorkspaces) ? r.hiddenWorkspaces.map(i => (typeof i === 'string' ? normalizeWorkspacePath(i) : '')) : [], 200),
     pinnedIds: uniqueStrings(r.pinnedIds, 200),
-    settledIds: uniqueStrings(r.settledIds, 500),
-    snoozed,
-    snoozedOpen: r.snoozedOpen === true,
-    settledOpen: r.settledOpen === true,
+    archivedIds: uniqueStrings(r.archivedIds, 2000),
+    unreadIds: uniqueStrings(r.unreadIds, 200),
   }
 }
 
@@ -115,11 +112,14 @@ const getState = (): ThreadInboxState => (cachedState ??= loadThreadInboxState()
 const emit = (): void => { for (const fn of listeners) fn() }
 
 export function setThreadInboxState(updater: (current: ThreadInboxState) => ThreadInboxState): ThreadInboxState {
-  const next = parseThreadInboxState(updater(getState()))
+  const current = getState(), updated = updater(current)
+  if (updated === current) return current
+  const next = parseThreadInboxState(updated)
   cachedState = next; saveThreadInboxState(next); emit()
   return next
 }
 export function setSidebarViewMode(viewMode: SidebarViewMode): void { setThreadInboxState(c => ({ ...c, viewMode })) }
+export function setChatGrouping(groupBy: ChatGrouping): void { setThreadInboxState(c => ({ ...c, groupBy })) }
 export function subscribeThreadInbox(listener: () => void): () => void { listeners.add(listener); return () => { listeners.delete(listener) } }
 
 let cachedMeta: ThreadMetaMap | null = null
@@ -251,23 +251,42 @@ export function useThreadMetaCache(): ThreadMetaMap {
 // ── Pure inbox mutations ──
 
 const withoutId = (list: readonly string[], id: string): string[] => list.filter(item => item !== id)
-const omitKey = (map: Readonly<Record<string, number>>, id: string): Record<string, number> => {
-  const copy = { ...map }; delete copy[id]; return copy
-}
-
-export function isSnoozedActive(snoozed: Readonly<Record<string, number>>, id: string, now: number = Date.now()): boolean {
-  const wakeAt = snoozed[id]
-  return typeof wakeAt === 'number' && wakeAt > now
-}
 
 export function togglePinInState(state: ThreadInboxState, id: string): ThreadInboxState {
   if (state.pinnedIds.includes(id)) return { ...state, pinnedIds: withoutId(state.pinnedIds, id) }
-  return { ...state, pinnedIds: [id, ...state.pinnedIds], settledIds: withoutId(state.settledIds, id), snoozed: omitKey(state.snoozed, id) }
+  return { ...state, pinnedIds: [id, ...state.pinnedIds], archivedIds: withoutId(state.archivedIds, id) }
 }
 
-export function setSettledInState(state: ThreadInboxState, id: string, settled: boolean): ThreadInboxState {
-  if (!settled) return { ...state, settledIds: withoutId(state.settledIds, id) }
-  return { ...state, pinnedIds: withoutId(state.pinnedIds, id), settledIds: [id, ...withoutId(state.settledIds, id)], snoozed: omitKey(state.snoozed, id) }
+export function setArchivedInState(state: ThreadInboxState, id: string, archived: boolean): ThreadInboxState {
+  if (!archived) return { ...state, archivedIds: withoutId(state.archivedIds, id) }
+  return { ...state, pinnedIds: withoutId(state.pinnedIds, id), unreadIds: withoutId(state.unreadIds, id), archivedIds: [id, ...withoutId(state.archivedIds, id)] }
+}
+
+interface ChatRowLike { readonly id: string; readonly status?: string; readonly offline?: boolean; readonly current?: boolean; readonly activeAt?: number }
+
+/** Working on a reply, or stopped to ask something. A chat on an unreachable machine counts as neither. */
+export const isChatBusy = (row: ChatRowLike): boolean => !row.offline && (row.status === 'working' || row.status === 'running' || row.status === 'waiting')
+
+/**
+ * Keep the marks true as chats run: one that finishes out of sight is unread until it is opened, and an
+ * archived one that starts again comes back. `busyBefore` is the set of chats that were busy last time.
+ * `onScreen` is false for a window or view nobody can see: its open chat has not been read.
+ */
+export function followChats(state: ThreadInboxState, rows: readonly ChatRowLike[], busyBefore: ReadonlySet<string>, onScreen: boolean): ThreadInboxState {
+  const unread = new Set(state.unreadIds), archived = new Set(state.archivedIds)
+  for (const row of rows) {
+    if ((row.current && onScreen) || isChatBusy(row)) unread.delete(row.id)
+    else if (busyBefore.has(row.id) && !row.offline) unread.add(row.id)
+    if (isChatBusy(row)) archived.delete(row.id)
+  }
+  if (unread.size === state.unreadIds.length && archived.size === state.archivedIds.length && state.unreadIds.every(id => unread.has(id))) return state
+  return { ...state, unreadIds: [...unread], archivedIds: state.archivedIds.filter(id => archived.has(id)) }
+}
+
+/** A deleted chat leaves no pin or mark behind. */
+export function forgetChatInState(state: ThreadInboxState, id: string): ThreadInboxState {
+  if (![state.pinnedIds, state.archivedIds, state.unreadIds].some(list => list.includes(id))) return state
+  return { ...state, pinnedIds: withoutId(state.pinnedIds, id), archivedIds: withoutId(state.archivedIds, id), unreadIds: withoutId(state.unreadIds, id) }
 }
 
 export function hideWorkspaceInState(state: ThreadInboxState, cwd: string): ThreadInboxState {
@@ -286,61 +305,39 @@ export function unhideWorkspaceInState(state: ThreadInboxState, cwd: string): Th
   return { ...state, hiddenWorkspaces: withoutId(state.hiddenWorkspaces, clean) }
 }
 
-export function setSnoozedInState(state: ThreadInboxState, id: string, wakeAt: number | null): ThreadInboxState {
-  if (wakeAt === null) return { ...state, snoozed: omitKey(state.snoozed, id) }
-  return { ...state, pinnedIds: withoutId(state.pinnedIds, id), settledIds: withoutId(state.settledIds, id), snoozed: { ...state.snoozed, [id]: wakeAt } }
-}
+export interface ChatPartition<T> { readonly pinned: readonly T[]; readonly recent: readonly T[]; readonly archived: readonly T[] }
 
-export interface SnoozePreset { readonly id: string; readonly label: string; readonly detail: string; readonly wakeAt: number }
-
-function formatClockTime(ms: number): string {
-  try { return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) } catch { return '' }
-}
-
-export function snoozePresets(now: number = Date.now()): readonly SnoozePreset[] {
-  const oneHour = now + 60 * 60_000, threeHours = now + 3 * 60 * 60_000
-  const atNine = (days: number): number => { const d = new Date(now); d.setDate(d.getDate() + days); d.setHours(9, 0, 0, 0); return d.getTime() }
-  return [
-    { id: '1h', label: '1 hour', detail: formatClockTime(oneHour), wakeAt: oneHour },
-    { id: '3h', label: '3 hours', detail: formatClockTime(threeHours), wakeAt: threeHours },
-    { id: 'tomorrow', label: 'Tomorrow', detail: '9:00 AM', wakeAt: atNine(1) },
-    { id: 'week', label: 'Next week', detail: '7 days', wakeAt: atNine(7) },
-  ]
-}
-
-export function formatSnoozeRemaining(wakeAt: number, now: number = Date.now()): string {
-  const diff = wakeAt - now
-  if (diff <= 0) return 'now'
-  const mins = Math.ceil(diff / 60_000)
-  if (mins < 60) return `${mins}m`
-  const hrs = Math.round(mins / 60)
-  return hrs < 24 ? `${hrs}h` : `${Math.round(hrs / 24)}d`
-}
-
-export interface InboxPartition<T> {
-  readonly pinned: readonly T[]
-  readonly active: readonly T[]
-  readonly snoozed: readonly T[]
-  readonly settled: readonly T[]
-}
-
-export function partitionInboxThreads<T extends { readonly id: string; readonly status?: string; readonly offline?: boolean }>(
-  rows: readonly T[],
-  state: ThreadInboxState,
-  now: number = Date.now(),
-): InboxPartition<T> {
-  const pinOrder = new Map<string, number>(state.pinnedIds.map((id, i) => [id, i]))
-  const pinned: T[] = [], active: T[] = [], snoozed: T[] = [], settled: T[] = []
-  for (const row of rows) {
-    // Derive settled from live state so a new turn brings the thread back automatically.
-    const activeTurn = !row.offline && (row.status === 'working' || row.status === 'running' || row.status === 'waiting')
-    if (pinOrder.has(row.id)) pinned.push(row)
-    else if (activeTurn) active.push(row)
-    else if (isSnoozedActive(state.snoozed, row.id, now)) snoozed.push(row)
-    else settled.push(row)
-  }
+/** A chat leaves the list only when it is archived. Finishing, failing or sitting idle never moves it. */
+export function partitionChats<T extends ChatRowLike>(rows: readonly T[], state: Pick<ThreadInboxState, 'pinnedIds' | 'archivedIds'>): ChatPartition<T> {
+  const pinOrder = new Map<string, number>(state.pinnedIds.map((id, i) => [id, i])), away = new Set(state.archivedIds)
+  const pinned: T[] = [], recent: T[] = [], archived: T[] = []
+  for (const row of rows) (pinOrder.has(row.id) ? pinned : away.has(row.id) && !isChatBusy(row) ? archived : recent).push(row)
   pinned.sort((a, b) => (pinOrder.get(a.id) ?? 0) - (pinOrder.get(b.id) ?? 0))
-  return { pinned, active, snoozed, settled }
+  // A chat that is open or running but has no saved time yet belongs at the top, any other one without a time at the end.
+  const at = (row: T): number => row.activeAt ?? (row.current || isChatBusy(row) ? Number.POSITIVE_INFINITY : 0)
+  const latest = (list: T[]): T[] => list.map((row, i) => ({ row, i, t: at(row) })).sort((a, b) => (a.t === b.t ? a.i - b.i : b.t - a.t)).map(e => e.row)
+  return { pinned, recent: latest(recent), archived: latest(archived) }
+}
+
+export interface ChatGroup<T> { readonly key: string; readonly label: string; readonly rows: readonly T[] }
+
+export function groupChats<T extends ChatRowLike>(rows: readonly T[], by: 'date' | 'status', now: number = Date.now()): ReadonlyArray<ChatGroup<T>> {
+  const midnight = new Date(now); midnight.setHours(0, 0, 0, 0)
+  // Counted on the calendar, so a day with a clock change still starts at midnight.
+  const daysAgo = (days: number): number => { const d = new Date(midnight); d.setDate(d.getDate() - days); return d.getTime() }
+  const today = daysAgo(0), yesterday = daysAgo(1), week = daysAgo(7)
+  const groups: ReadonlyArray<readonly [string, string, (row: T) => boolean]> = by === 'status'
+    ? [
+        ['needs', 'Needs you', r => !r.offline && (r.status === 'waiting' || r.status === 'failed' || r.status === 'error')],
+        ['working', 'Working', isChatBusy], ['idle', 'Finished', () => true],
+      ]
+    : [
+        ['today', 'Today', r => (r.activeAt === undefined ? Boolean(r.current) || isChatBusy(r) : r.activeAt >= today)],
+        ['yesterday', 'Yesterday', r => (r.activeAt ?? 0) >= yesterday], ['week', 'Previous 7 days', r => (r.activeAt ?? 0) >= week], ['older', 'Older', () => true],
+      ]
+  const out = groups.map(([key, label]) => ({ key, label, rows: [] as T[] }))
+  for (const row of rows) out[groups.findIndex(([, , takes]) => takes(row))]!.rows.push(row)
+  return out.filter(g => g.rows.length > 0)
 }
 
 export function monogramForProject(name: string, seed?: string): { readonly text: string; readonly color: ProjectMonogramColor } {
@@ -363,13 +360,11 @@ export function useThreadInbox(): {
   readonly undo: InboxUndoEntry | null
   readonly dismissUndo: () => void
   readonly applyUndo: () => void
-  readonly setViewMode: (mode: SidebarViewMode) => void
+  readonly setGrouping: (groupBy: ChatGrouping) => void
   readonly toggleProjectScope: (cwd: string) => void
   readonly clearProjectScope: () => void
   readonly togglePin: (id: string, title: string) => void
-  readonly settle: (id: string, title: string, settled: boolean) => void
-  readonly snooze: (id: string, title: string, wakeAt: number | null) => void
-  readonly toggleShelf: (shelf: 'snoozed' | 'settled') => void
+  readonly archive: (id: string, title: string, archived: boolean) => void
   readonly hideWorkspace: (cwd: string, label: string) => void
   readonly unhideWorkspace: (cwd: string) => void
 } {
@@ -384,7 +379,6 @@ export function useThreadInbox(): {
     return () => clearTimeout(timer)
   }, [undo])
 
-  const setViewMode = useCallback((viewMode: SidebarViewMode) => setThreadInboxState(c => ({ ...c, viewMode })), [])
   const toggleProjectScope = useCallback((cwd: string) => setThreadInboxState(c => ({
     ...c, projectScope: c.projectScope.includes(cwd) ? withoutId(c.projectScope, cwd) : [...c.projectScope, cwd],
   })), [])
@@ -392,20 +386,13 @@ export function useThreadInbox(): {
   const togglePin = useCallback((id: string, title: string) => {
     const previous = getState()
     setThreadInboxState(c => togglePinInState(c, id))
-    setUndo({ threadId: id, title: title || 'Thread', verb: previous.pinnedIds.includes(id) ? 'Unpinned' : 'Pinned', previous })
+    setUndo({ threadId: id, title: title || 'Chat', verb: previous.pinnedIds.includes(id) ? 'Unpinned' : 'Pinned', previous })
   }, [])
-  const settle = useCallback((id: string, title: string, settled: boolean) => {
+  const archive = useCallback((id: string, title: string, archived: boolean) => {
     const previous = getState()
-    setThreadInboxState(c => setSettledInState(c, id, settled))
-    setUndo({ threadId: id, title: title || 'Thread', verb: settled ? 'Settled' : 'Restored', previous })
+    setThreadInboxState(c => setArchivedInState(c, id, archived))
+    setUndo({ threadId: id, title: title || 'Chat', verb: archived ? 'Archived' : 'Restored', previous })
   }, [])
-  const snooze = useCallback((id: string, title: string, wakeAt: number | null) => {
-    const previous = getState()
-    setThreadInboxState(c => setSnoozedInState(c, id, wakeAt))
-    setUndo({ threadId: id, title: title || 'Thread', verb: wakeAt === null ? 'Woke' : 'Snoozed', previous })
-  }, [])
-  const toggleShelf = useCallback((shelf: 'snoozed' | 'settled') => setThreadInboxState(c =>
-    shelf === 'snoozed' ? { ...c, snoozedOpen: !c.snoozedOpen } : { ...c, settledOpen: !c.settledOpen }), [])
   const hideWorkspace = useCallback((cwd: string, label: string) => {
     const previous = getState()
     setThreadInboxState(c => hideWorkspaceInState(c, cwd))
@@ -416,8 +403,8 @@ export function useThreadInbox(): {
   const dismissUndo = useCallback(() => setUndo(null), [])
 
   return useMemo(() => ({
-    state, undo, dismissUndo, applyUndo, setViewMode, toggleProjectScope, clearProjectScope,
-    togglePin, settle, snooze, toggleShelf, hideWorkspace, unhideWorkspace,
-  }), [state, undo, dismissUndo, applyUndo, setViewMode, toggleProjectScope, clearProjectScope,
-    togglePin, settle, snooze, toggleShelf, hideWorkspace, unhideWorkspace])
+    state, undo, dismissUndo, applyUndo, setGrouping: setChatGrouping, toggleProjectScope, clearProjectScope,
+    togglePin, archive, hideWorkspace, unhideWorkspace,
+  }), [state, undo, dismissUndo, applyUndo, toggleProjectScope, clearProjectScope,
+    togglePin, archive, hideWorkspace, unhideWorkspace])
 }

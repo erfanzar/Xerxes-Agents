@@ -14,7 +14,7 @@ import { AgentPresetRoster } from '../agents/presets.js'
 import { AgentSettingsStore } from '../agents/settingsStore.js'
 import { toolListAdmits } from '../agents/toolPatterns.js'
 import { profileSessionOptions } from '../auth/profileSessionOptions.js'
-import { ProfileStore, resolvedProfileContextLimit, resolvedProfileMaxOutputTokens } from '../bridge/profiles.js'
+import { ProfileStore, resolvedProfileContextLimit, resolvedProfileMaxOutputTokens, type ProviderProfile } from '../bridge/profiles.js'
 import { errorMessage } from '../core/parse.js'
 import { registerConfiguredAdvisor } from '../daemon/advisorWiring.js'
 import { agentProviderResolver, agentProviderRouteResolver, providerRouteIdentity } from '../daemon/agentProvider.js'
@@ -22,6 +22,7 @@ import { loadSystemDaemonConfig, type DaemonConfig } from '../daemon/config.js'
 import { recallMemoryDirectory, xerxesHome } from '../daemon/paths.js'
 import type { InMemoryDaemonRuntime } from '../daemon/runtime.js'
 import { openAiOutputTokens, runtimeConnection, runtimePermissionMode } from '../daemon/runtimeConnection.js'
+import { BoundaryRegistry } from '../daemon/sessionBoundary.js'
 import { DaemonSubagentEventBus } from '../daemon/subagentEvents.js'
 import { createNativeSubagentHost } from '../daemon/subagentHost.js'
 import { DaemonSwarmHost } from '../daemon/swarmHost.js'
@@ -42,7 +43,7 @@ import { MCPManager } from '../mcp/manager.js'
 import { AgentMemory } from '../memory/agentMemory.js'
 import { getAgentSelfMemory } from '../memory/agentSelfMemory.js'
 import type { SpawnedAgentSnapshot } from '../operators/subagents.js'
-import { bootstrap, bootstrapSubagentsForAgent } from '../runtime/bootstrap.js'
+import { bootstrap, bootstrapSubagentsForAgent, NO_PROJECT_CONTEXT } from '../runtime/bootstrap.js'
 import { runCascadingTurn, type CascadeHooks, type CascadeStep } from '../runtime/cascade.js'
 import type { OutputFormat } from '../runtime/commandOptions.js'
 import { EditFeedback } from '../runtime/editFeedback.js'
@@ -57,7 +58,9 @@ import { parseChecksConfig, renderFindings } from '../runtime/resultChecks.js'
 import { RunSafetyRegistry, type RunSafety } from '../runtime/runSafety.js'
 import { getActiveSession } from '../runtime/sessionContext.js'
 import { nativeSubagentWorktrees } from '../runtime/subagentWorktrees.js'
-import { deriveDataTrust, parseDataBoundaryConfig } from '../security/dataBoundary.js'
+import type { DataTrust } from '../security/boundaryTypes.js'
+import { boundaryPermissionPort, deriveDataTrust, parseDataBoundaryConfig } from '../security/dataBoundary.js'
+import { runBoundary, setRunBoundary } from '../security/runBoundary.js'
 import { createAgentState } from '../streaming/events.js'
 import { DEFAULT_PERMISSION_MODE, type PermissionBroker, type PermissionMode } from '../streaming/permissions.js'
 import { registerAgentPresetTools } from '../tools/agentPresets.js'
@@ -273,6 +276,12 @@ async function createHeadlessWorkspace(input: {
       ...profileSessionOptions({ ...(connection.oauthAccountId ? { oauth_account_id: connection.oauthAccountId } : {}), ...(connection.isolatedAuth ? { isolated_auth: true } : {}) }),
       connectTimeoutMs: providerNetwork.connectTimeoutMs,
     })
+    // The same data boundary as in the app: every run here, and every agent it starts, is held to it by where its model runs.
+    const boundaries = new BoundaryRegistry(), dataBoundaryFor = (root: string) => boundaries.boundaryFor(root, config.runtime)
+    const activeProfile = config.runtime.provider || config.runtime.base_url || config.runtime.api_key ? undefined : profileStore.active()
+    const trustOf = (profile: ProviderProfile | undefined): DataTrust => deriveDataTrust(profile ?? activeProfile ?? (connection.baseUrl ? { base_url: connection.baseUrl } : undefined))
+    setRunBoundary(cwd => { const boundary = dataBoundaryFor(cwd); return boundary && boundaryPermissionPort(boundary, () => trustOf(undefined)) })
+    const workspaceBoundary = runBoundary(workspaceRoot), boundaryNote = workspaceBoundary?.instruction?.() || undefined, notesStayHere = workspaceBoundary?.workspacePrivate?.() === true
     const subagentHost = createNativeSubagentHost({
       ...(connection.reasoningEffort ? { reasoningEffort: connection.reasoningEffort } : {}),
       skillRegistry, promptProfileFor: m => parsePromptProfileConfig(config.runtime, process.env, undefined, childPromptRoute(profileStore, m)),
@@ -282,6 +291,7 @@ async function createHeadlessWorkspace(input: {
       ...(skillRegistry.markdownIndex() ? { skills: skillRegistry.markdownIndex() } : {}), llm,
       ...(connection.maxTokens === undefined ? {} : { maxTokens: connection.maxTokens }), maxOutputTokens, model, permissionMode,
       ...samplingParams(connection), toolExecutor: tools, tools: tools.definitions(),
+      dataBoundaryFor, trustOfProfile: name => trustOf(name === undefined ? undefined : profileStore.get(name)), sourceTrust: () => trustOf(undefined),
     })
     registerClaudeAgentTools(tools, {
       availableAgents: bootstrapSubagentsForAgent(definitions, agentId),
@@ -290,7 +300,6 @@ async function createHeadlessWorkspace(input: {
     })
     // Deferred loading needs ToolSearchTool (registered with the workflow tools, as in the daemon). No plan generator and
     // no user-prompt port are passed, so PlanTool and AskUserQuestionTool stay out of non-interactive runs.
-    const activeProfile = config.runtime.provider || config.runtime.base_url || config.runtime.api_key ? undefined : profileStore.active()
     const lean = parsePromptProfileConfig(config.runtime, process.env, activeProfile?.prompt_profile, childPromptRoute(profileStore, model)) === 'lean'
     // Lean turns load tools on demand too, so they need ToolSearchTool whether or not deferred loading is on.
     if (input.deferredToolLoading === true || (lean && input.registerToolSearch === true)) {
@@ -310,13 +319,13 @@ async function createHeadlessWorkspace(input: {
                 ...(opts.commandSandbox === undefined ? {} : { commandSandbox: opts.commandSandbox }),
                 ...(opts.localOnly === undefined ? {} : { localOnly: opts.localOnly }),
                 ...(opts.loadableToolNames?.length ? { loadableToolNames: opts.loadableToolNames } : {}),
-                projectInstructions: await readLeanProjectInstructions(workspaceRoot),
+                ...(notesStayHere ? {} : { projectInstructions: await readLeanProjectInstructions(workspaceRoot) }),
               }),
-              opts.includeCustomAgentOnLean ? agent?.systemPrompt : undefined, opts.overlay,
+              opts.includeCustomAgentOnLean ? agent?.systemPrompt : undefined, opts.overlay, boundaryNote,
             )
           : joinSystemPrompts(
-              (await bootstrap({ cwd: workspaceRoot, ...(skillRegistry.markdownIndex() ? { skills: skillRegistry.markdownIndex() } : {}), model, subagents: bootstrapSubagentsForAgent(definitions, agentId), tools: selectedTools })).systemPrompt,
-              agent?.systemPrompt, opts.includeAgentMemory ? await agentMemory.toPromptSection() : undefined, await selfMemory.systemPromptAddendum(), opts.overlay,
+              (await bootstrap({ cwd: workspaceRoot, ...(notesStayHere ? NO_PROJECT_CONTEXT : {}), ...(skillRegistry.markdownIndex() ? { skills: skillRegistry.markdownIndex() } : {}), model, subagents: bootstrapSubagentsForAgent(definitions, agentId), tools: selectedTools })).systemPrompt,
+              agent?.systemPrompt, opts.includeAgentMemory ? await agentMemory.toPromptSection() : undefined, await selfMemory.systemPromptAddendum(), opts.overlay, boundaryNote,
             ),
       dispose: async () => { try { await subagentHost.manager.shutdown() } finally { await disposeBase() } },
     }
@@ -563,7 +572,10 @@ async function runOneShot(
       })
     } else if (wroteText) process.stdout.write('\n')
     if (terminalProviderError !== undefined) process.exitCode = 1
-  } finally { try { await oneShotSwarmHost?.close() } finally { await ws.dispose() } }
+  } finally {
+    // The connection to a ChatGPT account is kept for the next request; left open, it keeps a finished run from exiting.
+    try { await oneShotSwarmHost?.close() } finally { (await import('../streaming/codexWebSocket.js')).closeCodexWebSocketSessions(); await ws.dispose() }
+  }
 }
 
 export async function runResumedOneShot(

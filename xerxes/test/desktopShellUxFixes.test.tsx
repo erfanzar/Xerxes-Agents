@@ -69,17 +69,16 @@ describe('Fix 2: Sidebar Popovers Portaled & Viewport-Clamped', () => {
     const scopePos = clampSidebarPopoverPosition({ anchor: { left: 171, right: 199, top: 56, bottom: 84 }, popup: { width: 230, height: 240 }, viewport: { width: 1440, height: 900 }, align: 'right' })
     expect(scopePos.left).toBe(8)
     expect(scopePos.top).toBe(90)
-    const snoozePos = clampSidebarPopoverPosition({ anchor: { left: 210, right: 232, top: 740, bottom: 762 }, popup: { width: 186, height: 170 }, viewport: { width: 1440, height: 800 }, align: 'right' })
-    expect(snoozePos.left).toBe(46)
-    expect(snoozePos.top).toBe(740 - 170 - 6)
+    const rightPos = clampSidebarPopoverPosition({ anchor: { left: 210, right: 232, top: 740, bottom: 762 }, popup: { width: 186, height: 170 }, viewport: { width: 1440, height: 800 }, align: 'right' })
+    expect(rightPos.left).toBe(46)
+    expect(rightPos.top).toBe(740 - 170 - 6)
   })
 
-  test('T3Sidebar portals .t3-scope-pop, .t3-add-pop, and .t3-snooze-menu through PickerLayer', () => {
+  test('T3Sidebar portals .t3-scope-pop and .t3-add-pop through PickerLayer', () => {
     const src = readR('T3Sidebar.tsx')
     expect(src).toContain("import { PickerLayer } from './Overlays.js'")
     expect(src).toMatch(/<PickerLayer>\s*<div ref=\{scopePopRef\} className="t3-scope-pop"/)
     expect(src).toMatch(/<PickerLayer>\s*<div ref=\{addProjectPopRef\} className="t3-add-pop"/)
-    expect(src).toMatch(/<PickerLayer>\s*<div ref=\{snoozeRef\} className="t3-snooze-menu"/)
   })
 })
 
@@ -322,8 +321,8 @@ describe('Fix 10: ActionDialog, OutputViewer, FindBar, AppUpdatePrompt, SessionM
   test('Brand cohesion: sidebar wordmark is Xerxes Agents and micro brand icons render crisp vector glyphs instead of smudged PNGs', () => {
     const sidebarHtml = render(createElement(T3Sidebar, {
       snap: makeSnapshot(), page: null, sections: [], allRows: [], filter: '', setFilter: noop, inbox: parseThreadInboxState(null),
-      undo: null, onUndo: noop, onDismissUndo: noop, onSetViewMode: noop, onToggleProjectScope: noop, onClearProjectScope: noop,
-      onTogglePin: noop, onSnooze: noop, onToggleShelf: noop, canGoBack: false, canGoForward: false, onGoBack: noop, onGoForward: noop, onOpen: noop,
+      undo: null, onUndo: noop, onDismissUndo: noop, onSetGrouping: noop, onToggleProjectScope: noop, onClearProjectScope: noop,
+      onTogglePin: noop, onArchive: noop, canGoBack: false, canGoForward: false, onGoBack: noop, onGoForward: noop, onOpen: noop,
       sidebarToggle: createElement('button', { type: 'button' }, 'Toggle'), runtimeStatus: createElement('span', null, 'Connected'),
     }))
     expect(sidebarHtml).toContain('<span class="t3-wordmark__brand">Xerxes</span><span class="t3-wordmark__sub">Agents</span>')

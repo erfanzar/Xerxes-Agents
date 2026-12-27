@@ -81,6 +81,7 @@ export type T3IconName =
   | 'image'
   | 'download'
   | 'dots'
+  | 'archive'
   | 'wrench'
   | 'cpu'
 
@@ -641,6 +642,14 @@ function glyphOf(name: T3IconName): ReactElement {
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
           <polyline points="7 10 12 15 17 10" />
           <line x1="12" x2="12" y1="15" y2="3" />
+        </>
+      )
+    case 'archive':
+      return (
+        <>
+          <rect x="3" y="4" width="18" height="5" rx="1.5" />
+          <path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9" />
+          <line x1="10" x2="14" y1="13" y2="13" />
         </>
       )
     case 'dots':

@@ -88,6 +88,43 @@ test('code exchange posts the exact pi-ai wire shape and derives the expiry', ()
   expect(Math.abs(cred.expires - (Math.floor(Date.now() / 1_000) + 36_000))).toBeLessThan(5)
 }))
 
+/** A port nothing uses, for a sign-in whose page a "browser" (fetch) then opens. */
+const freePort = (): number => { const s = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() }), port = s.port!; void s.stop(true); return port }
+const browserLogin = (home: string, callbackPort: number, query: (state: string) => string) => {
+  const session = new AnthropicOAuthSession({ xerxesHome: home, environment: {}, now: () => NOW,
+    fetchImplementation: async () => Response.json({ access_token: 'sk-ant-oat01-access', refresh_token: 'refresh-1', expires_in: 3_600, account: { email_address: 'ana@example.test' } }) })
+  const opened = Promise.withResolvers<Response>(), stop = new AbortController()
+  const login = session.login({ callbackPort, timeoutMs: 5_000, signal: stop.signal, openUrl: url => {
+    opened.resolve(fetch(`http://127.0.0.1:${callbackPort}/callback?${query(new URL(url).searchParams.get('state')!)}`))
+  } })
+  return { login, page: () => opened.promise, stop: () => stop.abort() }
+}
+
+test('the browser gets its "Signed in" page, and the port is free for another sign-in at once', () => inHome(async home => {
+  const port = freePort()
+  for (let i = 0; i < 5; i++) {
+    const run = browserLogin(home, port, state => `code=c${i}&state=${state}`), cred = await run.login, page = await run.page()
+    expect(page.status).toBe(200)
+    expect(await page.text()).toContain('Signed in to Xerxes')
+    // Kept, so the app can say which account it is.
+    expect(cred.email).toBe('ana@example.test')
+  }
+  expect((await readCred(home)).email).toBe('ana@example.test')
+}))
+
+test('declining in the browser ends the sign-in at once; a stranger\'s request does not', () => inHome(async home => {
+  const declined = browserLogin(home, freePort(), state => `error=access_denied&state=${state}`)
+  await expect(declined.login).rejects.toThrow('not completed: access_denied')
+  expect(await (await declined.page()).text()).toContain('You are not signed in')
+  const port = freePort(), stranger = browserLogin(home, port, () => 'error=access_denied&state=guess')
+  let ended = false; void stranger.login.catch(() => undefined).finally(() => { ended = true })
+  expect((await stranger.page()).status).toBe(400)
+  await Bun.sleep(20)
+  expect(ended).toBe(false)
+  expect((await fetch(`http://127.0.0.1:${port}/callback?code=x&state=guess`)).status).toBe(400)
+  stranger.stop(); await expect(stranger.login).rejects.toThrow('cancelled')
+}))
+
 test('refresh posts only the refresh fields and persists the rotated credential', () => inHome(async home => {
   const session = new AnthropicOAuthSession({
     xerxesHome: home, now: () => NOW,

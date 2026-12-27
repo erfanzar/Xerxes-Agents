@@ -34,6 +34,8 @@ import { Dictation, voiceHint, type DictationControl, type VoicePhase } from './
 import { RefineDraft } from './RefineDraft.js'
 import { ComposerAttachment, ComposerSend } from './ComposerSend.js'
 import { chatLocalSource, chatModelName } from './modeChoice.js'
+import { chatFolderPrivate } from './PrivateFolders.js'
+import { SensitiveBody, sensitiveOption, sensitiveTitle } from './SensitiveFiles.js'
 import { localMachineLabel } from './runModeView.js'
 import { profileAvailable } from './profileClient.js'
 import { insertSpeech as commitSpeech } from './promptSpeech.js'
@@ -51,6 +53,8 @@ import { lineDiff } from './FileToolRow.js'
 import { trimmedChangedLines } from './blocks.js'
 import { ToolTimelineGroup } from './ToolTimeline.js'
 import { ArtifactToast, latestArtifactId } from './ArtifactCard.js'
+import { MadeFiles, useOpenFinished } from './MadeFiles.js'
+import { SentToCloud } from './SentToCloud.js'
 import {
   AcpActiveBanner, AcpExtraConfigPickers, AcpModePicker, AcpModelPicker, AcpRuntimePicker, AcpThinkingPicker,
   activeAcpModelLabel, activeAcpSummaryParts, isExternalAcpBinding, transportBadgeLabel,
@@ -98,7 +102,8 @@ import { modelChipName, T3ModelPicker } from './T3ModelPicker.js'
 import { ProjectMonogram } from './ProjectMonogram.js'
 import { T3Icon } from './T3Icons.js'
 import { ActionDialog } from './ActionDialog.js'
-import { isSnoozedActive, setSnoozedInState, setThreadInboxState, snoozePresets, togglePinInState, useThreadInbox } from './threadInbox.js'
+import { SUPERAGENT_IN_APP } from '../superagentSwitch.js'
+import { isChatBusy, setArchivedInState, setThreadInboxState, togglePinInState, useThreadInbox } from './threadInbox.js'
 
 const LazySupervisorPage = lazy(() => import('./SupervisorPage.js').then(m => ({ default: m.SupervisorPage })))
 const ActivityVisible = createContext(false)
@@ -251,6 +256,10 @@ export function NotificationToastStack({ toasts, onActivate, onDismiss, onPause,
   )
 }
 
+/** Looking at a finished chat is seeing that it finished: its alert would only cover the file it opened. */
+export const withoutSeen = (toasts: readonly NotificationToastItem[], currentId: string): NotificationToastItem[] =>
+  toasts.filter(t => !(t.kind === 'finished' && t.target?.sessionId && t.target.sessionId === currentId))
+
 function DesktopNotifications(): ReactElement | null {
   const navigate = useDesktopNavigation()
   const [toasts, setToasts] = useState<NotificationToastItem[]>([])
@@ -276,7 +285,7 @@ function DesktopNotifications(): ReactElement | null {
       if (command.kind === 'voice') return // LiveVoiceHost acknowledges before opening.
       if (command.page === 'voice' || command.page === 'settings') { store.openSettings(command.page === 'voice' ? 'voice' : undefined); return }
       store.closeSettings()
-      if (command.page === 'superagent') { navigate('xerxes'); window.dispatchEvent(new Event(SHOW_VOICE_CHAT)) }
+      if (command.page === 'superagent') { if (!SUPERAGENT_IN_APP) return; navigate('xerxes'); window.dispatchEvent(new Event(SHOW_VOICE_CHAT)) }
       else if (command.page === 'learned') store.openLearning()
       else { navigate(null); store.newChat() }
     })
@@ -285,11 +294,14 @@ function DesktopNotifications(): ReactElement | null {
   const [paused, setPaused] = useState(false)
   const [focused, setFocused] = useState(() => typeof document !== 'undefined' && Boolean(document.hasFocus?.()))
   useEffect(() => {
-    const focus = () => setFocused(true), blur = () => setFocused(false)
+    const focus = () => { setFocused(true); setToasts(current => withoutSeen(current, store.getSnapshot().currentId)) }, blur = () => setFocused(false)
     window.addEventListener('focus', focus)
     window.addEventListener('blur', blur)
     const unsubscribe = window.xerxes?.onToast?.(toast => {
-      setToasts(current => [toast, ...current.filter(t => t.id !== toast.id)].slice(0, 3))
+      setToasts(current => {
+        const shown = [toast, ...current.filter(t => t.id !== toast.id && !(t.kind === 'finished' && toast.kind === 'finished' && t.target?.sessionId === toast.target?.sessionId))].slice(0, 3)
+        return document.hasFocus() ? withoutSeen(shown, store.getSnapshot().currentId) : shown
+      })
     })
     return () => { unsubscribe?.(); window.removeEventListener('focus', focus); window.removeEventListener('blur', blur) }
   }, [])
@@ -471,7 +483,7 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
       if (d === 'toggle-terminal-drawer') t3ActionRef.current.toggleTerminalDrawer()
       else if (d === 'toggle-thread-details') t3ActionRef.current.toggleDetails()
       else if (d === 'toggle-right-panel') t3ActionRef.current.toggleRightPanel()
-      else if (d === 'toggle-sidebar-view') t3ActionRef.current.inbox.setViewMode(t3ActionRef.current.inbox.state.viewMode === 'inbox' ? 'folders' : 'inbox')
+      else if (d === 'toggle-sidebar-view') t3ActionRef.current.inbox.setGrouping(t3ActionRef.current.inbox.state.groupBy === 'folder' ? 'date' : 'folder')
     }
     window.addEventListener('xerxes:t3-action', onAction); return () => window.removeEventListener('xerxes:t3-action', onAction)
   }, [])
@@ -499,10 +511,13 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
     else setPanel(next)
   }, [snap.cwd, page, filesExpanded, contextRequiresFullWidth, setRail])
   const openWidgetArtifact = useCallback((id: string) => navigate('docs', id), [navigate])
+  // What a reply made opens beside the chat, unless there is no room or the person has something else open there.
+  const roomBeside = windowWidth >= (focused ? 0 : layout.sidebarWidth) + PANEL_SIZES.files.min + CHAT_MIN_WIDTH
+  useOpenFinished(snap.finished, roomBeside && page === null && !panel && !agentOpen && (rail === null || rail === 'activity' || rail === 'outputs' || rail === 'files' || rail === 'docs'), navigate, () => store.getSnapshot().blocks)
   const pendingArtifact = useRef<{ sessionId?: string; artifactId: string } | null>(null)
   const handleExternalNavigate = (target: { sessionId?: string; panel?: 'docs' | 'xerxes'; artifactId?: string }): void => {
     const current = store.getSnapshot().currentId
-    if (target.panel === 'xerxes') { navigate('xerxes'); return }
+    if (target.panel === 'xerxes') { if (SUPERAGENT_IN_APP) navigate('xerxes'); return }
     if (target.artifactId) pendingArtifact.current = { artifactId: target.artifactId, ...(target.sessionId ? { sessionId: target.sessionId } : {}) }
     if (target.sessionId && target.sessionId !== current) { void store.openSession(target.sessionId); return }
     if (target.artifactId) { pendingArtifact.current = null; navigate('docs', target.artifactId); return }
@@ -884,7 +899,12 @@ function SessionMenu({ menu }: { menu: Snapshot['sessionMenu'] }): ReactElement 
   const submitRename = () => { void store.renameSession(menu.key, draft) }
   const inboxState = chrome.inbox?.state
   const pinned = inboxState?.pinnedIds.includes(menu.id) ?? false
-  const snoozed = inboxState ? isSnoozedActive(inboxState.snoozed, menu.id) : false
+  const archived = inboxState?.archivedIds.includes(menu.id) ?? false, open = store.getSnapshot()
+  const isOpen = open.currentId === menu.id, busy = isOpen ? open.turnActive : open.live.some(r => r.id === menu.id && isChatBusy(r))
+  const setArchived = (next: boolean): void => {
+    if (chrome.inbox) chrome.inbox.archive(menu.id, title, next); else setThreadInboxState(c => setArchivedInState(c, menu.id, next))
+    store.closeSessionMenu(); if (next && isOpen) store.newChat()
+  }
   const title = menu.title || 'Thread'
   return <>
     <div className="backdrop backdrop--clear" onClick={() => store.closeSessionMenu()} onContextMenu={e => { e.preventDefault(); store.closeSessionMenu() }} />
@@ -910,7 +930,7 @@ function SessionMenu({ menu }: { menu: Snapshot['sessionMenu'] }): ReactElement 
         <button type="button" role="menuitem" className="menu__item" onClick={() => setRenaming(true)}><Icon name="note" size={13} /> Rename…</button>
         <div className="menu__sep" />
         <button type="button" role="menuitem" className="menu__item" onClick={() => { if (chrome.inbox) chrome.inbox.togglePin(menu.id, title); else setThreadInboxState(c => togglePinInState(c, menu.id)); store.closeSessionMenu() }}><T3Icon name={pinned ? 'pinOff' : 'pin'} size={13} /> {pinned ? 'Unpin' : 'Pin'}</button>
-        <button type="button" role="menuitem" className="menu__item" onClick={() => { const w = snoozed ? null : snoozePresets()[0]!.wakeAt; if (chrome.inbox) chrome.inbox.snooze(menu.id, title, w); else setThreadInboxState(c => setSnoozedInState(c, menu.id, w)); store.closeSessionMenu() }}><T3Icon name="alarmClock" size={13} /> {snoozed ? 'Wake now' : 'Snooze 1 hour'}</button>
+        <button type="button" role="menuitem" className="menu__item" disabled={busy && !archived} title={busy && !archived ? 'Stop the task before archiving this chat' : undefined} onClick={() => setArchived(!archived)}><T3Icon name={archived ? 'undo' : 'archive'} size={13} /> {archived ? 'Unarchive' : 'Archive'}</button>
         <div className="menu__sep" />
         <button type="button" role="menuitem" className="menu__item" onClick={() => { copyText(menu.id); store.closeSessionMenu() }}><Icon name="copy" size={13} /> Copy ID</button>
         <button type="button" role="menuitem" className="menu__item" onClick={() => { void store.exportSessionTranscript(menu.key) }}><Icon name="download" size={13} /> Export as Markdown</button>
@@ -1016,9 +1036,9 @@ const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
         snap={snap} page={page} sections={sections} allRows={t3Rows} filter={filter} setFilter={setFilter}
         inbox={inbox.state} undo={inbox.undo}
         onUndo={() => { const entry = inbox.undo; inbox.applyUndo(); if (entry?.verb === 'Removed' && entry.threadId) void store.restoreWorkspace(entry.threadId) }}
-        onDismissUndo={inbox.dismissUndo} onSetViewMode={inbox.setViewMode} onToggleProjectScope={inbox.toggleProjectScope}
+        onDismissUndo={inbox.dismissUndo} onSetGrouping={inbox.setGrouping} onToggleProjectScope={inbox.toggleProjectScope}
         onClearProjectScope={inbox.clearProjectScope} onTogglePin={inbox.togglePin}
-        onSnooze={inbox.snooze} onToggleShelf={inbox.toggleShelf}
+        onArchive={inbox.archive}
         onRemoveWorkspace={(cwd, label) => { inbox.hideWorkspace(cwd, label); void store.removeWorkspace(cwd) }}
         onRemoveRemoteHost={alias => { void store.removeRemoteHost(alias) }}
         canGoBack={chrome.canGoBack ?? false} canGoForward={chrome.canGoForward ?? false}
@@ -1524,6 +1544,7 @@ function CompactWelcome({ snap }: { snap: Snapshot }): ReactElement {
 function DesktopWelcomeIntro({ snap }: { snap: Snapshot }): ReactElement {
   const notices = snap.blocks.filter(b => b.kind === 'notice'), project = snap.cwd ? workspaceLabel(snap.cwd) : ''
   return <div className="welcome__desk">
+    <XerxesLogoMark size={64} className="welcome__logo" decorative />
     {/* The folder a first launch makes carries the app's own name, which says nothing about the work. */}
     <h1 className="welcome__wordmark">{project === 'Xerxes' ? 'What should we work on?' : project
       ? <>What should we work on in <WorkspaceTrigger snap={snap} newThread showCaret={false} className="welcome__project">{project}</WorkspaceTrigger>?</>
@@ -1660,6 +1681,8 @@ const RunnableReply = memo(function RunnableReply({ text, streaming }: { text: s
 export const BlockView = memo(function BlockView({ block }: { block: Snapshot['blocks'][number] }): ReactElement {
   if (block.kind === 'reflection') return <ConnectedReflectionCard reflection={block.reflection} />
   if (block.kind === 'agents') return <AgentsCard members={block.members} />
+  if (block.kind === 'files') return <MadeFiles files={block.files} />
+  if (block.kind === 'sent') return <SentToCloud sent={block.sent} />
   if (block.kind === 'user') return block.contextSummary
     ? <details className="context-summary"><summary>Earlier conversation summary</summary><Markdown text={block.text} /></details>
     : <UserMessage block={block} />
@@ -1834,7 +1857,7 @@ function PlanApprovalDecision({ approval, planId, policy, external = false }: Pl
       {choice === 'keep' && <textarea className="plancard__note" aria-label="Refine the plan" placeholder="Tell the agent what to change, add or drop" rows={2} value={note} autoFocus onChange={e => setNote(e.target.value)} onKeyDown={e => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); submit() } }} />}
       {reviewMessage && <div className="plancard__feedback" role="status">{reviewMessage}</div>}
       <div className="plancard__actions">
-        {!external && approval.toolName === 'ExitPlanModeTool' && approval.canDelegatePlan && (
+        {SUPERAGENT_IN_APP && !external && approval.toolName === 'ExitPlanModeTool' && approval.canDelegatePlan && (
           <button type="button" className="btn" disabled={reviewing} onClick={() => void askReview()} title="XERXES can continue with current permissions or send the plan back. You can still decide first.">
             {reviewing ? 'XERXES is reviewing…' : 'Ask XERXES to review'}
           </button>
@@ -1843,6 +1866,11 @@ function PlanApprovalDecision({ approval, planId, policy, external = false }: Pl
       </div>
     </div>
   )
+}
+
+const sensitiveCommand = (inputs: Readonly<Record<string, unknown>> | undefined): string => {
+  const found = Object.entries(inputs ?? {}).find(([k, v]) => COMMAND_KEY_LOWER.has(k.toLowerCase()) && typeof v === 'string')?.[1]
+  return typeof found !== 'string' ? '' : [found, ...(Array.isArray(inputs?.args) ? inputs.args.map(String) : [])].join(' ')
 }
 
 function ToolApprovalCard({ approval, policy, inline }: { approval: NonNullable<Snapshot['approval']>; policy: string; inline?: boolean }): ReactElement {
@@ -1857,22 +1885,24 @@ function ToolApprovalCard({ approval, policy, inline }: { approval: NonNullable<
     const prev = document.activeElement; if (prev === document.body) card.current?.focus()
     return () => { if (prev instanceof HTMLElement && prev.isConnected) prev.focus() }
   }, [approval.id])
+  const snap = store.getSnapshot(), sensitive = approval.sensitive
   const renderDynamic = (forVibes: boolean) => dynamicOptions!.map((opt, idx) => (
-    <button key={opt.optionId} type="button" className={approvalOptionButtonClass(opt.kind, forVibes)} data-option-id={opt.optionId} data-option-kind={opt.kind} title={opt.warning || undefined} onClick={() => store.approveWithOption(approval.id, opt.optionId, approvalOptionDecision(opt.kind))}>{opt.name}{idx < 9 && <> <kbd>{idx + 1}</kbd></>}</button>
+    <button key={opt.optionId} type="button" className={approvalOptionButtonClass(sensitive && opt.kind === 'reject_once' ? 'allow_always' : opt.kind, forVibes)} data-option-id={opt.optionId} data-option-kind={opt.kind} title={opt.warning || undefined} onClick={() => store.approveWithOption(approval.id, opt.optionId, approvalOptionDecision(opt.kind))}>{sensitive ? sensitiveOption(opt, snap) : opt.name}{idx < 9 && <> <kbd>{idx + 1}</kbd></>}</button>
   ))
-  const label = approval.toolName || approval.action || ''
+  const label = approval.toolName || approval.action || '', title = sensitive ? sensitiveTitle(sensitive, snap) : approvalTitle(label)
+  const body = sensitive ? <SensitiveBody sensitive={sensitive} command={sensitiveCommand(approval.inputs)} snap={snap} /> : <ApprovalBody approval={approval} hideToolSummary={hideBodySummary} />
   if (vibes) {
     return (
-      <div ref={card} tabIndex={-1} className="vq vq--approval" role="alertdialog" aria-modal="false" aria-label={`Approve ${label || 'tool call'}`} onKeyDown={e => {
+      <div ref={card} tabIndex={-1} className="vq vq--approval" role="alertdialog" aria-modal="false" aria-label={sensitive ? title : `Approve ${label || 'tool call'}`} onKeyDown={e => {
         if (!e.repeat && !e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (primaryOption) store.approveWithOption(approval.id, primaryOption.optionId, approvalOptionDecision(primaryOption.kind)); else if (!dynamicOptions) store.approve(approval.id, 'allow_once') }
       }}>
         <span className="vq__pill"><AgentOrb size={20} state="needs" />Needs your input</span>
         <div className="vq__card">
           <DecisionEdge />
-          <div className="vq__q vq__q--approval"><span className="vq__qtitle" title={label || undefined}>{approvalTitle(label)}</span><button type="button" className="vq__hide" title="Hide until you decide; the request stays pending" aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
+          <div className="vq__q vq__q--approval"><span className="vq__qtitle" title={label || undefined}>{title}</span><button type="button" className="vq__hide" title="Hide until you decide; the request stays pending" aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
           {subtitle && <p className="vq__reason">{subtitle}</p>}
-          <div className="vq__body"><ApprovalBody approval={approval} hideToolSummary={hideBodySummary} /></div>
-          {approval.cwd && <p className="vq__cwd" title={approval.cwd}>in {approval.cwd}</p>}
+          <div className="vq__body">{body}</div>
+          {!sensitive && approval.cwd && <p className="vq__cwd" title={approval.cwd}>in {approval.cwd}</p>}
           {optionWarnings.map((w, i) => <p key={i} className="vq__reason" role="note">{w}</p>)}
           <div className="vq__actions">
             {dynamicOptions ? renderDynamic(true) : <>
@@ -1886,11 +1916,11 @@ function ToolApprovalCard({ approval, policy, inline }: { approval: NonNullable<
     )
   }
   return (
-    <div ref={card} tabIndex={-1} className={`approval${inline ? ' approval--inline' : ''}`} role="alertdialog" aria-modal="false" aria-label={`Approve ${label || 'tool call'}`}>
+    <div ref={card} tabIndex={-1} className={`approval${inline ? ' approval--inline' : ''}`} role="alertdialog" aria-modal="false" aria-label={sensitive ? title : `Approve ${label || 'tool call'}`}>
       <DecisionEdge />
-      <div className="approval__head"><AgentOrb size={20} state="needs" /><span className="approval__title" title={label || undefined}>{approvalTitle(label)}</span><button className="approval__dismiss" title="Hide until you decide. The request stays pending." aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
+      <div className="approval__head"><AgentOrb size={20} state="needs" /><span className="approval__title" title={label || undefined}>{title}</span><button className="approval__dismiss" title="Hide until you decide. The request stays pending." aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
       {subtitle && <p className="approval__reason">{subtitle}</p>}
-      <ApprovalBody approval={approval} hideToolSummary={hideBodySummary} />
+      {body}
       {optionWarnings.map((w, i) => <p key={i} className="approval__reason" role="note">{w}</p>)}
       <div className="approval__row">
         {dynamicOptions ? renderDynamic(false) : <>
@@ -1899,7 +1929,7 @@ function ToolApprovalCard({ approval, policy, inline }: { approval: NonNullable<
           <button className="btn btn--danger" onClick={() => store.approve(approval.id, 'deny')}>Deny <kbd>{canAllowSession ? '3' : '2'}</kbd></button>
         </>}
       </div>
-      <p className="approval__cwd" title={approval.cwd || undefined}><span className="appr-policy">Policy: {(approval.permissionMode ?? policy) || 'runtime default'}</span>{approval.cwd && <> · in {approval.cwd}</>}</p>
+      {!sensitive && <p className="approval__cwd" title={approval.cwd || undefined}><span className="appr-policy">Policy: {(approval.permissionMode ?? policy) || 'runtime default'}</span>{approval.cwd && <> · in {approval.cwd}</>}</p>}
     </div>
   )
 }
@@ -1926,7 +1956,7 @@ export function FailedCard({ failed }: { failed: NonNullable<Snapshot['failed']>
       <div className="terr__body">{view.summary || failed.error}</div>
       {view.summary && <details><summary>What the provider said</summary><p>{failed.error}</p></details>}
       <div className="terr__row">
-        {view.offerProviderSettings && <button className="btn btn--solid" onClick={() => store.openSettings('models')}>{view.kind === 'rate-limit' || view.kind === 'context-length' ? 'Switch model or provider' : 'Provider settings'}</button>}
+        {view.offerProviderSettings && <button className="btn btn--solid" onClick={() => store.openSettings('models')}>{view.kind === 'rate-limit' || view.kind === 'context-length' ? 'Switch model or provider' : view.kind === 'credentials' ? 'Fix connection' : 'Provider settings'}</button>}
         {compaction
           ? <button className="btn" disabled={compacting} onClick={async () => { setCompacting(true); try { await store.retryCompaction() } finally { setCompacting(false) } }}>{compacting ? 'Compacting…' : 'Retry compaction'}</button>
           : <button className="btn" {...(view.retryIsFutile ? { 'aria-describedby': retryHintId } : { title: 'Continue from where the turn stopped' })} onClick={() => store.retryFailed()}><Icon name="retry" size={13} /> Retry</button>}
@@ -2136,7 +2166,7 @@ export function QuestionCard({ question, plan, initialIndex = 0 }: { question: N
   if (isUrlMode) return <UrlConsentCard question={question} />
   if (review) return <PlanReviewCard question={question} plan={plan} />
   if (!activeItem) return <></>
-  const delegation = question.canDelegate && !question.replyState ? <AskSuperagentButton key={question.requestId} requestId={question.requestId} vibes={vibes} /> : null
+  const delegation = SUPERAGENT_IN_APP && question.canDelegate && !question.replyState ? <AskSuperagentButton key={question.requestId} requestId={question.requestId} vibes={vibes} /> : null
   const picked = selections[activeItem.id] ?? [], other = others[activeItem.id] ?? '', multi = activeItem.multiSelect === true
   const onOtherKey = (e: React.KeyboardEvent) => { if (!e.repeat && !e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) { e.preventDefault(); e.stopPropagation(); if (e.metaKey || e.ctrlKey) submit(); else advanceOrSubmit() } }
 
@@ -2305,9 +2335,9 @@ function composerSendBlock(snap: Snapshot, sending: boolean): string | undefined
 export const needsModel = (snap: Pick<Snapshot, 'runMode' | 'localSetup' | 'model' | 'acpBinding' | 'savedAcpBinding'>): boolean =>
   snap.runMode !== null && snap.runMode.mode === null && !snap.runMode.worker && !snap.acpBinding && !snap.savedAcpBinding && !(snap.localSetup.job?.state === 'running' && snap.localSetup.then?.mode === 'private')
 
-/** Hybrid led by a cloud model, whose lead sees the pictures in a message. A chat kept on the local model has no such lead. */
-export const sendsPicturesToCloud = (snap: Pick<Snapshot, 'runMode' | 'acpBinding' | 'providers' | 'model' | 'modelLocal'>): boolean =>
-  snap.runMode?.mode === 'hybrid' && snap.runMode.lead === 'cloud' && !snap.acpBinding && !(snap.modelLocal ?? chatLocalSource(snap) !== null)
+/** A chat on private files in Hybrid led by a cloud model: that model still sees the pictures in a message. A chat kept on the local model has no such lead. */
+export const sendsPicturesToCloud = (snap: Pick<Snapshot, 'runMode' | 'cwd' | 'acpBinding' | 'providers' | 'model' | 'modelLocal'>): boolean =>
+  snap.runMode?.mode === 'hybrid' && snap.runMode.lead === 'cloud' && chatFolderPrivate(snap) && !snap.acpBinding && !(snap.modelLocal ?? chatLocalSource(snap) !== null)
 
 /** A picture as a file, to keep it on this computer and only name it in the message. */
 const pictureFile = (img: ComposerImage): File => {
@@ -2342,7 +2372,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
   }
   const attachFiles = (chosen: readonly File[]) => {
     const others = chosen.slice(0, MAX_ATTACHED_FILES), left = chosen.length - others.length
-    void Promise.all(others.map(file => window.xerxes.attachFile!(file, snap.cwd))).then(results => {
+    void Promise.all(others.map(file => window.xerxes.attachFile!(file, snap.cwd, snap.runMode?.mode === 'private' ? [] : snap.runMode?.privateFolders ?? []))).then(results => {
       const added = results.flatMap(r => r.ok ? [r.file] : []), failed = results.flatMap(r => r.ok ? [] : [r.error])
       if (added.length) setFiles(c => [...c, ...added.filter(f => !c.some(existing => existing.path === f.path))])
       if (latestDraft.current.identity.key === key) { setAttachError([...failed, ...(left ? [`Only the first ${MAX_ATTACHED_FILES} files were attached; ${left} ${left === 1 ? 'was' : 'were'} left out.`] : [])].join(' ')); ref.current?.focus() }
@@ -2411,7 +2441,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
     if (!draft.trim() && !attached.length && !documents.length) return
     // Nothing can answer yet: ask for a model and keep the message in the box.
     if (simple && needsModel(live)) { store.openPicker(); return }
-    // Hybrid keeps files on this computer, but a picture in a message goes to the model that leads. Say so first.
+    // The files of this chat stay on this computer, but a picture in a message goes to the cloud model. Say so first.
     if (sendsPicturesToCloud(live) && attached.some(img => !picturesAllowed.current.has(img.id))) { setAskPictures(true); return }
     setAskPictures(false); open(null)
     const origin = latestDraft.current.identity, sent = draft

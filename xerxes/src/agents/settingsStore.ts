@@ -45,7 +45,7 @@ export class AgentSettingsStore {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 })
     const db = new Database(this.path)
     db.exec(
-      'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA busy_timeout = 5000;' +
+      'PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;' +
       'CREATE TABLE IF NOT EXISTS agent_settings (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, settings TEXT NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS routing_notes (provider_profile TEXT NOT NULL, model TEXT NOT NULL, note TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(provider_profile,model));',
     )

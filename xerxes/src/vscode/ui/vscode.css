@@ -93,8 +93,7 @@
   & .msg-turn--user,& .msg-turn--user>.msg__images{justify-content:flex-start}
   & .msg-turn--user>.msg--user{width:100%;max-width:none;border:0;border-radius:0;box-shadow:inset 2px 0 0 var(--x-accent);padding:8px 12px}
   & .composer__toolbar :is(.cchip,.composer__icon,.t3-model-trigger),& .modal__main :is(.seg,.seg button,.btn),& :is(.md__codewrap,.xerxes-logo-mark,.palette,.xv-btw__send),& .welcome--compact .t3-hero__chip,& .studio-sheet :is(.rsec__search,.artifacts-page__export),& .modal__main :is(.palette-card,.palette-preview),& .xv-runtime button{border-radius:0}
-  & .welcome__logo--compact{border-radius:0;box-shadow:0 0 0 1px var(--x-separator)}
-  & .stream{padding-left:20px;padding-right:12px}
+    & .stream{padding-left:20px;padding-right:12px}
   & .stream--welcome{padding-left:20px;padding-right:20px}
   & .composer-wrap{gap:6px;padding:8px 20px 12px;&>.composer-dock{border:1px solid var(--x-separator);border-radius:0;background:var(--sh-composer)}&:not(.agent-dock) .composer__input{min-height:24px;padding:2px 0;line-height:20px}&>.composer__toolbar{margin-top:0;min-height:30px;padding:0;border:0;border-radius:0;background:transparent;flex-wrap:nowrap}&:focus-within .composer-dock{border-color:var(--x-accent)}&:focus-within .composer__toolbar{border-color:transparent}}
   & .composer-wrap>.composer-dock>.composer{padding:8px 8px 8px 11px;align-items:center}
@@ -238,8 +237,7 @@
   & .modal.xcontrols>.modal__side{flex:none;flex-direction:row;align-items:stretch;gap:4px;padding:8px 10px;border-right:0;border-bottom:1px solid var(--x-divider);overflow-x:auto;& .mtab.xcontrols__tab{width:auto;flex:none;min-height:36px;padding:6px 10px}}
   & .modal.xcontrols .xcontrols__body{padding:16px 14px 28px}
   & .superagent-controls__field>.superagent-controls__usage{grid-column:1}
-  & .xerxes-logo-mark{overflow:hidden;border-radius:4px}
-  & .composer__images{border:0;border-radius:0;background:transparent;padding:8px 12px 0;-webkit-backdrop-filter:none;backdrop-filter:none}
+    & .composer__images{border:0;border-radius:0;background:transparent;padding:8px 12px 0;-webkit-backdrop-filter:none;backdrop-filter:none}
   & .composer__send{flex:none;grid-column:auto;grid-row:auto;margin:0;width:28px;height:28px;display:inline-grid;place-items:center;border:0;border-radius:999px;background:var(--x-accent);color:var(--x-on-accent);box-shadow:none;transition:background-color 110ms ease,color 110ms ease,opacity 110ms ease,transform 80ms ease;&:hover:not(:disabled){background:var(--x-accent-hover);filter:none}}
   & .composer__send--stop{background:var(--x-stop-bg);color:var(--x-stop-fg);box-shadow:none;opacity:1}
   & .composer-task-summary{padding:5px 11px;border:1px solid transparent !important;border-radius:10px !important;background:var(--x-chip) !important;font-size:var(--ui-font)}
@@ -256,7 +254,7 @@
   & .xv-btw__badge{flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:400 var(--ui-small)/1.2 var(--sans);color:var(--x-meta)}
   & .xv-btw__action,& .xv-btw__close{flex:none;display:inline-flex;align-items:center;gap:3px;height:24px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:var(--x-meta);font:400 var(--ui-small)/1 var(--sans);white-space:nowrap;cursor:pointer;transition:background-color 100ms ease,color 100ms ease}
 }
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .welcome__logo--compact{width:38px;height:38px;border-radius:10px;overflow:hidden;margin:0 auto 2px;object-fit:cover;box-shadow:none}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .welcome__logo--compact{width:38px;height:38px;margin:0 auto 2px}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap{display:flex;flex-direction:column;gap:6px;width:100%;max-width:none;padding:6px 12px 10px;background:var(--x-screen);box-sizing:border-box;position:relative}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap>.composer-dock>.composer{display:flex;flex-direction:row;flex-wrap:nowrap;align-items:flex-end;gap:8px;padding:10px 10px 4px 12px;width:100%;box-sizing:border-box}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__input{flex:1 1 auto;width:auto;min-width:0;min-height:38px;padding:2px 0;border:0;border-radius:0;background:transparent;outline:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;font:var(--t-body);line-height:20px;color:var(--x-title)}

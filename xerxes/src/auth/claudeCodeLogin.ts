@@ -6,6 +6,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { ConfigurationError } from '../core/errors.js'
+import { planSpawn } from '../core/windowsSpawn.js'
 import { asRecord, finiteNumber, optionalString } from '../core/parse.js'
 
 export const CLAUDE_CODE_KEYCHAIN_SERVICE = 'Claude Code-credentials'
@@ -55,6 +56,34 @@ export function claudeExecutable(environment: Readonly<Record<string, string | u
   const bunBin = join(environment.BUN_INSTALL?.trim() || join(home, '.bun'), 'bin')
   const extra = [join(home, '.local', 'bin'), join(home, '.claude', 'local'), bunBin, '/opt/homebrew/bin', '/usr/local/bin']
   return Bun.which('claude', { PATH: [environment.PATH ?? '', ...extra].filter(Boolean).join(':') }) ?? undefined
+}
+
+/** What Claude Code says about its own login. The address and plan are for showing which account is used; no token is read. */
+export interface ClaudeCodeAuthStatus { readonly loggedIn: boolean; readonly email?: string; readonly plan?: string }
+
+export function parseClaudeCodeAuthStatus(text: string): ClaudeCodeAuthStatus | undefined {
+  let doc: unknown
+  try { doc = JSON.parse(text) } catch { return undefined }
+  const rec = asRecord(doc)
+  if (typeof rec?.loggedIn !== 'boolean') return undefined
+  const email = optionalString(rec.email), plan = optionalString(rec.subscriptionType)
+  return { loggedIn: rec.loggedIn, ...(email ? { email } : {}), ...(plan ? { plan } : {}) }
+}
+
+/**
+ * Ask Claude Code whether it is signed in, started the way Xerxes runs it: the person's own settings are left
+ * out, so a key helper or gateway set up there does not count as a login Xerxes can use. Undefined when this
+ * version cannot say; it exits with 1 when signed out, so only its answer counts.
+ */
+export async function claudeCodeAuthStatus(executable: string, environment: Readonly<Record<string, string>>, timeoutMs = 8_000): Promise<ClaudeCodeAuthStatus | undefined> {
+  const plan = planSpawn(executable, ['--setting-sources', '', 'auth', 'status'], { env: environment })
+  const child = Bun.spawn(plan.argv, { env: { ...environment }, cwd: homedir(), stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}) })
+  const timer = setTimeout(() => child.kill(), timeoutMs)
+  timer.unref?.()
+  try {
+    const [text] = await Promise.all([new Response(child.stdout).text(), child.exited])
+    return parseClaudeCodeAuthStatus(text)
+  } finally { clearTimeout(timer) }
 }
 
 const when = (epoch: number) => new Date(epoch).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })

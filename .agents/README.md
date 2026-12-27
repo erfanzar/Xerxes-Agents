@@ -17,7 +17,7 @@ Shared developer harness discovered natively by both Antigravity and Xerxes (`pr
 | --- | --- | --- | --- |
 | **`.agents/`** | Yes | Antigravity + Xerxes (`projectWorkspace.ts`, `skills.ts`) | Shared workspace harness: non-skill `.md` files stay `< 6,000 B` each and `< 96 KiB` total; `.agents/skills/` loads on demand (hash-trusted in Xerxes). |
 | **`.xerxes/`** | No (gitignored) | Local Xerxes runtime | Local sessions, config, trusted project plugins, local commands/skills. Never commit. |
-| **`xerxes/skills/`** | Yes | Bundled runtime (`copyBundledSkills.ts` -> `dist/skills/`) | 119 shipped user-facing skills; enforced by `bundledSkillsLint.test.ts` and `bundledSkillAssets.test.ts`. |
+| **`xerxes/skills/`** | Yes | Bundled runtime (`copyBundledSkills.ts` -> `dist/skills/`) | 57 shipped user-facing skills; enforced by `bundledSkillsLint.test.ts` and `bundledSkillAssets.test.ts`. |
 
 ## Complete `.agents/` Index
 

@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
 // Official Xerxes-Agents celestial Simurgh emblem compiled deterministically
-// from `assets/logo.png` into truecolor half-block (`▀`/`▄`/`█`) 1:1 square grids.
+// from the Simurgh logo into truecolor half-block (`▀`/`▄`/`█`) 1:1 square grids.
 import type { Theme } from '../theme.js'
 import { decodeRle, isLightTheme, PixelSpriteRows, type SpriteRun } from './immortalSprites.js'
 

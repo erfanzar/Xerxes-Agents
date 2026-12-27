@@ -33,7 +33,7 @@ and retry a rejected read, but it never replays input after a disconnect. Runtim
 shutdown closes the MCP connection. Doctor checks for an executable file, not grants.
 
 **macOS permissions do not enable agent access.** Screen control starts off. The local
-owner can enable it in **Superagent › Controls › Safety**. Confirm individual actions
+owner can enable it in **Superagent › Controls › Safety** (Desktop leaves Superagent out for now, see `SUPERAGENT_IN_APP`). Confirm individual actions
 on the connection that started the turn. Opt-in autonomy for native agents requires
 a verified private Desktop turn; a terminal or forwarded socket does not inherit it.
 Turning off Screen control cancels pending confirmations and withdraws pending setup
@@ -608,24 +608,78 @@ mode is a combination of settings the runtime already has:
 | --- | --- | --- | --- |
 | Local | local-model on this machine, or a server of your own such as Ollama or LM Studio | all on the same model | `runtime.local_only: true` |
 | Hybrid, local lead | local-model on this machine, with a cloud advisor | all on local-model | `runtime.advisor: { profile, model }` naming the cloud model |
-| Hybrid, cloud lead (the default) | a cloud model that plans, splits the work and checks it | light and balanced on local-model with thinking off; smart on the lead | `runtime.data_boundary: hybrid` with `boundary: { private_paths: ["**"], cloud_results: summary, approve_outbound: off, read_only_inputs: false, output_dir: ".", summary_max_bytes: 3000 }` (the last three only where you have not set them) |
+| Hybrid, cloud lead (the default) | a cloud model that does the work; it asks before it opens a sensitive file and never opens a private folder | light on local-model with little thinking, for what you keep private; the others on the lead | `runtime.data_boundary: hybrid` with `boundary: { commands: hide, cloud_results: summary, approve_outbound: off, read_only_inputs: false, output_dir: ".", summary_max_bytes: 3000 }` (the last three only where you have not set them) |
+| Hybrid, every file private | a cloud model that plans, splits the work and checks it | light and balanced on local-model with thinking off; smart on the lead | the same with `private_paths: ["**"]` in place of `commands: hide`, and `runtime.private_all_files: true` |
 | Cloud | a cloud model | all on the main model | none |
 
+- **Private folders** (`runtime.private_folders`, full paths, `~/` allowed) stay closed to cloud models in
+  Cloud and Hybrid alike. In Desktop, **Keep this folder private** in the model menu does it for the
+  chat's folder, and **Settings → Models → Private folders** lists them. A cloud model cannot read, write,
+  list or search one, and a file from one that is named with `@` or attached is not sent. In Hybrid it hands
+  that part of a task to local-model, tells you so, and gets back short answers; in Cloud it says that it
+  cannot. If the chat's own folder is private, local agents do all its file work, and the project's notes
+  and file names are kept out of the prompt.
+  - **The local helper** gets only the tools for reading files and running scripts, thinks for at most 400
+    tokens a step, takes at most 20 steps, and does sums and counts with a script instead of in its head. A
+    cloud lead is told to hand over small pieces, one question or a few files at a time.
+  - **Waiting:** once you have waited a minute on private work, counted over all its pieces in one reply, a
+    card asks whether to keep waiting, let the cloud
+    model read the files this once, or stop. It asks again after three more minutes. Letting it read opens
+    only the files named on the card, only for reading, only in that chat, and only until your next message;
+    the folder stays closed otherwise. The model cannot ask for this, and no answer means it keeps waiting.
+  - **What was sent:** a reply that used private files ends with a line such as "The cloud model got 2
+    short answers, 640 characters, from your private files". Select it to read the exact text.
+  - **Commands:** on macOS (`sandbox-exec`) and Linux with bubblewrap, a cloud model's commands run
+    without the private folders, so a script cannot open one either; nothing else about the command
+    changes, except that on macOS it cannot control other apps. Without either program, and for text
+    typed into an open terminal, Xerxes asks before a command that could reach one.
+  - **External agents** do not run in a chat whose folder is private, is in a private folder or holds one.
+  - **From when:** the next message of each chat, without a restart. What a chat has already read stays
+    in it, and a reply under way finishes as it began.
+  - **Not covered:** copies of the files elsewhere, including in the history of a git repository around
+    the folder; what an MCP server, a plugin or an app you connect can open by itself; an external agent
+    working in another folder; a picture you add to a message.
+- **Sensitive files** (`runtime.sensitive_files`: `ask`, the default, or `allow`): in Hybrid led from the cloud,
+  the cloud model opens your files by itself and asks before it reads one that looks sensitive. The card
+  names the files and says why. **Let it read** opens those files for the chat, **Any file in this chat** ends
+  the questions there, and the third answer keeps them on this computer: local-model does that part, which is
+  private but slower. A file you keep stays closed to the cloud model's tools and commands; if you name it
+  again in a later message, you are asked again. It is asked in every permission mode, and a yes does not
+  approve the tool: a command that needs your approval still asks for it.
+  - **What counts:** a file or folder name that says so (tax forms and returns, payslips, bank statements,
+    medical records, identity documents, passwords, "confidential"), and what a file, search or command
+    returned: Social Security or payment card numbers, private keys, passport lines, and tables of
+    people's pay or health details. That second check runs before the text is sent.
+  - **Helper agents** on a cloud model do not ask. They follow the chat's answers and report the files they
+    need. A local agent's reply has such numbers taken out. Where nobody can answer (command-line runs,
+    side questions, swarms), the file stays closed.
+  - **Files the chat made itself** are not asked about for their name, whether a tool or a script the model
+    wrote made them. Someone's numbers in one still are.
+  - **It is a reason to ask, not a wall.** Names are recognised in English, pictures and scans only by their
+    names, and a sensitive file with a plain name and no telling numbers is read like any other. For what a
+    cloud model must never open, use a private folder.
+  - **Turn it off** with **Settings → Models → Ask before opening sensitive files**. Plain Cloud never asks, and
+    Local has nothing to ask about.
 - **The main agent** is the active provider profile. Nothing runs until one is chosen: the built-in
   Claude Code profile is listed, but it is not used until you pick it.
 - **Who leads Hybrid** is chosen under **Settings → Models → Advanced**: **Cloud model leads** (the
   default) or **Local model leads**. Switching keeps the same cloud model, which leads in one and
   advises in the other.
-- **Sources:** a cloud model is reached through a Claude or ChatGPT account, its maker's API key,
-  OpenRouter or your own endpoint. Connecting one checks it first and changes nothing else. It also
+- **Sources:** a cloud model is reached through a Claude or ChatGPT account (your plan, by signing
+  in), its maker's API key or an OpenRouter key (pay for what you use), or your own endpoint.
+  **Change** beside a model lists all of them, and says which are connected: the account's address
+  and plan, or the end of the key. An account can be the one Claude Code or Codex is signed in to on
+  this computer, or one you sign in to in Xerxes, and there can be several. Only a real Claude login
+  counts: a key helper or gateway in Claude Code's own settings is not used, and a login that has
+  ended shows as not signed in. Connecting a source checks it first and changes nothing else. It also
   works in Local: only the address being connected is reachable, and only for that check, unless
   `XERXES_LOCAL_ONLY` is set in the environment.
 - **Open chats:** a chat that ran on this machine is not sent to a cloud model by a change of mode.
   It stays on its local model and new chats use the new mode, unless you choose to send it along
   (`move_chat: true`). Its helper agents run on the local model too, and in Hybrid what it read before
   counts as private, so a web search from it asks first.
-- **Pictures** in Hybrid led from the cloud go to the cloud lead, because the local model cannot see
-  them. The app asks first, or keeps the picture in the chat's folder.
+- **Pictures** go to the cloud model in Cloud and Hybrid, because the local model cannot see them. In
+  a chat on private files in Hybrid the app asks first, or keeps the picture in the chat's folder.
 - **Hybrid privacy:** led locally, ask before every cloud request (the default) or once per task
   (`runtime.escalation.ask_scope: task`, kept across modes); led from the cloud, the lead gets local
   agents' replies as short summaries (the default) or only that their work finished
@@ -641,7 +695,10 @@ mode is a combination of settings the runtime already has:
   with nothing sent to the cloud; led from the cloud the same tasks took 3 to 5 minutes and sent
   the lead about as many tokens as Cloud mode. Tasks the local model cannot finish are where the
   advisor is for; that was not measured.
-- **Hybrid led from the cloud:** the [data boundary](#data-boundary) keeps every workspace file away from
+- **Hybrid led from the cloud** works as Cloud does, at the same speed, except that it asks before it reads a sensitive file and never opens a private folder.
+- **Hybrid with every file private** (**Settings → Models → Keep every file private**; also any Hybrid
+  led from the cloud that was set up before private folders existed): the
+  [data boundary](#data-boundary) keeps every workspace file away from
   the cloud lead, so it hands the file work to local-model agents on this machine and gets back their
   replies cut to 3,000 bytes, and at most three times that from one agent. What you type, file names
   and those extracts do go to the cloud. Local agents create and edit files in the chat's folder. In a test
@@ -657,8 +714,9 @@ mode is a combination of settings the runtime already has:
   Choosing Local or Hybrid before local-model is set up offers the setup first; Hybrid uses the cloud
   model alone until it is ready. Choosing another mode during the download replaces the waiting one.
   A missing llama.cpp is installed from its GitHub release, and a taken port is replaced by a free one.
-- **Restart:** fully local mode, the advisor and the data boundary are read when the runtime
-  starts. After a change to any of them, the app restarts the runtime once no work is running. Until
+- **Restart:** fully local mode and the advisor are read when the runtime starts. Private folders and
+  Hybrid's boundary are not, so going between Cloud and Hybrid led from the cloud is immediate. After a
+  change to the first two, the app restarts the runtime once no work is running. Until
   then it says which mode is still at work and holds new messages; **Stop that work and switch now**
   does not wait.
 - **Environment:** `XERXES_LOCAL_ONLY` and `XERXES_DATA_BOUNDARY` override the saved settings, and
@@ -669,7 +727,7 @@ mode is a combination of settings the runtime already has:
   this Mac or in the cloud, calls, tokens and cloud cost. The terminal UI's `/usage` prints the
   same lines. Shares are by tokens processed.
 - **RPC:** `run_mode.get` and `run_mode.set` (`mode`; with Hybrid `lead`, `cloud` by default or
-  `local`; `move_chat` to send an open local chat along; optionally `worker_profile`: the main profile, and in Hybrid its cloud model, the
+  `local`, `privacy.all_files` to keep every file private; `move_chat` to send an open local chat along; optionally `worker_profile`: the main profile, and in Hybrid its cloud model, the
   advisor or the lead); `local.status`, `local.setup` (optionally `then_mode`: `private` or
   `hybrid`, and with Hybrid `then_worker_profile` and `then_lead`, picked before setup) and
   `local.setup.cancel`, with progress as `local_setup` events.
@@ -678,10 +736,12 @@ mode is a combination of settings the runtime already has:
 
 `runtime.data_boundary` (`off` by default, or `private`, `hybrid`, `cloud`; `XERXES_DATA_BOUNDARY`
 wins) keeps chosen files away from cloud models. A profile is local when its base URL is loopback
-or a unix socket, or when its `data_trust` says so; anything else is cloud.
+or a unix socket, or when its `data_trust` says so; anything else is cloud. `runtime.private_folders`
+needs no mode: with `off` it applies the Hybrid settings to those folders alone, and `/boundary` lists them.
 
 | `runtime.boundary` key | Default | What it does |
 | --- | --- | --- |
+| `commands` | `ask` (`hide` in Hybrid mode) | What happens to a cloud model's command that could reach something private: ask first, or run it with the private folders hidden from it (where the system can). `hide` needs whole folders: with `private_paths` set, Xerxes asks. |
 | `private_paths` | none | Globs relative to the project (the project's `.xerxes/data-policy.yaml` can add more). A cloud model may not read, search or run commands on them; a local agent that does is marked as having read private data. |
 | `read_only_inputs` | on when a boundary is set (off in Hybrid mode) | Existing files may not be changed and private paths may not be written, except under `output_dir`, which stays writable even when it falls under `private_paths`. This covers the file tools, the Excel writers (`XlsxWriter`, and `XlsxConvert`'s `output_path`) and `PdfWriter`. |
 | `output_dir` | `out` (`.` in Hybrid mode) | Where results are written. |
@@ -698,7 +758,7 @@ or a unix socket, or when its `data_trust` says so; anything else is cloud.
   conversation, the model is told to hand the file work to local agents (a local
   [Agent intelligence](#agent-intelligence-tiers) tier) and to ask them for counts, totals and check
   results rather than contents. For example, to keep every file in the workspace on this machine (these three
-  settings alone are Hybrid led from the cloud, and take its other defaults; add any other to set your own):
+  settings alone are Hybrid with every file private, and take its other defaults; add any other to set your own):
 
   ```json
   { "runtime": {
@@ -822,7 +882,7 @@ With either engine:
 - **Lean prompt:** a local-model gets the lean prompt wherever it runs: up to 13 tools and terse
   rules, at most about 3.1K tokens with a full instruction block, instead of about 29K. The tools are
   ReadFile, WriteFile, FileEditTool, GlobTool, GrepTool, exec_command, check_command, CSVProcessor,
-  XlsxReader, XlsxWriter, XlsxConvert, AskUserQuestionTool and AskAdvisor, where registered. So does any model whose known window is 32K tokens or less.
+  XlsxReader, XlsxWriter, XlsxConvert, PdfWriter, DocxWriter, SlidesWriter, OfficeEditor, AskUserQuestionTool and AskAdvisor, where registered. So does any model whose known window is 32K tokens or less.
   The reason is prefill time, not fit: a cold prefill of the full prompt took minutes on a laptop.
   It includes the project's instruction files (`XERXES.md`, `AGENTS.md`, `CLAUDE.md` and their
   `.local.md` overlays, found the same way as for the full prompt) in at most 1,500 characters. A
@@ -1006,7 +1066,8 @@ permission mode. In `auto`, each session gets a safety floor for its working fol
   - A result check reports any input that changed anyway, once.
   - `.git`, `node_modules` and virtual environments are never written without asking.
 - **Outputs:** a new file in the folder, or one the session created, is written
-  without asking: `WriteFile`, `XlsxWriter`, `XlsxConvert`, `PdfWriter`, `CSVProcessor` writes and edits.
+  without asking: `WriteFile`, `XlsxWriter`, `XlsxConvert`,
+  `PdfWriter`, `PdfEditor`, `DocxWriter`, `SlidesWriter`, `OfficeEditor`, `CSVProcessor` writes and edits.
 - **Commands:** `exec_command` runs in an OS sandbox without asking. The sandbox
   reads anything and writes only the folder and a per-session temp folder (its
   `TMPDIR`). It can't change, delete or rename inputs, and has no network.

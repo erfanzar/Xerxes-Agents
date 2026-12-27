@@ -17,6 +17,8 @@ import type { AttachFileResult } from '../attachFilesShared.js'
 import type { FileAction, FileActionResult } from '../fileActionShared.js'
 import type { VscodeAppearance, VscodeAppearancePatch } from '../vscodeAppearanceShared.js'
 import type { ToolContentBlock } from '../../client/toolFormat.js'
+import type { MadeFile } from '../../client/madeFiles.js'
+import type { SentToCloud } from '../../client/sentToCloud.js'
 
 export type { ToolContentBlock }
 
@@ -75,6 +77,8 @@ export interface XerxesBridge {
   call<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<T>
   onEvent(handler: (event: DaemonEvent) => void): () => void
   chooseWorkspace?(): Promise<unknown>
+  /** Asks for a folder and only answers which one; null when the person changed their mind. */
+  chooseFolder?(): Promise<unknown>
   getWorkspaceDirectories?(): Promise<string[]>
   removeWorkspace?(dir: string): Promise<string[]>
   restoreWorkspace?(dir: string): Promise<string[]>
@@ -107,7 +111,7 @@ export interface XerxesBridge {
   projectIcon?(cwd: string): Promise<string | null>
   fileAction?(action: FileAction, path: string, cwd: string): Promise<FileActionResult>
   /** Desktop only: puts a dropped, pasted or chosen file where this chat can read it. */
-  attachFile?(file: File, cwd: string): Promise<AttachFileResult>
+  attachFile?(file: File, cwd: string, privateFolders?: readonly string[]): Promise<AttachFileResult>
 }
 
 declare global {
@@ -144,6 +148,8 @@ export type Block =
   | { kind: 'reflection'; id: number; reflection: ReflectionNotice }
   | { kind: 'checkpoint'; id: number; turn: number; adds: number; dels: number }
   | { kind: 'agents'; id: number; members: readonly AgentMember[] }
+  | { kind: 'files'; id: number; files: readonly MadeFile[] }
+  | { kind: 'sent'; id: number; sent: readonly SentToCloud[] }
 
 export interface AgentGroupInfo {
   readonly id: string; readonly label?: string; readonly phase?: string
@@ -202,6 +208,9 @@ export interface Approval {
   readonly toolCallId?: string; readonly toolName?: string; readonly permissionMode?: string
   readonly inputs?: Readonly<Record<string, unknown>>; readonly cwd?: string; readonly reason?: string
 }
+
+/** Files a cloud model wants to read that look sensitive, or what is in a `result` that waits to be sent. */
+export interface SensitiveFilesView { readonly files: readonly { readonly name: string; readonly says: string }[]; readonly result: string }
 
 export type ApprovalResponse = 'allow_once' | 'allow_session' | 'deny'
 
@@ -275,6 +284,10 @@ export type HybridLeadName = 'local' | 'cloud'
 export interface RunModePrivacyView {
   readonly askScope: 'request' | 'task'
   readonly cloudResults: 'summary' | 'withhold'
+  /** Hybrid keeps every file from the cloud model, not only the private folders. */
+  readonly allFiles: boolean
+  /** The cloud model asks before it opens a file that looks sensitive. */
+  readonly askSensitive: boolean
 }
 
 export interface RunModeView {
@@ -285,6 +298,8 @@ export interface RunModeView {
   readonly lead: HybridLeadName | null
   readonly advisor: { readonly profile: string; readonly model: string } | null
   readonly privacy: RunModePrivacyView
+  /** Folders no cloud model opens, by their full path; null when the runtime is from before them. */
+  readonly privateFolders: readonly string[] | null
   readonly restartPending: boolean; readonly lockedBy: readonly string[]
   /** The mode still at work while `restartPending`; otherwise the same as `mode`. */
   readonly runningMode: RunModeName | null

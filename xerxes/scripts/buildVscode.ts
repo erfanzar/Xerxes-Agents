@@ -179,7 +179,7 @@ async function build(target: string): Promise<string> {
     }, 'chat view build'),
     cp(join(PACKAGE_DIR, 'src/vscode/ui/vscode.css'), join(out, 'media/vscode.css')),
     cp(join(DIST_DIR, 'desktop/renderer'), join(out, 'media/renderer'), { recursive: true }),
-    cp(join(REPO_ROOT, 'assets/logo-128.png'), join(out, 'media/icon.png')),
+    cp(join(REPO_ROOT, 'assets/logo-tile-128.png'), join(out, 'media/icon.png')),
     writeFile(join(out, 'media/xerxes.svg'), activityIcon(), 'utf8'),
     cp(join(DIST_DIR, 'cli.js'), join(runtime, 'cli.js')),
     cp(join(DIST_DIR, 'build-id'), join(runtime, 'build-id')),

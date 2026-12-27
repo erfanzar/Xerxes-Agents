@@ -5,7 +5,8 @@ import { expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { FileActions, PREVIEW_KINDS, previewReplyOf, renderedViewOf, requestKinds, requestPreview, RichFilePreview, shownNote, type RichPreview } from '../src/desktop/renderer/FilePreview.js'
+import { FileActions, PDF_VIEW, PREVIEW_KINDS, previewReplyOf, renderedViewOf, requestKinds, requestPreview, RichFilePreview, shownNote, type RichPreview } from '../src/desktop/renderer/FilePreview.js'
+import { paperPage, slidePage } from '../src/desktop/renderer/SlidesView.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
 import { previewImageRequests, readPreviewImages } from '../src/desktop/renderer/filePreviewImages.js'
 
@@ -55,6 +56,29 @@ test('a Word document draws headings, emphasis, lists with their markers and tab
   const html = render({ kind: 'document', path: 'report.docx', truncated: true, blocks: [{ type: 'heading', level: 2, text: 'Findings' }, { type: 'paragraph', runs: [{ text: 'Revenue grew ' }, { text: '12%', bold: true }, { text: ' fast', italic: true, underline: true }] }, { type: 'list_item', ordered: true, level: 0, marker: '1.', runs: [{ text: 'Step one' }] }, { type: 'list_item', ordered: true, level: 1, marker: '1.a)', runs: [{ text: 'Sub step' }] }, { type: 'paragraph', runs: [{ text: 'After' }] }, { type: 'table', rows: [['Region', 'Revenue'], ['EMEA', '1,200']] }] })
   expectMarkupContainsAll(html, ['only its beginning is shown', '<h2>Findings</h2>', '<strong>12%</strong>', '<em><u> fast</u></em>', '>1.a)</span>', '<td>EMEA</td>'])
   expect(html.match(/<ul class="file-docx__list">/g)?.length).toBe(1)
+})
+
+test('a PDF fills the panel: page to width, no strip of small pages', () => {
+  expect(render({ kind: 'pdf', path: 'out/Plan.pdf', data: btoa('%PDF-1.4') })).toMatch(new RegExp(`class="file-pdf" src="blob:[^"]+${PDF_VIEW.replace('&', '&amp;')}" title="PDF: Plan.pdf"`))
+})
+
+test('slides and pages are read defensively, and only pictures travel with them', () => {
+  const images = { 'Attachment1.png': 'data:image/png;base64,AAAA', 'bad.png': 'https://example.com/x.png', 'worse.svg': 'data:text/html;base64,AAAA' }
+  expect(previewReplyOf('a.pptx', { ok: true, kind: 'slides', width: 960, height: 540, css: '.s{}', slides: ['<div class="slide">One</div>'], images, total_slides: 3 }).rich)
+    .toEqual({ kind: 'slides', path: 'a.pptx', width: 960, height: 540, css: '.s{}', slides: ['<div class="slide">One</div>'], images: { 'Attachment1.png': 'data:image/png;base64,AAAA' }, totalSlides: 3 })
+  for (const bad of [{ slides: [] }, { slides: ['x'], width: 0, height: 5 }]) expect(() => previewReplyOf('a.pptx', { ok: true, kind: 'slides', width: 1, height: 1, ...bad })).toThrow('slides')
+  expect(previewReplyOf('a.docx', { ok: true, kind: 'page', width: 612, css: '', html: '<body>Hi</body>', images }).rich).toMatchObject({ kind: 'page', width: 612, html: '<body>Hi</body>' })
+  expect(previewReplyOf('a.pptx', { ok: true, kind: 'document', blocks: [], note: 'Only the words.' }).rich).toMatchObject({ kind: 'document', note: 'Only the words.' })
+})
+
+test('a slide or page is sealed: no scripts, nothing loaded, missing pictures hidden', () => {
+  const page = slidePage({ width: 960, height: 540, css: '.a{color:red}</style><script>x</script>', images: { 'Attachment1.png': 'data:image/png;base64,AAAA' } }, '<div class="slide"><img src="Attachment1.png"><img src="https://example.com/track.png"></div>')
+  expectMarkupContainsAll(page, ["default-src 'none'; img-src data:; style-src 'unsafe-inline'", ' src="data:image/png;base64,AAAA"', 'width:960px;height:540px'])
+  for (const s of ['example.com', '</style><script>', '</script>']) expect(page).not.toContain(s)
+  expect(paperPage({ width: 612, css: '', images: {}, html: '<body><p>Hi</p></body>' })).toContain('width:612px')
+  const deck: RichPreview = { kind: 'slides', path: 'out/Plan.pptx', width: 960, height: 540, css: '', slides: ['a', 'b'], images: {}, totalSlides: 5 }
+  expectMarkupContainsAll(render(deck), ['aria-label="Slides: Plan.pptx"', 'Showing the first 2 of 5 slides.', 'aspect-ratio:960 / 540'])
+  expect(render({ kind: 'document', path: 'a.pptx', blocks: [], truncated: false, note: 'These are the words on the slides.' })).toContain('These are the words on the slides.')
 })
 
 test('local HTML starts in an isolated interactive frame while unscoped previews stay static', () => {

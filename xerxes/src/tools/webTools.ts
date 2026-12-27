@@ -1,12 +1,17 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { ClientError, ConfigurationError, ValidationError, XerxesTimeoutError } from '../core/errors.js'
 import { errorMessage } from '../core/parse.js'
 import { ToolRegistry } from '../executors/toolRegistry.js'
 import { checkUrl, checkUrlDns, type UrlSafetyDecision, type UrlSafetyOptions } from '../security/urlSafety.js'
 import { isJsonObject, type JsonObject, type JsonValue, type ToolDefinition } from '../types/toolCalls.js'
 import { optionalBoolean, optionalInteger, optionalString, requiredString } from './inputs.js'
+import { PdfTextError, pdfTextView, readPdfText } from './pdfText.js'
 import { sBool, sEnum, sInt, sRec, sStr, toolDef } from './schemaKit.js'
 import { DEFAULT_SOURCE_SESSION, getSourceLog } from './sourceLog.js'
 
@@ -113,6 +118,13 @@ export class PublicWebClient {
     return boundedResponseText(response, this.maxResponseBytes, { signal: options.signal, timeoutMs: budgetMs })
   }
 
+  /** The body as a file on this computer for as long as `use` runs. */
+  async withFile<T>(response: Response, extension: string, use: (path: string) => Promise<T>, options: PublicTextOptions = {}): Promise<T> {
+    const bytes = await boundedResponseBytes(response, MAX_RESPONSE_BYTES, { signal: options.signal, timeoutMs: this.timeoutMs }), folder = await mkdtemp(join(tmpdir(), 'xerxes-web-'))
+    try { const path = join(folder, `page${extension}`); await writeFile(path, bytes); return await use(path) }
+    finally { await rm(folder, { recursive: true, force: true }) }
+  }
+
   urlSafetyDecision(url: string): UrlSafetyDecision { return checkUrl(url, this.urlSafety) }
 }
 
@@ -134,6 +146,7 @@ export async function apiRequest(request: ApiRequest, client: PublicWebClient = 
 export async function scrapeWebPage(request: WebScrapeRequest, client: PublicWebClient = new PublicWebClient(), signal?: AbortSignal): Promise<ScrapedWebPage> {
   const fetched = await client.fetch(request.url, { method: 'GET' }, fetchOptions(signal, request.timeoutMs, request.allowedDomains))
   if (!fetched.response.ok) throw new ClientError('web', `GET ${fetched.url} returned HTTP ${fetched.response.status}`)
+  if (isPdf(fetched.response, fetched.url)) return scrapePdf(request, client, fetched, signal)
   const html = await client.text(fetched.response, { signal })
   const extracted = await extractHtml(html, fetched.url, request.selector)
   getSourceLog().record({ sessionId: request.sessionId ?? DEFAULT_SOURCE_SESSION, title: extracted.title ?? undefined, tool: 'WebScraper', url: fetched.url })
@@ -144,6 +157,23 @@ export async function scrapeWebPage(request: WebScrapeRequest, client: PublicWeb
     ...(request.extractImages ? { images: extracted.images.slice(0, MAX_IMAGES) } : {}),
   }
 }
+
+const isPdf = (response: Response, url: string): boolean => {
+  const type = (response.headers.get('content-type') ?? '').toLowerCase()
+  return type.includes('application/pdf') || (!type.includes('html') && /\.pdf(?:$|[?#])/i.test(url))
+}
+
+/** A PDF on the web is read as its words, as one on this computer is, not as the bytes it is stored in. */
+async function scrapePdf(request: WebScrapeRequest, client: PublicWebClient, fetched: PublicFetchResponse, signal?: AbortSignal): Promise<ScrapedWebPage> {
+  const pdf = await client.withFile(fetched.response, '.pdf', path => readPdfText(path, { ocr: false, ...(signal === undefined ? {} : { signal }) }), { signal }).catch((error: unknown) => {
+    throw error instanceof PdfTextError ? new ClientError('web', `${fetched.url} ${error.message}`) : error
+  })
+  const view = pdfTextView(pdf), title = decodeURIComponentSafe(new URL(fetched.url).pathname.split('/').at(-1) ?? '')
+  getSourceLog().record({ sessionId: request.sessionId ?? DEFAULT_SOURCE_SESSION, title: title || undefined, tool: 'WebScraper', url: fetched.url })
+  const cut = view.text.length > MAX_SCRAPED_CONTENT_CHARS ? `Only the start of its ${pdf.pageCount} pages is here.` : ''
+  return { meta: { ...(view.note || cut ? { note: [view.note, cut].filter(Boolean).join(' ') } : {}) }, statusCode: fetched.response.status, title: title || null, url: fetched.url, content: view.text.slice(0, MAX_SCRAPED_CONTENT_CHARS) }
+}
+const decodeURIComponentSafe = (text: string): string => { try { return decodeURIComponent(text) } catch { return text } }
 
 export async function readRssFeed(request: RssRequest, client: PublicWebClient = new PublicWebClient(), signal?: AbortSignal): Promise<RssFeed> {
   const maxItems = boundedInt(request.maxItems ?? 10, 'max_items', 1, MAX_RSS_ITEMS)
@@ -187,7 +217,7 @@ const TIMEOUT_SCHEMA = sInt(undefined, { default: 30, minimum: 1, maximum: 300 }
 
 export const WEB_SCRAPER_DEFINITION: ToolDefinition = toolDef(
   'WebScraper',
-  `Read the text of a public page whose URL you already have (for JSON APIs use APIClient). It fetches one URL over plain HTTP and pulls text out of the HTML that came back. There is no browser: no JavaScript ever runs, so a single-page app returns its empty shell and \`content\` comes back nearly blank — that is the page as served, not a tool failure, and retrying will not change it. Extracted content is capped at ${MAX_SCRAPED_CONTENT_CHARS} characters (whitespace-collapsed text with script and style stripped, or raw HTML when clean_text=false) and the response body itself at ${DEFAULT_MAX_RESPONSE_BYTES} bytes, which is an error rather than a truncation. Passing a \`selector\` (Bun HTMLRewriter CSS syntax — no :has, no XPath) replaces \`content\` with \`selectedContent\`, one entry per match, and a selector that matches nothing yields an empty array rather than an error, so an empty result means the markup differs from what you assumed. extract_links and extract_images default off and cap at ${MAX_LINKS} and ${MAX_IMAGES} absolute http(s) URLs. Any non-2xx status throws, so a 404 or a bot-block 403 arrives as an error carrying the status. Private, loopback, and link-local targets are refused before the request, including when a public name resolves to one, and every redirect hop is re-checked, capped at ${DEFAULT_MAX_REDIRECTS}, with HTTPS-to-HTTP downgrades refused. \`timeout\` is in SECONDS, not milliseconds.`,
+  `Read the text of a public page whose URL you already have (for JSON APIs use APIClient). It fetches one URL over plain HTTP and pulls text out of the HTML that came back; a PDF is read as its words on a Mac. There is no browser: no JavaScript ever runs, so a single-page app returns its empty shell and \`content\` comes back nearly blank — that is the page as served, not a tool failure, and retrying will not change it. Extracted content is capped at ${MAX_SCRAPED_CONTENT_CHARS} characters (whitespace-collapsed text with script and style stripped, or raw HTML when clean_text=false) and the response body itself at ${DEFAULT_MAX_RESPONSE_BYTES} bytes, which is an error rather than a truncation. Passing a \`selector\` (Bun HTMLRewriter CSS syntax — no :has, no XPath) replaces \`content\` with \`selectedContent\`, one entry per match, and a selector that matches nothing yields an empty array rather than an error, so an empty result means the markup differs from what you assumed. extract_links and extract_images default off and cap at ${MAX_LINKS} and ${MAX_IMAGES} absolute http(s) URLs. Any non-2xx status throws, so a 404 or a bot-block 403 arrives as an error carrying the status. Private, loopback, and link-local targets are refused before the request, including when a public name resolves to one, and every redirect hop is re-checked, capped at ${DEFAULT_MAX_REDIRECTS}, with HTTPS-to-HTTP downgrades refused. \`timeout\` is in SECONDS, not milliseconds.`,
   { url: sStr(), selector: sStr('Optional Bun HTMLRewriter CSS selector.'), extract_links: sBool(undefined, { default: false }), extract_images: sBool(undefined, { default: false }), clean_text: sBool(undefined, { default: true }), timeout: TIMEOUT_SCHEMA },
   ['url'],
 )
@@ -480,7 +510,9 @@ async function runWithTimeout<T>(operation: (signal: AbortSignal) => Promise<T>,
   }
 }
 
-async function boundedResponseText(response: Response, maxBytes: number, limits: PublicTextOptions = {}): Promise<string> {
+const boundedResponseText = async (response: Response, maxBytes: number, limits: PublicTextOptions = {}): Promise<string> => UTF8_DECODER.decode(await boundedResponseBytes(response, maxBytes, limits))
+
+async function boundedResponseBytes(response: Response, maxBytes: number, limits: PublicTextOptions = {}): Promise<Uint8Array> {
   const { signal } = limits
   if (signal?.aborted) { cancelBody(response); throw new ClientError('web', 'request cancelled before execution') }
   const declared = response.headers.get('content-length')
@@ -488,7 +520,7 @@ async function boundedResponseText(response: Response, maxBytes: number, limits:
     const len = Number.parseInt(declared, 10)
     if (Number.isFinite(len) && len > maxBytes) { cancelBody(response); throw new ClientError('web', `response exceeds ${maxBytes} byte limit`) }
   }
-  if (response.body === null) return ''
+  if (response.body === null) return new Uint8Array()
   const reader = response.body.getReader()
   const controller = new AbortController()
   let timedOut = false
@@ -524,7 +556,7 @@ async function boundedResponseText(response: Response, maxBytes: number, limits:
   const combined = new Uint8Array(length)
   let offset = 0
   for (const chunk of chunks) { combined.set(chunk, offset); offset += chunk.byteLength }
-  return UTF8_DECODER.decode(combined)
+  return combined
 }
 
 function optionalStringRecord(inputs: JsonObject, name: string): Readonly<Record<string, string>> | undefined {

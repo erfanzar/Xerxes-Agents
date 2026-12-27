@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { isGroupedActivity } from '../src/desktop/renderer/activityGroups.js'
 import { ApprovalCard, BlockView, PlanApprovalCard, isPlanExitApproval } from '../src/desktop/renderer/App.js'
 import { approvalTitle } from '../src/desktop/renderer/activityPhrase.js'
+import { SUPERAGENT_IN_APP } from '../src/desktop/superagentSwitch.js'
 
 const approval = { id: 'r1', action: '', description: '', toolName: 'ExitPlanModeTool', permissionMode: 'plan' }
 
@@ -51,7 +52,7 @@ test('external plan approval does not offer native approval policy changes', () 
 test('only a delegable native exit card offers XERXES alongside manual choices', () => {
   const eligible = { ...approval, canDelegatePlan: true }
   const render = (card: typeof approval & { canDelegatePlan?: boolean }, external = false) => renderToStaticMarkup(createElement(PlanApprovalCard, { approval: card, external }))
-  expect(render(eligible)).toContain('Ask XERXES to review')
+  expect(render(eligible).includes('Ask XERXES to review')).toBe(SUPERAGENT_IN_APP)
   expect(render(eligible)).toContain('Continue with the plan')
   expect(render(eligible)).toContain('No, keep planning')
   expect(render(eligible, true)).not.toContain('Ask XERXES')

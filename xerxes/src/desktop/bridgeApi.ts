@@ -31,7 +31,7 @@ import {
 
 export interface BridgeTransport {
   onSuperagentFiles?(listener: AttachmentListener): () => void
-  attachFile?(file: File, cwd: string): Promise<unknown>
+  attachFile?(file: File, cwd: string, privateFolders?: readonly string[]): Promise<unknown>
   invoke(channel: string, ...args: unknown[]): Promise<unknown>
   on(channel: string, listener: (value: unknown) => void): () => void
   setZoomFactor(factor: number): void
@@ -142,8 +142,8 @@ function invokeAction(transport: BridgeTransport, channel: string, allowed: Read
 export function createBridge(transport: BridgeTransport) {
   return {
     ...(transport.onSuperagentFiles ? { onSuperagentFiles: transport.onSuperagentFiles } : {}),
-    ...(transport.attachFile ? { attachFile: async (file: File, cwd: string): Promise<AttachFileResult> => {
-      try { return await transport.attachFile!(file, cwd) as AttachFileResult } catch (error) { return { ok: false, error: stripIpcErr(error, 'The file could not be attached.') } }
+    ...(transport.attachFile ? { attachFile: async (file: File, cwd: string, privateFolders?: readonly string[]): Promise<AttachFileResult> => {
+      try { return await transport.attachFile!(file, cwd, privateFolders) as AttachFileResult } catch (error) { return { ok: false, error: stripIpcErr(error, 'The file could not be attached.') } }
     } } : {}),
     setZoomFactor(factor: unknown): void {
       if (typeof factor !== 'number' || !Number.isFinite(factor) || factor < 0.5 || factor > 3) throw new TypeError('invalid zoom factor')
@@ -223,6 +223,7 @@ export function createBridge(transport: BridgeTransport) {
       return safeOn(transport, 'daemon:event', handler, f => cleanEvent(f) ?? undefined)
     },
     chooseWorkspace: (): Promise<unknown> => transport.invoke('desktop:choose-workspace'),
+    chooseFolder: (): Promise<unknown> => transport.invoke('desktop:choose-folder'),
     getWorkspaceDirectories: (): Promise<string[]> => transport.invoke('desktop:workspaces') as Promise<string[]>,
     removeWorkspace(dir: unknown): Promise<string[]> {
       if (typeof dir !== 'string' || !isAbsolutePath(dir) || /[\x00-\x1f]/.test(dir)) return Promise.reject(new TypeError('invalid workspace dir'))

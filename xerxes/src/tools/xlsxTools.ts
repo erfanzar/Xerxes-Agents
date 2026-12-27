@@ -9,13 +9,15 @@ import { ValidationError } from '../core/errors.js'
 import type { ToolRegistry } from '../executors/toolRegistry.js'
 import { UnsupportedOfficeZipError } from '../skills/powerpoint/errors.js'
 import { joinOfficePartName } from '../skills/powerpoint/package.js'
-import { escapeXmlAttribute, parseOoxmlRelationships, parseXmlAttributes } from '../skills/powerpoint/xml.js'
-import { createOfficeZip, readOfficeZip } from '../skills/powerpoint/zip.js'
+import { parseOoxmlRelationships, parseXmlAttributes } from '../skills/powerpoint/xml.js'
+import { readOfficeZip } from '../skills/powerpoint/zip.js'
 import type { JsonObject, JsonValue, ToolDefinition } from '../types/toolCalls.js'
 import { isJsonObject } from '../types/toolCalls.js'
 import { parseCsv, stringifyCsv } from './dataTools.js'
 import { optionalBoolean, optionalInteger, optionalString, requiredString } from './inputs.js'
-import { sArr, sBool, sInt, sObj, sStr, toolDef } from './schemaKit.js'
+import { CHART_KINDS, type ChartKind } from './office/chart.js'
+import { buildXlsx, dateLooks, dateText, FORMAT_NAMES, type WorkbookChart, type WorkbookSheet } from './office/xlsx.js'
+import { sArr, sBool, sEnum, sInt, sObj, sRec, sStr, toolDef } from './schemaKit.js'
 
 /** One workbook cell as it crosses the tool boundary. `null` is an empty cell. */
 export type XlsxCell = string | number | boolean | null
@@ -23,21 +25,28 @@ export interface XlsxToolOptions { readonly resolvePath: (candidate: string) => 
 
 const MAX_SHEETS = 100, MAX_ROWS = 1_048_576, MAX_COLUMNS = 16_384, MAX_CELLS = 2_000_000, MAX_STRING_CHARS = 32_767
 const MAX_SHEET_NAME = 31, MAX_READ_BYTES = 50_000_000, DEFAULT_READ_ROWS = 1000, MAX_READ_ROWS = 100_000, MAX_HEADER_COLUMNS = 50, MAX_HEADER_CHARS = 80
-const MAIN_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main', REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
-const PACKAGE_REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships', XML_HEADER = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-const XML_ENCODER = new TextEncoder(), XML_DECODER = new TextDecoder()
+const XML_DECODER = new TextDecoder(), MAX_CHARTS = 20
 const INVALID_XML_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/u, INVALID_XML_CHARS_G = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/gu
 const FORBIDDEN_SHEET_CHARS = /[\[\]:*?/\\]/u, FORBIDDEN_SHEET_CHARS_G = /[\[\]:*?/\\]/gu, PLAIN_NUMBER = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/u
 const XML_ENTITIES: Readonly<Record<string, string>> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }
 
 export const XLSX_WRITER_DEFINITION: ToolDefinition = toolDef(
   'XlsxWriter',
-  'Write a real Excel workbook (.xlsx) with one or more sheets of rows. Use this instead of WriteFile for .xlsx, because WriteFile stores plain text that Excel cannot open. Numbers stay numbers, booleans stay booleans, strings stay strings, and null leaves the cell empty; no dates or formulas are inferred. Refuses an existing file unless overwrite=true.',
+  'Write a real Excel workbook (.xlsx) with one or more sheets of rows. Use this instead of WriteFile for .xlsx, because WriteFile stores plain text that Excel cannot open. Numbers stay numbers, booleans stay booleans, and null leaves the cell empty. Text starting with "=" is a live formula, such as "=SUM(B2:B9)" or "=Inputs!B3*C4": use formulas for anything worked out from other cells, so the file keeps working when a number changes. Formulas are calculated as the file is written, and the reply lists every one that gives an error: fix those and write it again. Column names in the first row are styled and kept in view. Give numbers a format rather than typing "$1,200" as text. Refuses an existing file unless overwrite=true.',
   {
-    path: sStr('Workspace-relative output path ending in .xlsx.'),
+    path: sStr('Path ending in .xlsx.'),
     sheets: sArr(sObj({
       name: sStr('Sheet name, at most 31 characters, none of []:*?/\\.'),
       rows: sArr(sArr({ type: ['string', 'number', 'boolean', 'null'] }), 'Rows of cells; each cell is a string, number, boolean or null.'),
+      formats: sRec(`Range to number format, such as {"C2:C40": "currency", "D:D": "percent"}. Formats: ${Object.keys(FORMAT_NAMES).join(', ')}, or an Excel code such as "€#,##0". Dates are typed as 2026-12-31 in a date column.`, { additionalProperties: { type: 'string' } }),
+      totals: sArr(sStr(), 'Ranges shown bold with a line above, such as "A9:D9".'),
+      inputs: sArr(sStr(), 'Ranges of assumptions a person may change, shown in blue, such as "B3:B8".'),
+      header_row: sInt('Row holding the column names, counted from 1; 0 for none. Default: row 1 when it is all text.'),
+      widths: sRec('Column widths in characters, such as {"A": 32}. Default: fitted to the content.', { additionalProperties: { type: 'number' } }),
+      charts: sArr(sObj({
+        type: sEnum(CHART_KINDS), data: sStr('Range with series names in its first row and labels in its first column, such as "A1:C9".'),
+        at: sStr('Cell for the top left corner, such as "F2".'), title: sStr(), format: sStr('Number format for the values.'),
+      }, ['type', 'data', 'at'])),
     }, ['name', 'rows']), 'Sheets in order.'),
     overwrite: sBool('Allow replacing an existing file.', { default: false }),
   },
@@ -46,8 +55,8 @@ export const XLSX_WRITER_DEFINITION: ToolDefinition = toolDef(
 
 export const XLSX_READER_DEFINITION: ToolDefinition = toolDef(
   'XlsxReader',
-  `Read rows from one sheet of an .xlsx workbook. Cells come back as strings, numbers, booleans or null; dates are returned as the serial numbers stored in the file. Lists every sheet name; reads the first sheet unless \`sheet\` is given. At most max_rows rows are returned (default ${DEFAULT_READ_ROWS}, up to ${MAX_READ_ROWS}); check \`truncated\` before treating the rows as the whole sheet. Date serials count days from 1899-12-30, so convert them yourself rather than reporting the raw number as a date.`,
-  { path: sStr('Workspace-relative .xlsx path.'), sheet: sStr('Sheet name. Defaults to the first sheet.'), max_rows: sInt(`Maximum rows to return (1 to ${MAX_READ_ROWS}).`, { default: DEFAULT_READ_ROWS }) },
+  `Read rows from one sheet of an .xlsx workbook. Cells come back as strings, numbers, booleans or null; dates come back as text such as 2026-12-31. Lists every sheet name; reads the first sheet unless \`sheet\` is given. At most max_rows rows are returned (default ${DEFAULT_READ_ROWS}, up to ${MAX_READ_ROWS}); check \`truncated\` before treating the rows as the whole sheet.`,
+  { path: sStr('Workspace-relative .xlsx path.'), sheet: sStr('Sheet name. Defaults to the first sheet.'), formulas: sBool('Return each formula instead of its result, to check how a model is built.', { default: false }), max_rows: sInt(`Maximum rows to return (1 to ${MAX_READ_ROWS}).`, { default: DEFAULT_READ_ROWS }) },
   ['path'],
 )
 
@@ -70,15 +79,8 @@ export function registerXlsxTools(registry: ToolRegistry, options: XlsxToolOptio
 }
 
 interface SheetInput { readonly name: string; readonly rows: readonly (readonly XlsxCell[])[] }
-const escapeText = (v: string): string => v.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 
-function columnLetters(index: number): string {
-  let letters = ''
-  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) letters = String.fromCharCode(65 + ((n - 1) % 26)) + letters
-  return letters
-}
-
-function parseSheets(inputs: JsonObject): SheetInput[] {
+function parseSheets(inputs: JsonObject): WorkbookSheet[] {
   const raw = inputs['sheets']
   if (!Array.isArray(raw) || raw.length === 0) throw new ValidationError('sheets', 'must be a non-empty array', raw)
   if (raw.length > MAX_SHEETS) throw new ValidationError('sheets', `must have at most ${MAX_SHEETS} sheets`)
@@ -104,8 +106,38 @@ function parseSheets(inputs: JsonObject): SheetInput[] {
         if ((cells += rawRow.length) > MAX_CELLS) throw new ValidationError('sheets', `must have at most ${MAX_CELLS} cells in total`)
         return rawRow.map((cell, ci) => validateCell(cell, `${field}.rows[${ri}][${ci}]`))
       }),
+      ...parseLook(entry, field),
     }
   })
+}
+
+function parseLook(entry: JsonObject, field: string): Omit<WorkbookSheet, 'name' | 'rows'> {
+  const record = <T extends string | number>(key: string, type: 'string' | 'number'): Readonly<Record<string, T>> | undefined => {
+    const v = entry[key]
+    if (v === undefined || v === null) return undefined
+    if (!isJsonObject(v) || Object.values(v).some(x => typeof x !== type)) throw new ValidationError(`${field}.${key}`, `must be an object of ${type}s`, v)
+    return v as Readonly<Record<string, T>>
+  }
+  const list = (key: string): string[] | undefined => {
+    const v = entry[key]
+    if (v === undefined || v === null) return undefined
+    if (!Array.isArray(v) || v.some(x => typeof x !== 'string')) throw new ValidationError(`${field}.${key}`, 'must be an array of ranges such as "A9:D9"', v)
+    return v as string[]
+  }
+  const formats = record<string>('formats', 'string'), widths = record<number>('widths', 'number'), totals = list('totals'), marked = list('inputs'), header = entry['header_row'], charts = entry['charts']
+  if (header !== undefined && header !== null && (typeof header !== 'number' || !Number.isInteger(header) || header < 0)) throw new ValidationError(`${field}.header_row`, 'must be a row number, or 0', header)
+  if (charts !== undefined && charts !== null && (!Array.isArray(charts) || charts.length > MAX_CHARTS)) throw new ValidationError(`${field}.charts`, `must be an array of at most ${MAX_CHARTS} charts`)
+  const parsed = (charts as JsonValue[] | null | undefined)?.map((c, i): WorkbookChart => {
+    const at = `${field}.charts[${i}]`
+    if (!isJsonObject(c)) throw new ValidationError(at, 'must be an object', c)
+    const type = requiredString(c, 'type'), title = optionalString(c, 'title'), format = optionalString(c, 'format')
+    if (!CHART_KINDS.includes(type as ChartKind)) throw new ValidationError(`${at}.type`, `must be one of ${CHART_KINDS.join(', ')}`, type)
+    return { kind: type as ChartKind, data: requiredString(c, 'data'), at: requiredString(c, 'at'), ...(title === undefined ? {} : { title }), ...(format === undefined ? {} : { format }) }
+  })
+  return {
+    ...(formats ? { formats } : {}), ...(widths ? { widths } : {}), ...(totals ? { totals } : {}), ...(marked ? { inputs: marked } : {}),
+    ...(typeof header === 'number' ? { headerRow: header } : {}), ...(parsed ? { charts: parsed } : {}),
+  }
 }
 
 function validateSheetName(name: string, field: string): void {
@@ -126,50 +158,20 @@ function validateCell(cell: JsonValue | undefined, field: string): XlsxCell {
   throw new ValidationError(field, 'must be a string, number, boolean or null', cell)
 }
 
-/** Build the bytes of a minimal, valid workbook. Exported so tests and other tools can reuse it. */
-export function buildWorkbook(sheets: readonly SheetInput[]): Uint8Array {
-  const shared: string[] = [], sharedIndex = new Map<string, number>(), entries: { name: string; data: Uint8Array }[] = []
-  let sharedRefs = 0
-  const intern = (v: string): number => {
-    sharedRefs += 1
-    const hit = sharedIndex.get(v)
-    if (hit !== undefined) return hit
-    sharedIndex.set(v, shared.length); shared.push(v)
-    return shared.length - 1
-  }
-  const add = (name: string, xml: string): void => { entries.push({ name, data: XML_ENCODER.encode(XML_HEADER + xml) }) }
+/** The bytes of a plain workbook: every string stays a string. Exported so tests and other tools can reuse it. */
+export const buildWorkbook = (sheets: readonly SheetInput[]): Uint8Array => buildXlsx(sheets).bytes
 
-  sheets.forEach((sheet, si) => {
-    const rowXml: string[] = []
-    let maxCol = 0
-    sheet.rows.forEach((row, ri) => {
-      const cellXml: string[] = []
-      row.forEach((cell, ci) => {
-        if (cell === null) return
-        const ref = `${columnLetters(ci)}${ri + 1}`
-        maxCol = Math.max(maxCol, ci + 1)
-        cellXml.push(typeof cell === 'string' ? `<c r="${ref}" t="s"><v>${intern(cell)}</v></c>` : typeof cell === 'boolean' ? `<c r="${ref}" t="b"><v>${cell ? 1 : 0}</v></c>` : `<c r="${ref}"><v>${String(cell)}</v></c>`)
-      })
-      if (cellXml.length > 0) rowXml.push(`<row r="${ri + 1}">${cellXml.join('')}</row>`)
-    })
-    add(`xl/worksheets/sheet${si + 1}.xml`, `<worksheet xmlns="${MAIN_NS}">${maxCol > 0 ? `<dimension ref="A1:${columnLetters(maxCol - 1)}${sheet.rows.length}"/>` : ''}<sheetData>${rowXml.join('')}</sheetData></worksheet>`)
-  })
-
-  add('xl/sharedStrings.xml', `<sst xmlns="${MAIN_NS}" count="${sharedRefs}" uniqueCount="${shared.length}">${shared.map(v => `<si><t${v !== v.trim() || v.includes('\n') ? ' xml:space="preserve"' : ''}>${escapeText(v)}</t></si>`).join('')}</sst>`)
-  add('xl/styles.xml', `<styleSheet xmlns="${MAIN_NS}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`)
-  add('xl/workbook.xml', `<workbook xmlns="${MAIN_NS}" xmlns:r="${REL_NS}"><sheets>${sheets.map((s, i) => `<sheet name="${escapeXmlAttribute(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`)
-  add('xl/_rels/workbook.xml.rels', `<Relationships xmlns="${PACKAGE_REL_NS}">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${REL_NS}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="${REL_NS}/sharedStrings" Target="sharedStrings.xml"/><Relationship Id="rId${sheets.length + 2}" Type="${REL_NS}/styles" Target="styles.xml"/></Relationships>`)
-  add('_rels/.rels', `<Relationships xmlns="${PACKAGE_REL_NS}"><Relationship Id="rId1" Type="${REL_NS}/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
-  add('[Content_Types].xml', `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`)
-  return createOfficeZip(entries)
-}
+const MAX_LISTED = 20
 
 async function writeWorkbook(inputs: JsonObject, options: XlsxToolOptions): Promise<JsonObject> {
   const path = requiredString(inputs, 'path')
   if (!path.toLowerCase().endsWith('.xlsx')) throw new ValidationError('path', 'must end in .xlsx', path)
-  const sheets = parseSheets(inputs), bytes = buildWorkbook(sheets)
+  const sheets = parseSheets(inputs), { bytes, formulas, problems, warnings } = buildXlsx(sheets, { formulas: true, styled: true, title: basename(path, extname(path)) })
   await writeOutput(path, 'path', bytes, optionalBoolean(inputs, 'overwrite', false), options)
-  return { success: true, file_path: path, sheets: sheets.length, rows: sheets.reduce((n, s) => n + s.rows.length, 0), bytes: bytes.byteLength }
+  return {
+    success: true, file_path: path, sheets: sheets.length, rows: sheets.reduce((n, s) => n + s.rows.length, 0), bytes: bytes.byteLength, ...(formulas ? { formulas } : {}),
+    ...(problems.length ? { formula_problems: problems.slice(0, MAX_LISTED).map(p => ({ ...p })), formula_problem_count: problems.length } : {}), ...(warnings.length ? { warnings: warnings.slice(0, MAX_LISTED) } : {}),
+  }
 }
 
 async function writeOutput(path: string, field: string, bytes: Uint8Array | string, overwrite: boolean, options: XlsxToolOptions): Promise<void> {
@@ -213,7 +215,8 @@ function listSheets(files: ReadonlyMap<string, Uint8Array>): { readonly name: st
   return sheets
 }
 
-function parseSheetRows(xml: string, shared: readonly string[], maxRows: number): { rows: XlsxCell[][]; truncated: boolean } {
+interface DateRule { readonly looks: ReadonlySet<number>; readonly early: number }
+function parseSheetRows(xml: string, shared: readonly string[], maxRows: number, formulas: boolean, dates: DateRule): { rows: XlsxCell[][]; truncated: boolean } {
   const rows: XlsxCell[][] = []
   let nextRow = 1
   for (const rm of xml.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/gu)) {
@@ -229,7 +232,8 @@ function parseSheetRows(xml: string, shared: readonly string[], maxRows: number)
       if (col >= MAX_COLUMNS) continue
       cursor = col + 1
       while (cells.length < col) cells.push(null)
-      cells[col] = cellValue(ca['t'], cm[2], shared)
+      const formula = formulas ? /<f\b[^>]*>([\s\S]*?)<\/f>/u.exec(cm[2] ?? '')?.[1] : undefined
+      cells[col] = formula ? `=${decodeXml(formula).replace(/_xlfn\.(?:_xlws\.)?/gu, '')}` : shownValue(cellValue(ca['t'], cm[2], shared), ca, dates)
     }
     while (rows.length < rowNumber - 1) rows.push([])
     rows[rowNumber - 1] = cells
@@ -237,6 +241,8 @@ function parseSheetRows(xml: string, shared: readonly string[], maxRows: number)
   return { rows, truncated: false }
 }
 
+/** A date is stored as a day count; give the date itself, which is what the sheet shows. */
+const shownValue = (value: XlsxCell, cell: Readonly<Record<string, string>>, dates: DateRule): XlsxCell => typeof value === 'number' && value >= 0 && value < 2_958_466 && dates.looks.has(Number(cell['s'] ?? 0)) ? dateText(value + dates.early) : value
 function cellValue(type: string | undefined, inner: string | undefined, shared: readonly string[]): XlsxCell {
   if (inner === undefined) return null
   if (type === 'inlineStr') return textRuns(inner)
@@ -265,7 +271,7 @@ async function resolveReadableFile(path: string, options: XlsxToolOptions, requi
   return target
 }
 
-async function loadSheet(path: string, wanted: string | undefined, maxRows: number, options: XlsxToolOptions): Promise<{
+async function loadSheet(path: string, wanted: string | undefined, maxRows: number, options: XlsxToolOptions, formulas = false): Promise<{
   readonly sheet: string; readonly sheets: string[]; readonly rows: XlsxCell[][]; readonly truncated: boolean
 }> {
   const target = await resolveReadableFile(path, options, true)
@@ -279,7 +285,9 @@ async function loadSheet(path: string, wanted: string | undefined, maxRows: numb
   if (sheetBytes === undefined) throw new ValidationError('path', `is damaged: ${chosen.part} is missing`, path)
   const sharedBytes = files.get('xl/sharedStrings.xml')
   const shared = sharedBytes === undefined ? [] : [...XML_DECODER.decode(sharedBytes).matchAll(/<si\b[^>]*?(?:\/>|>([\s\S]*?)<\/si>)/gu)].map(m => m[1] === undefined ? '' : textRuns(m[1]))
-  const parsed = parseSheetRows(XML_DECODER.decode(sheetBytes), shared, maxRows)
+  const parsed = parseSheetRows(XML_DECODER.decode(sheetBytes), shared, maxRows, formulas, {
+    looks: dateLooks(XML_DECODER.decode(files.get('xl/styles.xml') ?? new Uint8Array())), early: /<workbookPr\b[^>]*\sdate1904="(?:1|true)"/u.test(XML_DECODER.decode(files.get('xl/workbook.xml'))) ? 1462 : 0,
+  })
   const width = parsed.rows.reduce((w, r) => Math.max(w, r.length), 0)
   const rows = parsed.rows.map(r => (r.length === 0 || r.length >= width ? r : [...r, ...Array.from<null>({ length: width - r.length }).fill(null)]))
   return { sheet: chosen.name, sheets: sheets.map(s => s.name), rows, truncated: parsed.truncated }
@@ -288,7 +296,7 @@ async function loadSheet(path: string, wanted: string | undefined, maxRows: numb
 async function readWorkbook(inputs: JsonObject, options: XlsxToolOptions): Promise<JsonObject> {
   const maxRows = optionalInteger(inputs, 'max_rows', DEFAULT_READ_ROWS)
   if (maxRows < 1 || maxRows > MAX_READ_ROWS) throw new ValidationError('max_rows', `must be between 1 and ${MAX_READ_ROWS}`, maxRows)
-  const loaded = await loadSheet(requiredString(inputs, 'path'), optionalString(inputs, 'sheet'), maxRows, options)
+  const loaded = await loadSheet(requiredString(inputs, 'path'), optionalString(inputs, 'sheet'), maxRows, options, optionalBoolean(inputs, 'formulas', false))
   return { sheet: loaded.sheet, sheets: loaded.sheets, row_count: loaded.rows.length, rows: loaded.rows, truncated: loaded.truncated }
 }
 

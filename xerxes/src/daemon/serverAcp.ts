@@ -429,7 +429,7 @@ export async function handleAcpRpc(
       const resumeSessionId = optTrim(params.resume_session_id) ?? optTrim(params.external_session_id) ?? optTrim(matched?.external_session_id);
       const initialModeId = optTrim(params.mode_id) ?? optTrim(params.mode) ?? optTrim(matched?.current_mode);
 
-      const refused = await host.externalAgentRefusal(agentId);
+      const refused = await host.externalAgentRefusal(agentId, cwd);
       const res = refused ? { ok: false as const, error: refused } : await host.acpBridgeHost.connect({
         sessionId: target.id, agentId, cwd,
         ...(additionalDirectories?.length ? { additionalDirectories } : {}), ...(agentFlag ? { agent: agentFlag } : {}),
@@ -557,7 +557,7 @@ export async function handleAcpImportSession(
 
     let connected = false, connectWarning: string | undefined, connectedBinding: AcpSessionBinding | undefined;
     if (params.connect !== false) {
-      const refused = await host.externalAgentRefusal(runtimeId);
+      const refused = await host.externalAgentRefusal(runtimeId, cwd);
       const res = refused ? { ok: false as const, error: refused } : await host.acpBridgeHost.connect({ sessionId: session.id, agentId: runtimeId, cwd, resumeSessionId: externalSessionId, ...(command ? { command } : {}) });
       if (res.ok) {
         connected = true;

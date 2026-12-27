@@ -6,6 +6,7 @@
 import { realpath, stat } from 'node:fs/promises'
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path'
 
+import { isMadeFileType } from '../../client/madeFiles.js'
 import type { FileActionRequest, FileActionResult } from '../fileActionShared.js'
 
 export interface FileActionPort {
@@ -48,7 +49,9 @@ export async function performFileAction(request: FileActionRequest, port: FileAc
   try {
     const root = await realpath(request.cwd)
     target = await realpath(resolve(root, request.path))
-    if (escapes(root, target, request.action === 'reveal')) return { ok: false, error: 'Only files inside this task’s folder can be opened from here.' }
+    // A reply can save a document where the person asked, such as their Desktop, and its card opens it from there.
+    const elsewhere = isAbsolute(request.path) && isMadeFileType(target)
+    if (!elsewhere && escapes(root, target, request.action === 'reveal')) return { ok: false, error: 'Only files inside this task’s folder can be opened from here.' }
     const info = await stat(target)
     if (request.action === 'reveal') {
       if (!info.isFile() && !info.isDirectory()) return { ok: false, error: 'Only files or folders can be shown from here.' }

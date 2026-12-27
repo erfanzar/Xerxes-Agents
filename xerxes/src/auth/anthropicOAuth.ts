@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { ConfigurationError, ProviderError } from '../core/errors.js'
+import { isRecord } from '../core/parse.js'
 import { openInBrowser } from './codexLogin.js'
 import {
   OAuthFileSession, constantTimeEquals, envFirst, generatePkceS256, htmlResponse, oauthCallbackHtml,
@@ -74,7 +75,8 @@ function credentialFromTokenResponse(p: Record<string, unknown>, nowMs: number):
   if (typeof access !== 'string' || !access || typeof refresh !== 'string' || !refresh || typeof expiresIn !== 'number' || !Number.isFinite(expiresIn) || expiresIn <= 0) {
     throw new ProviderError(ANTHROPIC_OAUTH_PROVIDER, `Anthropic token response missing fields: ${JSON.stringify(p).slice(0, 512)}`)
   }
-  return { access, refresh, expires: Math.floor(nowMs / 1_000 + expiresIn), ...(typeof scope === 'string' && scope ? { scope } : {}) }
+  const email = isRecord(p.account) ? p.account.email_address : undefined
+  return { access, refresh, expires: Math.floor(nowMs / 1_000 + expiresIn), ...(typeof scope === 'string' && scope ? { scope } : {}), ...(typeof email === 'string' && email ? { email } : {}) }
 }
 
 export async function exchangeAnthropicAuthorizationCode(code: string, state: string, verifier: string, signal?: AbortSignal, ctx: Ctx = {}): Promise<OAuthFlowCredential> {
@@ -108,12 +110,16 @@ async function loginWithBrowserFlow(options: AnthropicLoginOptions, pkce: { veri
       const url = new URL(request.url)
       if (url.pathname !== ANTHROPIC_CALLBACK_PATH) return htmlResponse(oauthCallbackHtml('error', 'Callback route not found.'), 404)
       const error = url.searchParams.get('error')
-      if (error) return htmlResponse(oauthCallbackHtml('error', 'Anthropic authentication did not complete.', `Error: ${error}`), 400)
+      if (error) {
+        // Declined in the browser: say so in the app at once instead of waiting for the time limit.
+        if (constantTimeEquals(url.searchParams.get('state') ?? '', expectedState)) finish(undefined, new Error(`Anthropic sign-in was not completed: ${error}`))
+        return htmlResponse(oauthCallbackHtml('error', 'You are not signed in. Go back to Xerxes to try again.', `Error: ${error}`), 400)
+      }
       const code = url.searchParams.get('code'), state = url.searchParams.get('state')
       if (!code || !state) return htmlResponse(oauthCallbackHtml('error', 'Missing code or state parameter.'), 400)
       if (!constantTimeEquals(state, expectedState)) return htmlResponse(oauthCallbackHtml('error', 'State mismatch.'), 400)
       finish({ code, state })
-      return htmlResponse(oauthCallbackHtml('success', 'Anthropic authentication completed. You can close this window.'))
+      return htmlResponse(oauthCallbackHtml('success', 'You can close this page and go back to Xerxes.'))
     },
   })
 
@@ -142,7 +148,7 @@ export class AnthropicOAuthSession extends OAuthFileSession<OAuthFlowCredential>
   credential(signal?: AbortSignal): Promise<OAuthFlowCredential> { return sharedCredentialFlight(this.storedPath(), () => this.resolve(), signal) }
   async refresh(credential: OAuthFlowCredential, signal?: AbortSignal): Promise<OAuthFlowCredential> {
     if (!credential.refresh) throw new ConfigurationError('anthropic_oauth', "Anthropic credential carries no refresh token. Run 'xerxes auth login anthropic'.")
-    const next: OAuthFlowCredential = { ...await refreshAnthropicToken(credential.refresh, signal, this.fetchOpt()) }
+    const next: OAuthFlowCredential = { ...(credential.email ? { email: credential.email } : {}), ...await refreshAnthropicToken(credential.refresh, signal, this.fetchOpt()) }
     await this.persist(next)
     return next
   }

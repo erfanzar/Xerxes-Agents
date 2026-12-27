@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { errorMessage, isRecord } from '../core/parse.js'
 import { ATTACH_CHANNEL, type AttachmentResult } from './superagentDrop.js'
 import { registerSelection } from './main/superagentSelection.js'
+import { SUPERAGENT_IN_APP } from './superagentSwitch.js'
 import { artemisIntent, isLookScope } from './artemis.js'
 import { collectActivity, type ActivityEndpoint } from './main/artemis.js'
 import { installArtemisPanel } from './main/artemisPanel.js'
@@ -39,6 +40,7 @@ import { cleanFolder, contextKey, contextLabel, contextScope, contextSessions, l
 import { DaemonRpc } from './main/daemon.js'
 import { attachFile } from './main/attachFiles.js'
 import { performFileAction } from './main/fileActions.js'
+import { openDocument } from './main/openDocument.js'
 import { GlobalProviderAccounts } from './main/globalProviderAccounts.js'
 import { createCliRunner } from './main/hubCli.js'
 import { createHubCockpit } from './main/hubCockpit.js'
@@ -301,10 +303,11 @@ function maybeNotify(win: BrowserWindow, contents: Electron.WebContents, type: s
   const decision = shouldNotify({ type, payload }, { enabled: notificationsEnabled, anyWindowFocused: win.isFocused() }, previousGoalPhase)
   if (decision) deliverNotification(win, contents, decision, stillBound, `${dedupScope}:${notificationDedupKey({ type, payload }, decision)}`)
 }
-const pickWorkspace = async (): Promise<string | null> => {
-  const res = await dialog.showOpenDialog({ title: 'Choose a workspace folder', defaultPath: homedir(), properties: ['openDirectory', 'createDirectory'] })
+const pickFolder = async (title: string, buttonLabel?: string): Promise<string | null> => {
+  const res = await dialog.showOpenDialog({ title, defaultPath: homedir(), properties: ['openDirectory', 'createDirectory'], ...(buttonLabel === undefined ? {} : { buttonLabel, message: title }) })
   return res.canceled || !res.filePaths[0] ? null : res.filePaths[0]
 }
+const pickWorkspace = (): Promise<string | null> => pickFolder('Choose a workspace folder')
 const sharedWebPreferences = () => ({
   contextIsolation: true, backgroundThrottling: false, nodeIntegration: false, sandbox: true,
   spellcheck: false, enableWebSQL: false, webviewTag: false, preload: join(here, 'preload.js'),
@@ -855,6 +858,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       if (selectedWorkspace || remote) openWorkspaceView(window, picked); else useProject(picked)
       return picked
     },
+    'desktop:choose-folder': () => pickFolder('Choose a folder to keep private', 'Keep private'),
     'desktop:use-workspace': (_e, dir, sessionId) => {
       if (!isValidDir(dir)) throw new TypeError('Invalid workspace directory')
       if (!isValidSession(sessionId)) throw new TypeError('Invalid resume session id')
@@ -1216,7 +1220,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       const request = fileActionRequestOf(value)
       if ('error' in request) return { ok: false, error: request.error }
       if (remoteMachine) return { ok: false, error: 'This file is on the SSH host, so it cannot be opened on this computer.' }
-      return performFileAction(request, { openPath: p => shell.openPath(p), showItemInFolder: p => shell.showItemInFolder(p) })
+      return performFileAction(request, { openPath: p => openDocument(p, file => shell.openPath(file)), showItemInFolder: p => shell.showItemInFolder(p) })
     },
     'desktop:new-window': async (_e, directory, sessionId, fresh, existingOnly, agentPreset, contextId, draft) => {
       if (!isValidSession(sessionId)) throw new TypeError('Invalid session identity')
@@ -1341,7 +1345,7 @@ void app.whenReady().then(async () => {
     if (!surface || surface.host.isDestroyed()) return undefined
     return (surface.view?.webContents ?? surface.host.webContents).executeJavaScript(READ_LOOK)
   }
-  artemis = installArtemisPanel(here, xerxesHome(), launcherBlocked, dismiss => {
+  if (SUPERAGENT_IN_APP) artemis = installArtemisPanel(here, xerxesHome(), launcherBlocked, dismiss => {
     if (!workspaceSurfaces.size) createWorkspaceWindow(loadWorkspace())
     return artemisPorts(dismiss)
   }, readLook)
@@ -1413,7 +1417,7 @@ void app.whenReady().then(async () => {
       { role: 'hide' as const }, { role: 'hideOthers' as const }, { role: 'unhide' as const }, sep, { role: 'quit' as const },
     ] }] : []),
     { label: 'File', submenu: [
-      { label: 'Ask Artemis…', click: () => artemis?.toggle() }, sep,
+      ...(SUPERAGENT_IN_APP ? [{ label: 'Ask Artemis…', click: () => artemis?.toggle() }, sep] : []),
       { label: 'New Task', accelerator: 'CmdOrCtrl+N', click: toFocused('new-task') },
       { label: 'New Task from Template…', accelerator: 'CmdOrCtrl+Alt+N', click: toFocused('new-task-wizard') }, sep,
       { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: () => { createWorkspaceWindow() } },

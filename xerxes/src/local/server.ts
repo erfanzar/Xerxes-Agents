@@ -5,6 +5,7 @@ import { spawn as spawnChild } from 'node:child_process'
 import { closeSync, openSync } from 'node:fs'
 import { mkdir, open, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
+import { totalmem } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
 import { XerxesError } from '../core/errors.js'
@@ -29,7 +30,7 @@ export class ServerError extends XerxesError {
 export interface SpawnedProcess { readonly pid: number; readonly exited: Promise<number> }
 export interface ServerPorts {
   which(name: string): string | undefined; exists(path: string): Promise<boolean>
-  spawn(argv: string[], options: { readonly logPath: string }): SpawnedProcess
+  spawn(argv: string[], options: { readonly logPath: string; readonly env?: Readonly<Record<string, string>> }): SpawnedProcess
   fetch(url: string, init: { readonly signal?: AbortSignal }): Promise<{ readonly status: number }>
   isPidAlive(pid: number): boolean; commandOf(pid: number): Promise<string | undefined>
   signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void; portInUse(port: number): Promise<boolean>
@@ -59,7 +60,7 @@ export interface LocalServer {
 }
 export interface LocalServerOptions {
   readonly engine?: ManagedEngine; readonly binaryPath?: string; readonly stateDir?: string
-  readonly pollMs?: number; readonly graceMs?: number
+  readonly pollMs?: number; readonly graceMs?: number; readonly totalMemBytes?: number
 }
 
 export const BINARY_INSTALL_HELP =
@@ -75,7 +76,26 @@ export const MLX_INSTALL_HELP =
 interface EngineSpec {
   readonly label: string; readonly binary: string; readonly stateFile: string; readonly logFile: string; readonly installHelp: string
   argv(bin: string, start: StartOptions): string[]; versionArgv(bin: string): string[]
+  env?(totalMemBytes: number): Readonly<Record<string, string>>
 }
+
+const MIB = 1024 ** 2
+/**
+ * What llama-server may keep of earlier conversations, on top of the model itself. Its own defaults (8 GiB of saved
+ * conversations, 32 checkpoints in the open one) let a 27B model grow to 12 GB on a 24 GB Mac and push other apps to
+ * disk. Given as environment, not flags: a build too old to know one ignores it instead of refusing to start.
+ */
+export function savedConversationLimits(totalMemBytes: number): Readonly<Record<string, string>> {
+  const cacheMib = Math.min(8_192, Math.max(512, Math.round(totalMemBytes / 12 / MIB / 256) * 256))
+  return { LLAMA_ARG_CACHE_RAM: String(cacheMib), LLAMA_ARG_CTX_CHECKPOINTS: totalMemBytes >= 48 * 1024 ** 3 ? '16' : '8' }
+}
+
+/**
+ * How many tokens of a prompt llama.cpp reads before it looks whether anyone still wants the reply. Its own 2,048 take a
+ * 27B model on a laptop over ten seconds, in which Stop does nothing. It computes 512 at a time either way. Work already
+ * handed to the GPU still finishes, so the next request waits about 9 seconds (27B, M4 Pro), not one step of 512.
+ */
+const STOPPABLE_BATCH = '512'
 
 const ENGINES: Readonly<Record<ManagedEngine, EngineSpec>> = {
   'llama-server': {
@@ -84,6 +104,7 @@ const ENGINES: Readonly<Record<ManagedEngine, EngineSpec>> = {
     // llama.cpp opens four, so a lead's parallel child agents decode at once on one GPU.
     argv: (bin, s) => [bin, '-m', s.modelPath, '--host', '127.0.0.1', '--port', String(s.port), '--ctx-size', String(s.ctxSize), '--parallel', '1', '--jinja'],
     versionArgv: bin => [bin, '--version'],
+    env: memory => ({ ...savedConversationLimits(memory), LLAMA_ARG_BATCH: STOPPABLE_BATCH }),
   },
   mlx: {
     label: 'mlx_lm.server', binary: 'mlx_lm.server', stateFile: 'mlx-server.json', logFile: 'mlx-server.log', installHelp: MLX_INSTALL_HELP,
@@ -195,7 +216,8 @@ export function createLocalServer(ports: ServerPorts, options: LocalServerOption
     }
     await mkdir(stateDir, { recursive: true, mode: 0o700 }); await rm(logPath, { force: true })
     let child: SpawnedProcess
-    try { child = ports.spawn(spec.argv(bin, opts), { logPath }) }
+    const env = spec.env?.(options.totalMemBytes ?? totalmem())
+    try { child = ports.spawn(spec.argv(bin, opts), { logPath, ...(env === undefined ? {} : { env }) }) }
     catch (error) { throw new ServerError('START_FAILED', `Could not start ${bin}: ${errorMessage(error)}`) }
     const startedAt = new Date(ports.now()).toISOString()
     await writePrivateJson(statePath, { pid: child.pid, port: opts.port, model: opts.modelPath, startedAt, logPath, bin, ctxSize: opts.ctxSize })
@@ -260,12 +282,12 @@ export function createLocalServer(ports: ServerPorts, options: LocalServerOption
 export const systemServerPorts = (): ServerPorts => ({
   which: name => name === 'llama-server' ? findLlamaServer() : whichEngine(name),
   exists: path => Bun.file(path).exists(),
-  spawn(argv, { logPath }) {
+  spawn(argv, { logPath, env }) {
     const [command, ...args] = argv
     if (command === undefined) throw new Error('empty argv')
     const fd = openSync(logPath, 'a', 0o600)
     try {
-      const child = spawnChild(command, args, { detached: true, stdio: ['ignore', fd, fd] })
+      const child = spawnChild(command, args, { detached: true, stdio: ['ignore', fd, fd], ...(env === undefined ? {} : { env: { ...env, ...process.env } }) })
       const exited = new Promise<number>(resolve => { child.once('exit', c => resolve(c ?? 1)); child.once('error', () => resolve(127)) })
       child.unref()
       if (child.pid === undefined) throw new Error(`${command} could not be started (is it executable?)`)

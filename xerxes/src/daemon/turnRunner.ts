@@ -14,6 +14,7 @@ import { spillToolResultPreview, type SpillPreview } from '../context/headroom.j
 import { COMPACTION_SUMMARY_MARKER } from '../context/compressor.js'
 import { assembleContextLayers, assembleTurnContext, layerDigests, recordAssemblyProvenance, renderTurnContext } from '../context/assembly.js'
 import { evaluateBudget, measureLayers } from '../context/promptBudget.js'
+import { isCodeProjectFolder } from '../runtime/objectiveGuard.js'
 import { buildLeanSystemPrompt, leanLoadedToolNames, leanToolSurface, localDay, readLeanProjectInstructions } from '../runtime/leanPrompt.js'
 import { leanDirectRead } from '../runtime/leanToolGroups.js'
 import { fullToolCatalog } from '../runtime/fullToolCatalog.js'
@@ -61,7 +62,7 @@ import type { AgentSelfMemory } from '../memory/agentSelfMemory.js'
 import { makeTurnIndexerHook } from '../memory/turnIndexer.js'
 import type { Memory } from '../memory/base.js'
 import type { SpawnedAgentSnapshot } from '../operators/subagents.js'
-import type { LlmClient } from '../llms/client.js'
+import type { LlmClient, TokenUsage } from '../llms/client.js'
 import { resolveMaxOutputTokens } from '../llms/outputTokens.js'
 import { openAiOutputTokens } from './runtimeConnection.js'
 import { DEFAULT_RETRY_POLICY, type ProviderOverrides, retryPolicyForModel } from '../llms/providerRegistry.js'
@@ -83,6 +84,7 @@ import { buildSwarmCoordinatorActivationNotice } from '../swarm/prompts.js'
 import { fileStateTracker } from '../tools/fileState.js'
 import { DEFAULT_PERMISSION_MODE, PER_INVOCATION_APPROVAL_TOOLS, screenDeliveryNotice, type ComputerUseGate, type PermissionBroker, type PermissionMode, type ToolPolicy } from '../streaming/permissions.js'
 import type { BoundaryPermissionPort } from '../security/dataBoundary.js'
+import type { SensitiveAsk } from '../security/sensitiveAccess.js'
 import { isHarnessOrigin, isXerxesActor, messageText, thinkingBlocksField, type ChatMessage, type HarnessOrigin, type MessageContent, type XerxesInteractionRecord } from '../types/messages.js'
 import { COLLAB_KEY, isSharedSession } from './collaboration.js'
 import { imageUrlContentParts } from './images.js'
@@ -212,6 +214,8 @@ export interface BootstrapSystemPromptInput {
   readonly model: string
   readonly session: DaemonSession
   readonly tools: readonly ToolDefinition[] | undefined
+  /** The chat's folder is private and its model is a cloud one: nothing from the folder goes into the prompt. */
+  readonly privateWorkspace?: true
 }
 
 export type BootstrapSystemPromptProvider = (input: BootstrapSystemPromptInput) => Promise<string> | string
@@ -284,6 +288,8 @@ export class AgentTurnRunner implements TurnRunner {
     const mode = normalizeInteractionMode(session.interactionMode)
     return mode === 'code' || mode === 'objective' || Boolean(adapter.promptOverlay?.trim()) ? adapter : undefined
   }
+
+  mayAttachFile(session: DaemonSession, path: string): boolean | 'ask' { return this.options.dataBoundaryForSession?.(session)?.mayAttach?.(path) ?? true }
 
   toolInventory(session: DaemonSession): RuntimeToolInventoryEntry[] {
     const agent = this.options.agentDefinitions?.get(session.agentId)
@@ -379,7 +385,9 @@ export class AgentTurnRunner implements TurnRunner {
     const contextDeltas = takeContextDeltas(session.metadata)
     takeContextDeltas(state.metadata)
     const projectRoot = sessionProjectRoot(session)
-    const instructionUpdates = await instructionFileUpdateLayer(projectRoot, session.metadata as Record<string, unknown>)
+    const boundary = this.options.dataBoundaryForSession?.(session), boundaryNote = boundary?.instruction?.() ?? ''
+    const notesStayHere = boundary?.workspacePrivate?.() === true
+    const instructionUpdates = notesStayHere ? '' : await instructionFileUpdateLayer(projectRoot, session.metadata as Record<string, unknown>)
     if (session.metadata.instruction_file_digests !== undefined) state.metadata.instruction_file_digests = session.metadata.instruction_file_digests
     if (previous) {
       state.totalCacheReadTokens = previous.totalCacheReadTokens
@@ -467,6 +475,7 @@ export class AgentTurnRunner implements TurnRunner {
       ? buildLeanSystemPrompt({
           cwd: session.cwd,
           model,
+          documentFolder: !isCodeProjectFolder(session.cwd),
           date: localDay(new Date()),
           // Built from the core only, so loading a tool never changes the cached system prompt.
           toolNames: leanSurface
@@ -475,9 +484,9 @@ export class AgentTurnRunner implements TurnRunner {
           loadableToolNames: leanSurface?.loadableNames.filter(n => !(swarmAdapter?.tools ?? []).some(t => t.function.name === n)) ?? [],
           commandSandbox: (permissionMode === 'auto' || localOnlyActive()) && runSafety?.commandSandbox() !== undefined,
           localOnly: localOnlyActive(),
-          projectInstructions: await readLeanProjectInstructions(session.cwd),
+          projectInstructions: notesStayHere ? undefined : await readLeanProjectInstructions(session.cwd),
         })
-      : await this.bootstrapSystemPrompt(session, model, coreTools, promptAgent?.name ?? session.agentId)
+      : await this.bootstrapSystemPrompt(session, model, coreTools, promptAgent?.name ?? session.agentId, notesStayHere)
 
     const memory = this.options.agentMemory ? await this.options.agentMemory(session) : undefined
     const personal = await personalContextForTurn(session, controls, signal)
@@ -549,6 +558,7 @@ export class AgentTurnRunner implements TurnRunner {
     const systemSegments = lean
       ? [
           { name: 'bootstrap', text: bootstrapPrompt },
+          ...(boundaryNote ? [{ name: 'delegationMode', text: boundaryNote }] : []),
           ...(swarmAdapter?.promptOverlay?.trim() ? [{ name: 'swarm', text: swarmAdapter.promptOverlay.trim() }] : []),
         ]
       : assembleContextLayers({
@@ -564,9 +574,7 @@ export class AgentTurnRunner implements TurnRunner {
             ? 'Background subagents are joined before the parent turn ends. Integrate their delivered results in this turn; do not promise synthesis in a later turn.'
             : '',
           delegationModels: this.delegationModelsFor(session, tools),
-          delegationMode: tools?.some(t => DELEGATING_TOOLS.has(t.function.name))
-            ? [delegationModePrompt(delegationModeOf(session.metadata)), this.options.dataBoundaryForSession?.(session)?.instruction?.() ?? ''].filter(Boolean).join('\n\n')
-            : '',
+          delegationMode: [tools?.some(t => DELEGATING_TOOLS.has(t.function.name)) ? delegationModePrompt(delegationModeOf(session.metadata)) : '', boundaryNote].filter(Boolean).join('\n\n'),
           goalPolicy: goalTools ? goalPolicyPrompt(DEFAULT_BLOCKED_AFTER_CONSECUTIVE_ROUNDS) : '',
           deferredCatalog,
           toolGuidance: this.options.toolRegistry && coreTools?.length
@@ -781,6 +789,7 @@ export class AgentTurnRunner implements TurnRunner {
           ...(systemSegments.length ? { systemSegments } : {}),
           ...(providerDefaults?.topP !== undefined ? { topP: providerDefaults.topP } : {}),
         }, {
+          unfinishedReply: usage => recordWorkerUsage(session, usage.model, usage),
           ...(subagentCohort ? {
             awaitAgentEvents: async waitSignal => {
               pendingAgentEventSnapshots = await subagentCohort.waitForResults(waitSignal)
@@ -1172,14 +1181,15 @@ export class AgentTurnRunner implements TurnRunner {
     model: string,
     tools: readonly ToolDefinition[] | undefined,
     agentId: string,
+    privateWorkspace: boolean,
   ): Promise<string> {
     const provider = this.options.bootstrapSystemPrompt
     if (!provider) return ''
     const toolSignature = (tools ?? []).map(t => t.function.name).sort().join('\u0001')
-    const key = [session.id, session.cwd, model, session.agentId, agentId, toolSignature, session.planMode === true ? 'plan' : '', systemPromptAddendum(session)].join('\u0000')
+    const key = [session.id, session.cwd, model, session.agentId, agentId, toolSignature, session.planMode === true ? 'plan' : '', privateWorkspace ? 'private' : '', systemPromptAddendum(session)].join('\u0000')
     const existing = this.snapshots.bootstrapPrompts.get(key)
     if (existing) return existing
-    const prompt = Promise.resolve(provider({ agentId, session, model, tools })).catch(error => {
+    const prompt = Promise.resolve(provider({ agentId, session, model, tools, ...(privateWorkspace ? { privateWorkspace: true as const } : {}) })).catch(error => {
       this.snapshots.bootstrapPrompts.delete(key)
       throw error
     })
@@ -1894,16 +1904,7 @@ function accumulateSessionTelemetry(session: DaemonSession, event: StreamEvent):
     ttftTotalMs: fin('ttftTotalMs'),
   }
   if (event.type === 'usage_update') {
-    recordModelUsage({
-      model: event.model,
-      profile: typeof session.metadata.provider_profile === 'string' ? session.metadata.provider_profile : undefined,
-      session: session.id,
-      role: 'worker',
-      inputTokens: event.usage.inputTokens,
-      outputTokens: event.usage.outputTokens,
-      cacheReadTokens: event.usage.cacheReadTokens,
-      cacheWriteTokens: event.usage.cacheCreationTokens,
-    })
+    recordWorkerUsage(session, event.model, event.usage)
     telemetry.llmSteps += 1
     telemetry.llmDurationMs += Math.max(0, event.durationMs ?? 0)
     if (event.tokensPerSecond !== undefined) telemetry.tokensPerSecond = Math.max(0, event.tokensPerSecond)
@@ -1921,6 +1922,20 @@ function accumulateSessionTelemetry(session: DaemonSession, event: StreamEvent):
     telemetry.toolDurationMs += Math.max(0, event.result.durationMs)
   }
   session.extra.runtime_telemetry = telemetry
+}
+
+/** A question about sensitive files, with its own answers in place of a tool approval's. The full paths stay here. */
+function sensitivePayload({ files, result }: SensitiveAsk): Record<string, unknown> {
+  const them = files.length > 1 ? 'them' : 'it'
+  return {
+    allow_permanent: true,
+    sensitive_files: { files: files.map(({ name, says }) => ({ name, ...(says === undefined ? {} : { says }) })), ...(result === undefined ? {} : { result }) },
+    options: [
+      { option_id: 'read', name: result === undefined ? 'Let it read' : 'Send it', kind: 'allow_once' },
+      { option_id: 'read_all', name: 'Any file in this chat', kind: 'allow_always' },
+      { option_id: 'keep', name: `Keep ${them} on this computer`, kind: 'reject_once' },
+    ],
+  }
 }
 
 function daemonEventFromStream(event: StreamEvent, state: AgentState, session: DaemonSession, tools: readonly ToolDefinition[] | undefined, contextLimit?: number): DaemonEvent {
@@ -1975,6 +1990,7 @@ function daemonEventFromStream(event: StreamEvent, state: AgentState, session: D
           action: event.request.toolCall.function.name,
           tool_name: event.request.toolCall.function.name,
           ...(PER_INVOCATION_APPROVAL_TOOLS.has(event.request.toolCall.function.name) ? { allow_permanent: false } : {}),
+          ...(event.request.sensitive ? sensitivePayload(event.request.sensitive) : {}),
           ...(reason ? { reason } : {}),
           description: event.request.description,
           inputs: event.request.inputs,
@@ -2054,4 +2070,11 @@ function daemonEventFromStream(event: StreamEvent, state: AgentState, session: D
       appendSkillSuggestion(state.metadata, event)
       return { type: 'notification', payload: { level: 'info', message: `Skill suggestion: ${event.skillName}`, skill: event } }
   }
+}
+
+function recordWorkerUsage(session: DaemonSession, model: string, usage: TokenUsage): void {
+  recordModelUsage({
+    model, profile: typeof session.metadata.provider_profile === 'string' ? session.metadata.provider_profile : undefined, session: session.id, role: 'worker',
+    inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheCreationTokens,
+  })
 }

@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { isMadeFileType } from '../../client/madeFiles.js'
 import { moveMenuFocus } from '../../client/menuNavigation.js'
 import { activeAcpConfigOptionLabel, activeAcpModeLabel, activeAcpModelKnown, activeAcpThoughtLevelLabel, extraAcpConfigOptions, groupAcpConfigSelectOptions, isAcpConfigOptionEnabled, isExternalAcpBinding, transportBadgeLabel } from './AcpRuntimePicker.js'
 import { ActionDialog } from './ActionDialog.js'
@@ -48,6 +49,7 @@ import { UnifiedRuns } from './UnifiedRuns.js'
 import { UsagePanel } from './UsagePanel.js'
 import { WorkspaceFileTree } from './WorkspaceFileTree.js'
 import { agentStarters, CapabilityGrid, CapabilityReader, scheduleStarters, WorkspaceGlyph, WorkspaceHeading, WorkspaceMessage, WorkspaceStarters } from './WorkspaceLibrary.js'
+import { officeFirst } from './skillOrder.js'
 import { WorkspaceReview } from './WorkspaceReview.js'
 
 function pythonCompleter(sessionKey: string, path: string): Completer {
@@ -218,7 +220,7 @@ export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded
         {panel === 'subagents' && <SubagentsSection rows={activityFleetRows(snap.fleet, snap.blocks)} sessionKey={snap.sessionKey} online={snap.connection === 'online'} swarm={snap.swarm ?? null} onOpenSwarm={() => { store.openSwarmBoard(); open('swarm') }} onInspect={id => open('activity', id)} />}
         {panel === 'swarm' && <SwarmBoard snap={snap} />}
         {panel === 'docs' && <ArtifactsSection key={snap.currentId} sessionKey={snap.sessionKey} sessionId={snap.currentId} online={snap.connection === 'online'} {...(item ? { target: { id: item, count: artifactTarget?.count ?? 0 }, onTitle: (t: string) => onRetitle?.(currentKey, t), onBack: () => open('docs') } : {})} />}
-        {panel === 'files' && <FilesPanel snap={snap} close={close} changes={snap.changes} onOpen={p => open('files', p)} {...(item ? { target: { path: item, count: 0 } } : filesTarget ? { target: filesTarget } : {})} />}
+        {panel === 'files' && <FilesPanel snap={snap} close={close} changes={snap.changes} onOpen={p => open('files', p)} {...(item ? { target: { path: item, count: filesTarget && workspaceFilePath(filesTarget.path, snap.cwd) === item ? filesTarget.count : 0 } } : filesTarget ? { target: filesTarget } : {})} />}
         {panel === 'review' && <GitPanel snap={snap} initialPath={reviewPath} {...(onReviewPreviewChange ? { onPreviewChange: onReviewPreviewChange } : {})} onSnapshots={() => open('snapshots')} onReviewSent={() => { setExpanded?.(false); open('activity') }} />}
       </div>
     </aside>
@@ -618,7 +620,10 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
   const loadPlugins = async () => { const r = await request.call('slash', { command: '/plugins list' }); if (request.alive.current) setPlugins(records(r.inventory)) }
   useEffect(() => { if (tab === 'plugins') void request.run(loadPlugins) }, [tab])
   let list: RpcRecord[] = [], catalogError = ''
-  try { list = catalog && tab !== 'plugins' && tab !== 'learned' ? records(catalog[tab] ?? []) : [] } catch (f) { catalogError = desktopError(f) }
+  try {
+    list = catalog && tab !== 'plugins' && tab !== 'learned' ? records(catalog[tab] ?? []) : []
+    if (tab === 'skills') list = officeFirst(list, r => ({ name: text(r.name), tags: Array.isArray(r.tags) ? r.tags.map(String) : [] }))
+  } catch (f) { catalogError = desktopError(f) }
   const filter = needle.trim().toLowerCase()
   const matches = filter ? list.filter(r => [text(r.name), text(r.description), text(r.source)].join(' ').toLowerCase().includes(filter)) : list
   const available = plugins ?? []
@@ -1146,8 +1151,17 @@ function WorkspaceFiles({ snap, close, target, changes = [], onOpen, workspace }
   const serverSource = source && serverRendered, sheet = sheetOf.path === selected ? sheetOf.index : 0
   const commitSelected = (path: string): void => { if (file) keepUnsavedFile(workspace, file, file.content); setPendingSwitchPath(null); setSelectedPath(path) }
   const setSelected = (path: string): void => { if (path === selected) return; if (dirty) { setPendingSwitchPath(path); return } commitSelected(path) }
-  const pick = (path: string): void => { setTreeToggled(false); if (path && onOpen && path !== selected) onOpen(path); else setSelected(path) }
-  useEffect(() => { if (target?.path) setSelected(workspaceFilePath(target.path, snap.cwd)) }, [target?.count])
+  const pick = (path: string): void => { setTreeToggled(false); setAlone(false); picked.current = path; if (path && onOpen && path !== selected) onOpen(path); else setSelected(path) }
+  const picked = useRef(''), [alone, setAlone] = useState(() => Boolean(target?.path) && isMadeFileType(target!.path))
+  const openedCount = useRef(target?.count)
+  useEffect(() => {
+    if (!target?.path) return
+    const path = workspaceFilePath(target.path, snap.cwd)
+    // Asked for again while it is already open: the file may have changed, so read it again.
+    setAlone(isMadeFileType(path) && picked.current !== path); picked.current = ''; setTreeToggled(false)
+    if (path === selected && openedCount.current !== target.count && !dirty) setReload(v => v + 1); else setSelected(path)
+    openedCount.current = target.count
+  }, [target?.count])
   useEffect(() => { setSave({ state: 'idle' }); setActionError(''); setPendingSwitchPath(null); setMenuOpen(false) }, [selected])
   useEffect(() => { if (file) keepUnsavedFile(workspace, file, draft) }, [file, draft, workspace])
   useEffect(() => {
@@ -1157,7 +1171,7 @@ function WorkspaceFiles({ snap, close, target, changes = [], onOpen, workspace }
     setRich(prev => prev?.kind === 'sheet' && prev.path === selected ? prev : null); setFile(null)
     if (selected) void requestPreview(window.xerxes, snap.sessionKey, selected, { source: serverSource, sheet })
       .then(reply => { if (!current) return; setRich(reply.rich ?? null); if (reply.file) { setFile(reply.file); setDraft(reply.file.content) } })
-      .catch(err => { if (current) { setRich(null); setPreviewError(desktopError(err)) } })
+      .catch(err => { if (current) { const reason = desktopError(err); setRich(null); setPreviewError(/\bENOENT\b/.test(reason) ? 'This file was moved or deleted.' : reason) } })
     return () => { current = false }
   }, [selected, snap.sessionKey, snap.cwd, reload, serverSource, sheet])
   useEffect(() => {
@@ -1192,7 +1206,7 @@ function WorkspaceFiles({ snap, close, target, changes = [], onOpen, workspace }
   const isDocument = rendersAsDocument(selected), selectedName = selected.split('/').at(-1) || selected, isRemote = Boolean(snap.storageScope?.startsWith('ssh:'))
   const selectedDir = selected.replace(/^\.\//, '').split('/').slice(0, -1).join('/')
   return (
-    <div className={'file-browser' + (selected ? ' file-browser--preview' : '') + (treeToggled ? ' file-browser--tree' : '')}>
+    <div className={'file-browser' + (selected ? ' file-browser--preview' : '') + (treeToggled ? ' file-browser--tree' : '') + (alone ? ' file-browser--alone' : '')}>
       <div className="file-browser__navigation">
         {selected && treeToggled && <button type="button" className="btn btn--ghost file-browser__back" onClick={() => setTreeToggled(false)}><T3Icon name="arrowLeft" size={13} /><span>Back to {selectedName}</span></button>}
         <div className="file-browser__location" title={snap.cwd}><T3Icon name="folder" size={15} /><strong>{snap.cwd.split('/').filter(Boolean).at(-1) || 'Workspace'}</strong></div>

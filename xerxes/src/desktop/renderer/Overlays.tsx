@@ -12,13 +12,14 @@ import { BACKDROP_PRESETS, BUNDLED_BACKGROUNDS, DEFAULT_BLUR, DEFAULT_CHAT_OPACI
 import { DESKTOP_VERSION } from './buildInfo.js'
 import { desktopError } from './desktopRpc.js'
 import { handleDialogEscape, useDialogFocus } from './dialogFocus.js'
+import { opensFinishedFiles, setOpensFinishedFiles } from './MadeFiles.js'
 import { SESSION_DENSITIES, UI_SCALES, applySessionDensity, applyTerminalFont, applyUiScale, loadSessionDensity, loadTerminalFont, loadUiScale, parseTerminalFont, type SessionDensity } from './displayPrefs.js'
 import { isVscodeHost } from './host.js'
 import { BUILT_IN_PALETTE_NAME, DEFAULT_PALETTE_NAME, PALETTES, loadPalette, paletteVariant, savePalette, type Palette } from './palettes.js'
 import { SettingsActionRow, SettingsFold, SettingsRow, SettingsSection, SettingsSwitchRow, readStorage, writeStorage } from './panelPrimitives.js'
 import { isMacPlatform } from './runModeView.js'
 import { canRemoveProviderProfile, providerRowState, store, type Snapshot } from './store.js'
-import { setSidebarViewMode, useThreadInbox, type SidebarViewMode } from './threadInbox.js'
+import { CHAT_GROUPINGS, setChatGrouping, setSidebarViewMode, useThreadInbox, type ChatGrouping, type SidebarViewMode } from './threadInbox.js'
 import { AgentIntelligenceCard } from './AgentIntelligenceCard.js'
 import { ChannelsCard } from './ChannelsPanel.js'
 import { CompactionSetting } from './CompactionSetting.js'
@@ -616,9 +617,11 @@ function DisplayFields(): ReactElement {
   const modKey = isMacPlatform() ? '⌘' : 'Ctrl'
   return (
     <>
-      <ControlRow id="sidebar-layout" label="Sidebar layout" note={vscode ? 'Projects groups tasks by folder. Inbox groups the task switcher into Active and Settled shelves.' : 'Group chats by computer and folder, or use Inbox to see recent activity across folders.'}>
+      {vscode ? <ControlRow id="sidebar-layout" label="Sidebar layout" note="Projects groups tasks by folder. Inbox groups the task switcher into Active and Settled shelves.">
         <ChipChoice variant="segments" ariaLabelledBy="sidebar-layout" label="Sidebar layout" value={inboxState.viewMode} onChange={(m: SidebarViewMode) => { setSidebarViewMode(m); syncVscode('data-sidebar-layout', m, { sidebarLayout: m }) }} options={[{ value: 'folders', label: 'Projects' }, { value: 'inbox', label: 'Inbox' }]} />
-      </ControlRow>
+      </ControlRow> : <ControlRow id="chat-grouping-setting" label="Group chats by" note="How the list on the left is divided. You can also change it from the filter button above the list.">
+        <ChipChoice variant="segments" ariaLabelledBy="chat-grouping-setting" label="Group chats by" value={inboxState.groupBy} onChange={(g: ChatGrouping) => setChatGrouping(g)} options={CHAT_GROUPINGS} />
+      </ControlRow>}
       <ControlRow id="ui-scale" label="UI scale" note={vscode ? `Scales the Xerxes panel independently of VS Code's window zoom. Current: ${scale}%.` : `Zoom with ${modKey} and + or −. Reset with ${modKey} and 0.`}>
         <ChipChoice variant="segments" ariaLabelledBy="ui-scale" label="UI scale" value={scale} onChange={(v: VscodeUiScale) => { applyUiScale(v, !vscode); syncVscode('data-ui-scale', String(v), { uiScale: v }); setScale(v) }} options={UI_SCALES.map(value => ({ value, label: value + '%' }))} />
       </ControlRow>
@@ -673,6 +676,7 @@ function AppearanceFields({ vscode, part }: { vscode: boolean; part?: 'main' | '
 }
 
 function GeneralCard({ snap }: { snap: Snapshot }): ReactElement {
+  const [showsFinished, setShowsFinished] = useState(opensFinishedFiles)
   const { notifications, loginItem, notifyOsStatus, notifyTestNote, toggleNotifications, toggleLoginItem, runNotificationTest } = useNativeSwitches()
   const notifyBlocked = notifyOsStatus?.permission === 'disabled' || notifyOsStatus?.permission === 'none_style'
   const wsRows: Array<{ title: string; subtitle: string; btn?: [string, () => void] }> = [
@@ -688,6 +692,7 @@ function GeneralCard({ snap }: { snap: Snapshot }): ReactElement {
         <div className="rowlist settings-group">
           <SettingsRow title="Set up again" subtitle="Choose where Xerxes runs and which model it uses, step by step" control={<button type="button" className="btn" onClick={() => { store.closeSettings(); window.dispatchEvent(new Event('xerxes:setup')) }}>Open setup</button>} />
           <SettingsSwitchRow title="Launch at login" description="Open Xerxes when you sign in" checked={loginItem === true} disabled={loginItem === null} onChange={toggleLoginItem} />
+          <SettingsSwitchRow title="Show finished files" description="Open what a reply makes, such as slides or a PDF, beside the chat" checked={showsFinished} onChange={on => { setOpensFinishedFiles(on); setShowsFinished(on) }} />
           <SettingsSwitchRow title="Notifications" checked={notifications} onChange={toggleNotifications}
             description="Tell you when a task finishes or needs your answer"
             status={notifyBlocked ? (notifyOsStatus?.message ?? 'Blocked in macOS System Settings — enable Allow Notifications and Banners for Xerxes Agents.') : notifyTestNote}
@@ -1306,7 +1311,7 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
             { id: 't3-terminal-drawer', icon: 'terminal' as const, label: 'Toggle bottom terminal drawer', hint: mac ? '⌘J' : 'Ctrl+J', run: () => t3('toggle-terminal-drawer') },
             { id: 't3-thread-details', icon: 'info' as const, label: 'Toggle thread details card', run: () => t3('toggle-thread-details') },
             { id: 't3-right-panel', icon: 'sidebar' as const, label: 'Toggle right panel', hint: mac ? '⌘\\' : 'Ctrl+\\', run: () => t3('toggle-right-panel') },
-            { id: 't3-sidebar-mode', icon: 'folder' as const, label: 'Toggle sidebar view (Inbox / Folders)', run: () => t3('toggle-sidebar-view') },
+            { id: 't3-sidebar-mode', icon: 'folder' as const, label: 'Group chats by folder or date', run: () => t3('toggle-sidebar-view') },
           ]),
       { id: 'session-search', icon: 'search', label: 'Search sessions & messages…', hint: mac ? '⇧⌘F' : 'Ctrl+Shift+F', run: () => store.openSessionSearch() },
     ]

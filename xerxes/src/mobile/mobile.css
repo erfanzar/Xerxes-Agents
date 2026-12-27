@@ -73,8 +73,9 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 .app-sidebar { display: contents; }
 .app-head { position: sticky; top: 0; z-index: 8; display: flex; align-items: center; gap: 0.5rem; min-height: calc(var(--head-h) + var(--safe-top)); padding: var(--safe-top) var(--gutter-right) 0 var(--gutter-left); background: var(--x-glass); -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); border-bottom: 1px solid var(--x-divider); }
 .app-brand { display: inline-flex; align-items: center; gap: 0.45rem; flex: none; color: var(--x-title); text-decoration: none; border-radius: var(--r-sm); padding: 0.15rem 0; }
-.app-logo, .msg-avatar, .xerxes-hero-logo { background: var(--x-card) url('/icons/icon-192.png') center / cover no-repeat; border: 1px solid var(--x-hairline-hi); flex: none; }
-.app-logo { display: inline-block; width: 22px; height: 22px; border-radius: 6px; box-shadow: var(--sh-xs); }
+.app-logo, .msg-avatar, .xerxes-hero-logo { background: url('/icons/mark.png') center / contain no-repeat; filter: brightness(1.6); flex: none; }
+@media (prefers-color-scheme: light) { .app-logo, .msg-avatar, .xerxes-hero-logo { filter: none; } }
+.app-logo { display: inline-block; width: 24px; height: 24px; }
 .app-name { font-size: 17px; font-weight: 700; letter-spacing: -0.035em; color: var(--x-title); display: inline-flex; align-items: center; flex: none; }
 .banner { flex: 1; min-width: 0; font-size: 12.5px; min-height: 1rem; text-align: right; overflow-wrap: anywhere; }
 .banner.is-empty { min-height: 0; }
@@ -338,7 +339,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.6; }
 .blocks .block { padding: 0.45rem 0; min-width: 0; }
 .blocks .block-tools { padding: 0.15rem 0; }
 .block-who { display: inline-flex; align-items: center; gap: 0.38rem; margin-bottom: 0.28rem; }
-.msg-avatar { display: inline-block; width: 17px; height: 17px; border-radius: 5px; }
+.msg-avatar { display: inline-block; width: 18px; height: 18px; }
 .block-user { display: flex; flex-direction: column; align-items: flex-end; }
 .block-user .block-text { width: fit-content; max-width: 85%; padding: 0.66rem 0.96rem; border-radius: 20px; background: var(--x-selected); color: var(--x-title); border: 1px solid var(--x-divider); font-size: 15px; line-height: 1.48; }
 .block-user .block-meta { text-align: right; }
@@ -527,7 +528,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.6; }
 .live-pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--x-title); animation: live-dot-pulse 1.4s ease-in-out infinite; flex: none; }
 .xerxes-safety-note { margin: 0; font-size: 12.5px; color: var(--x-meta); line-height: 1.4; }
 .xerxes-hero { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 2rem 0.5rem 1rem; margin: 0.25rem 0 0.75rem; }
-.xerxes-hero-logo { display: block; width: 46px; height: 46px; border-radius: 13px; margin-bottom: 0.8rem; box-shadow: var(--sh-sm); }
+.xerxes-hero-logo { display: block; width: 52px; height: 52px; margin-bottom: 0.8rem; }
 .xerxes-hero h2 { font-size: 18px; font-weight: 700; letter-spacing: -0.025em; margin-bottom: 0.3rem; }
 .xerxes-hero p { font-size: 13.5px; color: var(--x-secondary); max-width: 26rem; margin-bottom: 1.15rem; line-height: 1.5; }
 .prompt-chips { display: grid; gap: 0.45rem; width: 100%; max-width: 34rem; }

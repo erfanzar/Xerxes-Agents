@@ -15,6 +15,7 @@ import { fileStateTracker, guardedCreateAsync, guardedWriteAsync, recordedAppend
 import { GitignoreMatcher } from './gitignore.js'
 import { optionalBoolean, optionalInteger, optionalNullableInteger, optionalString, requireRange, requiredString, requiredText } from './inputs.js'
 import { BINARY_SNIFF_BYTES, binaryFileHint, documentTextKind, extractOfficeText, looksBinary, type DocumentTextKind } from './officeText.js'
+import { MAX_OCR_IMAGE_BYTES, isPictureFile, OcrError, readPictureText } from './ocrText.js'
 import { PdfTextError, pdfTextView, readPdfText } from './pdfText.js'
 import { isDirectory, isEnoent, pathExists, WorkspacePathError, WorkspacePathResolver } from './pathSafety.js'
 import { sBool, sEnum, sInt, sStr, toolDef } from './schemaKit.js'
@@ -47,7 +48,7 @@ export function readSizeRefusal(size: number, wholeFile: boolean, names: { reado
 
 export const READ_FILE_DEFINITION: ToolDefinition = toolDef(
   'ReadFile',
-  `Read text lines from a workspace file. Supports UTF-8 and extracted .pdf, .docx or .pptx text. Other binary files are refused with a hint. file_path is workspace-relative; an absolute path inside the workspace also resolves, anything outside it is refused. Default output is the file text verbatim with no line-number prefix, so it can be pasted straight back into FileEditTool old_string. Defaults to ${DEFAULT_READ_LINE_LIMIT} lines from offset 0 and reports the offset to continue from; limit=-1 means a deliberate whole-file read. One call returns at most ${MAX_READ_WINDOW_CHARS} characters; a whole-file read (limit=-1) of a file over ${DEFAULT_MAX_READ_FILE_BYTES} bytes is refused, so read a large file in windows (any size up to ${MAX_WINDOWED_READ_FILE_BYTES} bytes). Both are errors, not truncation. A file with very long lines (minified bundles, single-line JSON, lockfiles) can exceed the character ceiling even at limit=1 because it is one line: locate what you need with GrepTool, or set max_chars to cap the return. A missing file is a normal recoverable outcome — confirm the path with GlobTool instead of retrying the same read. A directory is not readable here; use ListDir.`,
+  `Read text lines from a workspace file. Supports UTF-8, extracted .pdf, .docx or .pptx text and, on macOS, the words in scanned PDFs and pictures. Other binary files are refused with a hint. file_path is workspace-relative; an absolute path inside the workspace also resolves, anything outside it is refused. Default output is the file text verbatim with no line-number prefix, so it can be pasted straight back into FileEditTool old_string. Defaults to ${DEFAULT_READ_LINE_LIMIT} lines from offset 0 and reports the offset to continue from; limit=-1 means a deliberate whole-file read. One call returns at most ${MAX_READ_WINDOW_CHARS} characters; a whole-file read (limit=-1) of a file over ${DEFAULT_MAX_READ_FILE_BYTES} bytes is refused, so read a large file in windows (any size up to ${MAX_WINDOWED_READ_FILE_BYTES} bytes). Both are errors, not truncation. A file with very long lines (minified bundles, single-line JSON, lockfiles) can exceed the character ceiling even at limit=1 because it is one line: locate what you need with GrepTool, or set max_chars to cap the return. A missing file is a normal recoverable outcome — confirm the path with GlobTool instead of retrying the same read. A directory is not readable here; use ListDir.`,
   {
     file_path: sStr('Workspace-relative file path.'),
     offset: sInt('Zero-based line offset.', { default: 0 }),
@@ -187,6 +188,7 @@ export async function readFile(inputs: JsonObject, paths: WorkspacePathResolver,
     throw new ValidationError('anchors', 'requires a complete small UTF-8 text file at offset=0; otherwise use ordinary reads', true)
   }
   if (documentKind !== undefined) return readOfficeDocument(target, filePath, documentKind, offset, limit, maxChars)
+  if (isPictureFile(target)) return readPicture(target, filePath, fileInfo.size)
 
   let text: string
   const bunFile = Bun.file(target)
@@ -226,6 +228,18 @@ export async function readFile(inputs: JsonObject, paths: WorkspacePathResolver,
     ? `\n\n[ReadFile] Showing lines ${offset + 1}-${endOffset} of ${lines.length}. Continue with offset=${endOffset}, limit=${limit}. Use limit=-1 only when the whole file is intentionally required.`
     : ''
   return selected + notice
+}
+
+async function readPicture(target: string, filePath: string, size: number): Promise<string> {
+  if (size > MAX_OCR_IMAGE_BYTES) throw new ValidationError('file_path', `is a picture larger than ${MAX_OCR_IMAGE_BYTES / 1_000_000} MB`, filePath)
+  try {
+    const text = await readPictureText(target)
+    return text ? `[ReadFile] Words read from a picture; they may contain mistakes, so check names, dates and amounts that matter. This does not describe what the picture shows.\n\n${text}`
+      : '[ReadFile] This picture has no readable words. ReadFile cannot describe what it shows.'
+  } catch (error) {
+    if (error instanceof OcrError) throw new ValidationError('file_path', `is a picture that ${error.message}`, filePath)
+    throw error
+  }
 }
 
 /** The last PDF read, so that paging through a long one does not extract it again for every window. */

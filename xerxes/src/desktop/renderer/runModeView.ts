@@ -19,7 +19,7 @@ export interface RunModeChoice { readonly mode: RunModeName; readonly label: str
 
 export const runModeChoices = (machine = localMachineLabel()): ReadonlyArray<RunModeChoice> => [
   { mode: 'private', label: 'Local', summary: `A local model on ${machine} does all the work.`, boundary: 'Nothing leaves during a run.' },
-  { mode: 'hybrid', label: 'Hybrid', summary: `A cloud model leads; a local model on ${machine} reads and edits your files for it.`, boundary: 'Your files stay here. What you type, file names and short extracts go to the cloud.' },
+  { mode: 'hybrid', label: 'Hybrid', summary: `A cloud model does the work; a local model on ${machine} handles what you keep private.`, boundary: 'It asks before it opens a file that looks sensitive. Private folders stay here; it gets only short answers about them.' },
   { mode: 'cloud', label: 'Cloud', summary: 'A cloud model does the work.', boundary: 'Task context may leave.' },
 ]
 
@@ -36,13 +36,16 @@ export function runModeView(result: Readonly<Record<string, unknown>>): RunModeV
   // A runtime from before the lead choice reports none: its Hybrid was always led from the cloud.
   const lead = mode !== 'hybrid' ? null : result.lead === 'local' ? 'local' : 'cloud'
   const advisorProfile = nonEmpty(adv.profile)
+  // A runtime from before private folders reports none: its Hybrid kept every file from the cloud model.
+  const folders = Array.isArray(result.private_folders) ? result.private_folders.filter((f): f is string => typeof f === 'string') : null
   return {
     mode,
     worker: profile === null ? null : { profile, model: nonEmpty(w.model) ?? '', local: w.local === true },
     lead,
     advisor: lead === 'local' && advisorProfile !== null ? { profile: advisorProfile, model: nonEmpty(adv.model) ?? '' } : null,
     // Unknown or missing values read as Hybrid's defaults.
-    privacy: { askScope: priv.ask_scope === 'task' ? 'task' : 'request', cloudResults: priv.cloud_results === 'withhold' ? 'withhold' : 'summary' },
+    privacy: { askScope: priv.ask_scope === 'task' ? 'task' : 'request', cloudResults: priv.cloud_results === 'withhold' ? 'withhold' : 'summary', allFiles: folders === null || priv.all_files === true, askSensitive: priv.ask_sensitive === true },
+    privateFolders: folders,
     restartPending: result.restart_pending === true || result.restart_required === true,
     runningMode: result.running_mode === undefined ? mode : named(result.running_mode),
     lockedBy: Array.isArray(result.locked_by) ? result.locked_by.filter((n): n is string => typeof n === 'string') : [],

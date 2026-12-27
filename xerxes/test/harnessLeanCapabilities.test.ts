@@ -74,8 +74,8 @@ test('the lean core holds ToolSearchTool and stays within 13 tools; Xlsx reader/
   expect(names(surface.tools)).toEqual(expect.arrayContaining(['ToolSearchTool', 'AskUserQuestionTool']))
   expect(surface.loadableNames).toEqual(expect.arrayContaining(['XlsxReader', 'XlsxConvert', 'computer_use', 'DateTimeProcessor', 'WebScraper']))
   const prompt = buildLeanSystemPrompt({ cwd: '/w', model: 'm', date: 'd', toolNames: surface.coreNames, loadableToolNames: surface.loadableNames })
-  expect(prompt).toContain('XlsxConvert (load it with ToolSearchTool)')
-  expect(prompt).toContain('load XlsxReader with ToolSearchTool')
+  expect(prompt).toContain('XlsxConvert (load it)')
+  expect(prompt).toContain('load XlsxReader')
 })
 
 test('the catalog names every loadable tool in a group, desktop control included, and states the search rule', () => {
@@ -127,6 +127,10 @@ test('lean prompt plus tools, with catalog and a full instruction block, stays w
   })
   expect(prompt).toContain(CATALOG_MARKER)
   expect(leanPromptSize(prompt, surface.tools).estimatedTokens).toBeLessThanOrEqual(3100)
+  // The small model sees a plain workbook; the full model keeps charts, totals and widths.
+  const sheet = JSON.stringify(surface.tools.find(t => t.function.name === 'XlsxWriter'))
+  for (const key of ['rows', 'formats']) expect(sheet).toContain(`"${key}"`)
+  for (const key of ['charts', 'widths', 'totals']) expect(sheet).not.toContain(`"${key}"`)
 })
 
 for (const deferred of [true, false]) {

@@ -6,9 +6,10 @@ import { desktopError, record, text, type RpcRecord } from './desktopRpc.js'
 import { isVscodeHost } from './host.js'
 import { isMacPlatform, localMachineLabel } from './runModeView.js'
 import { WidgetFrame } from './WidgetFrame.js'
+import { PaperView, SlidesView } from './SlidesView.js'
 import { PREVIEW_IMAGE_SCRIPT, previewImageRequests, readPreviewImages } from './filePreviewImages.js'
 
-export const PREVIEW_KINDS = ['table', 'image', 'pdf', 'sheet', 'document', 'html'] as const
+export const PREVIEW_KINDS = ['table', 'image', 'pdf', 'sheet', 'document', 'html', 'slides', 'page'] as const
 type RequestKind = (typeof PREVIEW_KINDS)[number]
 export type RenderedView = 'markdown' | 'table' | 'image' | 'html'
 export interface PreviewText { readonly path: string; readonly content: string; readonly version: string | null; readonly truncated: boolean }
@@ -17,7 +18,9 @@ export type DocumentBlock = { readonly type: 'heading'; readonly level: number; 
 export type RichPreview =
   | { readonly kind: 'table'; readonly path: string; readonly header: readonly string[]; readonly rows: readonly (readonly string[])[]; readonly totalRows: number; readonly totalColumns: number; readonly truncated: boolean; readonly encoding: string }
   | { readonly kind: 'sheet'; readonly path: string; readonly sheets: readonly { readonly name: string; readonly hidden: boolean }[]; readonly sheet: number; readonly rows: readonly (readonly string[])[]; readonly totalRows: number; readonly totalColumns: number; readonly truncated: boolean; readonly notice: string }
-  | { readonly kind: 'document'; readonly path: string; readonly blocks: readonly DocumentBlock[]; readonly truncated: boolean }
+  | { readonly kind: 'document'; readonly path: string; readonly blocks: readonly DocumentBlock[]; readonly truncated: boolean; readonly note?: string }
+  | { readonly kind: 'page'; readonly path: string; readonly width: number; readonly css: string; readonly html: string; readonly images: Readonly<Record<string, string>> }
+  | { readonly kind: 'slides'; readonly path: string; readonly width: number; readonly height: number; readonly css: string; readonly slides: readonly string[]; readonly images: Readonly<Record<string, string>>; readonly totalSlides: number }
   | { readonly kind: 'image'; readonly path: string; readonly mediaType: string; readonly data: string }
   | { readonly kind: 'pdf'; readonly path: string; readonly data: string } | { readonly kind: 'html'; readonly path: string; readonly content: string }
   | { readonly kind: 'unavailable'; readonly path: string; readonly reason: string; readonly message: string }
@@ -44,6 +47,8 @@ const blocksOf = (v: unknown): DocumentBlock[] => Array.isArray(v) ? v.flatMap((
     : b.type === 'table' ? [{ type: 'table', rows: grid(b.rows) }] : []
 }) : []
 
+const pictures = (v: unknown): Record<string, string> => Object.fromEntries(Object.entries(record(v)).filter((e): e is [string, string] => typeof e[1] === 'string' && /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(e[1])))
+
 export function previewReplyOf(path: string, value: unknown): PreviewReply {
   const reply = record(value)
   if (reply.ok === false) {
@@ -56,7 +61,17 @@ export function previewReplyOf(path: string, value: unknown): PreviewReply {
     case 'html': return { file: textFile(), rich: { kind: 'html', path, content: text(reply.content) } }
     case 'table': return { rich: { kind: 'table', path, header: strings(reply.header), rows: grid(reply.rows), totalRows: count(reply.total_rows), totalColumns: count(reply.total_columns), truncated: reply.truncated === true, encoding: text(reply.encoding) || 'utf-8' } }
     case 'sheet': return { rich: { kind: 'sheet', path, sheets: Array.isArray(reply.sheets) ? reply.sheets.map(item => { const s = record(item); return { name: text(s.name), hidden: s.hidden === true } }) : [], sheet: count(reply.sheet), rows: grid(reply.rows), totalRows: count(reply.total_rows), totalColumns: count(reply.total_columns), truncated: reply.truncated === true, notice: text(reply.notice) } }
-    case 'document': return { rich: { kind: 'document', path, blocks: blocksOf(reply.blocks), truncated: reply.truncated === true } }
+    case 'document': return { rich: { kind: 'document', path, blocks: blocksOf(reply.blocks), truncated: reply.truncated === true, ...(text(reply.note) ? { note: text(reply.note) } : {}) } }
+    case 'page': {
+      const width = count(reply.width), html = text(reply.html)
+      if (!html || !width) throw new Error('The runtime sent a document the app cannot show.')
+      return { rich: { kind: 'page', path, width, css: text(reply.css), html, images: pictures(reply.images) } }
+    }
+    case 'slides': {
+      const slides = strings(reply.slides), width = count(reply.width), height = count(reply.height)
+      if (!slides.length || !width || !height) throw new Error('The runtime sent slides the app cannot show.')
+      return { rich: { kind: 'slides', path, width, height, css: text(reply.css), slides, images: pictures(reply.images), totalSlides: Math.max(slides.length, count(reply.total_slides)) } }
+    }
     case 'image':
       if (!/^image\/(png|jpeg|gif|webp|svg\+xml)$/.test(text(reply.media_type))) throw new Error('The runtime sent an image type the app does not show.')
       return { rich: { kind: 'image', path, mediaType: text(reply.media_type), data: text(reply.data) } }
@@ -114,6 +129,7 @@ function DocumentView({ preview }: { preview: Extract<RichPreview, { kind: 'docu
   const grouped: (DocumentBlock | { readonly type: 'list'; readonly items: Extract<DocumentBlock, { type: 'list_item' }>[] })[] = []
   for (const b of preview.blocks) { const last = grouped.at(-1); if (b.type === 'list_item') { if (last?.type === 'list') last.items.push(b); else grouped.push({ type: 'list', items: [b] }) } else grouped.push(b) }
   return <article className="file-document file-docx" tabIndex={0} aria-label={`Document: ${fileName(preview.path)}`}>
+    {preview.note && <Note>{preview.note}</Note>}
     {preview.truncated && <Note>This document is long, so only its beginning is shown.</Note>}
     <div className="md md--document">
       {grouped.map((b, i) => b.type === 'heading' ? (() => { const H = `h${b.level}` as 'h1'; return <H key={i}>{b.text}</H> })()
@@ -128,6 +144,8 @@ function ImagePreview({ preview }: { preview: Extract<RichPreview, { kind: 'imag
   const [actual, setActual] = useState(false)
   return <div className={'file-image' + (actual ? ' is-actual' : '')}><button type="button" className="file-image__frame" aria-pressed={actual} title={actual ? 'Fit to the panel' : 'Show at actual size'} onClick={() => setActual(v => !v)}><img src={`data:${preview.mediaType};base64,${preview.data}`} alt={fileName(preview.path)} draggable={false} /></button></div>
 }
+/** The panel is narrow: fit the page to its width and leave the strip of small pages closed. */
+export const PDF_VIEW = '#navpanes=0&view=FitH'
 function PdfPreview({ preview }: { preview: Extract<RichPreview, { kind: 'pdf' }> }): ReactElement {
   const url = useMemo(() => {
     if (typeof URL.createObjectURL !== 'function') return ''
@@ -135,7 +153,7 @@ function PdfPreview({ preview }: { preview: Extract<RichPreview, { kind: 'pdf' }
   }, [preview.data])
   useEffect(() => () => { if (url) URL.revokeObjectURL(url) }, [url])
   if (isVscodeHost()) return <Unavailable message="PDFs cannot be shown inside VS Code. Open the file in its default app to read it." />
-  return url ? <iframe className="file-pdf" src={url} title={`PDF: ${fileName(preview.path)}`} /> : <Unavailable message="This PDF could not be prepared for viewing." />
+  return url ? <iframe className="file-pdf" src={`${url}${PDF_VIEW}`} title={`PDF: ${fileName(preview.path)}`} /> : <Unavailable message="This PDF could not be prepared for viewing." />
 }
 const NO_IMAGES: ReadonlyMap<string, Blob> = new Map()
 function PreviewFiles({ images }: { images: ReadonlyMap<string, Blob> }): ReactElement {
@@ -194,7 +212,7 @@ function HtmlPreview({ preview, localRoot }: { preview: Extract<RichPreview, { k
 }
 export const RichFilePreview = ({ preview, requestedSheet, chooseSheet, actions, localRoot = '' }: { preview: RichPreview; requestedSheet: number; chooseSheet: (index: number) => void; actions: ReactNode; localRoot?: string }): ReactElement =>
   preview.kind === 'table' ? <TableView preview={preview} /> : preview.kind === 'sheet' ? <SheetView preview={preview} requested={requestedSheet} choose={chooseSheet} />
-  : preview.kind === 'document' ? <DocumentView preview={preview} /> : preview.kind === 'image' ? <ImagePreview preview={preview} />
+  : preview.kind === 'document' ? <DocumentView preview={preview} /> : preview.kind === 'slides' ? <SlidesView preview={preview} /> : preview.kind === 'page' ? <PaperView preview={preview} /> : preview.kind === 'image' ? <ImagePreview preview={preview} />
   : preview.kind === 'pdf' ? <PdfPreview preview={preview} /> : preview.kind === 'html' ? <HtmlPreview key={preview.path} preview={preview} localRoot={localRoot} /> : <Unavailable message={preview.message}>{actions}</Unavailable>
 
 export function FileActions({ path, cwd, remote, onError, onAction }: { path: string; cwd: string; remote: boolean; onError?: (message: string) => void; onAction?: () => void }): ReactElement {

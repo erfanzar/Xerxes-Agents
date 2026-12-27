@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { ToolCallRow, ToolCallsSection, classifyToolItem } from '../src/desktop/renderer/Execution.js'
+import { ToolCallRow, ToolCallsSection, classifyToolItem, keptOnComputer } from '../src/desktop/renderer/Execution.js'
 import { FileToolRow, fileToolOf, fileToolStats, parseOutlineSymbols, parsePatchDiffs } from '../src/desktop/renderer/FileToolRow.js'
 import { SideQuestionModelPicker, SideQuestionPanel, buildSideQuestionModelChoices } from '../src/desktop/renderer/SideQuestion.js'
 import { Store, type Snapshot } from '../src/desktop/renderer/store.js'
@@ -15,6 +15,8 @@ import { ImmortalsUpdates, SwarmToolCard, immortalsUpdate, isSwarmToolName, swar
 import { ToolTimelineGroup, summarizeToolTimeline } from '../src/desktop/renderer/ToolTimeline.js'
 import type { Block, ToolItem } from '../src/desktop/renderer/types.js'
 import { XerxesBrandEmblem, XerxesStatusMark, XerxesThinkingMark } from '../src/desktop/renderer/XerxesSprites.js'
+import { DataBoundary, parseDataBoundaryConfig } from '../src/security/dataBoundary.js'
+import { sensitiveRefusal } from '../src/security/sensitiveAccess.js'
 import { SideQuestionCard } from '../src/vscode/ui/SideQuestionCard.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
@@ -43,6 +45,29 @@ describe('ToolTimelineGroup', () => {
     const html = render(createElement(ToolTimelineGroup, { blocks, active: true, turnActive: true }))
     expectMarkupContainsAll(html, ['class="tool-timeline-wrap tool-timeline is-running"', '<details class="activity-group is-running">', 'Working', 'tool-timeline__mark', 'tool-timeline__live-strip', 'SwarmBoard.tsx', '$ bun test xerxes/test/swarm.test.ts', '4 steps'])
     expectNone(html, ['<details class="activity-group is-running" open', 'tool-timeline__status-icon--done', 'tool-timeline__metrics', 'tool-timeline__pill--failed'])
+  })
+
+  test('a step the person kept from the cloud model is not a failure, and its instructions to the model are not shown', () => {
+    const file = { path: '/w/Taxes/W-2 2025.txt', name: 'Taxes/W-2 2025.txt', says: 'is in the folder “Taxes”' }, says = sensitiveRefusal({ files: [file] }, 'person')
+    const boundary = new DataBoundary(parseDataBoundaryConfig({ data_boundary: 'hybrid', private_folders: ['/w/Clients'], boundary: { commands: 'hide' } }, {}, { root: '/w' }), '/w')
+    const folder = (name: string, args: object): string => boundary.toolVerdict({ function: { name, arguments: args as never } }, { trust: 'cloud' })?.reason ?? ''
+    const kept = (id: string, name: string, error: string): ToolItem => makeTool(name, {}, { id, state: 'failed', error, output: error })
+    const items = [
+      kept('k1', 'ReadFile', says),
+      kept('k2', 'exec_command', `Permission denied for exec_command by policy. Do not retry it unchanged; use a permitted alternative or report the blocker. Reason: ${says}`),
+      kept('k3', 'ReadFile', folder('ReadFile', { file_path: '/w/Clients/fees.csv' })),
+    ]
+    expect(items.map(keptOnComputer)).toEqual(['Taxes/W-2 2025.txt', 'Taxes/W-2 2025.txt', '/w/Clients/fees.csv'])
+    expect(keptOnComputer(kept('k4', 'exec_command', folder('exec_command', { cmd: 'cat', args: ['/w/Clients/fees.csv'] })))).toBeString()
+    expect(keptOnComputer(kept('k5', 'exec_command', sensitiveRefusal({ files: [], result: 'has what look like 3 Social Security numbers' }, 'person')))).toBe('')
+    expect(keptOnComputer(kept('k6', 'ReadFile', 'The file was not found.'))).toBeUndefined()
+
+    const one: Block[] = [{ kind: 'tools', id: 7, running: false, items: [makeTool('ReadFile', { file_path: 'notes.md' }, { id: 'n1', output: 'x' }), ...items.slice(0, 2)] }]
+    expect(summarizeToolTimeline(one, false)).toMatchObject({ failures: 0, headline: expect.stringMatching(/^Read 1 file · kept Taxes\/W-2 2025\.txt on this (Mac|computer)$/) })
+    expect(summarizeToolTimeline([{ kind: 'tools', id: 8, running: false, items }], false).headline).toMatch(/^Kept 2 files on this (Mac|computer)$/)
+    const html = render(createElement(ToolCallRow, { item: items[1]!, label: 'Exec command' }))
+    expect(html).toMatch(/Kept on this (Mac|computer)/); expectMarkupContainsAll(html, ['data-state="done"', 'Taxes/W-2 2025.txt'])
+    expectNone(html, ['Failed', 'Permission denied', 'intelligence', 'execution-row__error'])
   })
 
   test('renders plain borderless settled headline (zero checkmark, zero pill, rich tooltip) and full stats in expanded toolbar', () => {

@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 import type { MacPermissionsState } from '../src/desktop/macPermissionsShared.js'
 import { createMacPermissions, type MacPermissionsPort, type MediaAccessAnswer } from '../src/desktop/main/macPermissions.js'
+import { SUPERAGENT_IN_APP } from '../src/desktop/superagentSwitch.js'
 import { MacPermissionsView, type MacPermissionsViewProps } from '../src/desktop/renderer/MacPermissionsPanel.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
@@ -19,7 +20,7 @@ const stateOf = (p: { trusted?: boolean; driverScreen?: boolean; screen?: MediaA
   relaunch: noop, readDismissed: () => p.dismissed ?? false, writeDismissed: noop, now: () => Date.UTC(2026, 9, 25, 12),
 } satisfies MacPermissionsPort).refresh()
 const GRANTED = await stateOf()
-const view = (p: Partial<MacPermissionsViewProps> = {}) => renderToStaticMarkup(createElement(MacPermissionsView, { available: true, state: GRANTED, busy: null, onOpen: noop, onRequest: noop, onRecheck: noop, onRemind: noop, onRelaunch: noop, ...p }))
+const view = (p: Partial<MacPermissionsViewProps> = {}) => renderToStaticMarkup(createElement(MacPermissionsView, { screenControl: true, available: true, state: GRANTED, busy: null, onOpen: noop, onRequest: noop, onRecheck: noop, onRemind: noop, onRelaunch: noop, ...p }))
 
 test('the settings page groups permissions by owner, with one status and one action each', async () => {
   const html = view({ state: await stateOf({ trusted: false, driverScreen: false, screen: 'not-determined', microphone: 'denied' }) })
@@ -28,6 +29,12 @@ test('the settings page groups permissions by owner, with one status and one act
   expect(html.match(/>Allow</g)).toHaveLength(1)
   expect(html.match(/>Open Settings</g)).toHaveLength(4)
   expect(html).not.toContain('x-apple.systempreferences')
+})
+
+test('without Superagent nothing uses Cua Driver, so its permissions are not asked for', async () => {
+  const html = view({ screenControl: SUPERAGENT_IN_APP, state: await stateOf({ trusted: false, driverScreen: false }) })
+  expect(html.includes('Cua Driver')).toBe(SUPERAGENT_IN_APP)
+  expect(html).toContain('Microphone')
 })
 
 test('all granted: nothing to set up and no relaunch hint', () => {

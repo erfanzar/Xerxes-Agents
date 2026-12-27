@@ -328,7 +328,8 @@ function compactReplayFields(obj: unknown, fields: readonly string[], allowDataU
     } } if (allowDataUrlPlaceholder && isRecord(next.resource)) next.resource = compactReplayFields(next.resource, fields, true); return next; }
 const DIFF_FIELDS = ['old_text', 'new_text', 'before', 'after', 'patch', 'unified'] as const;
 const BLOCK_FIELDS = ['text', 'content', 'uri', 'data'] as const;
-export function replayExecutionPayload(exec: unknown, minimal = false): unknown { if (!isRecord(exec)) return exec; const { result: _r, permitted: _p, ...rest } = exec;
+export function replayExecutionPayload(exec: unknown, minimal = false): unknown { if (!isRecord(exec)) return exec; const { result: _r, permitted, ...rest } = exec;
+  if (permitted === false) rest.permitted = false; // A refused step must not come back as one that ran.
   if (minimal) { delete rest.diff; delete rest.diffs; delete rest.content_blocks; if (rest.inputs !== undefined) rest.inputs = compactReplayValue(rest.inputs, 1024); return rest; }
   if (rest.inputs !== undefined) { const compacted = compactReplayValue(rest.inputs, MAX_REPLAY_EXEC_STRING_BYTES);
     const bytes = Buffer.byteLength(JSON.stringify(compacted), 'utf8');

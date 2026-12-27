@@ -218,6 +218,15 @@ function paragraphBlock(paragraph: XmlNode, styles: ReadonlyMap<string, Style>, 
 const blockChars = (b: DocumentBlock): number =>
   b.type === 'heading' ? b.text.length : b.type === 'table' ? b.rows.reduce((s, r) => s + r.reduce((w, c) => w + c.length, 0), 0) : plain(b.runs).length
 
+/** The space, in points, this document leaves after a paragraph that does not say otherwise. */
+export function defaultSpaceAfter(zip: OfficeZipReader, partLimit = PREVIEW_PART_LIMIT): number {
+  const part = partsByType(zip, partsByType(zip, '', partLimit).get('officeDocument') ?? 'word/document.xml', partLimit).get('styles')
+  const styles = childElement(readTree(zip, part, partLimit), 'styles')
+  const normal = childElements(styles, 'style').find(s => s.attributes.default === '1' && s.attributes.type === 'paragraph')
+  const after = descend(normal, 'pPr', 'spacing')?.attributes.after ?? descend(styles, 'docDefaults', 'pPrDefault', 'pPr', 'spacing')?.attributes.after
+  return Math.max(0, Math.min(72, (toInt(after) ?? 0) / 20))
+}
+
 export function readWordDocument(zip: OfficeZipReader, limits: DocumentLimits = DOCUMENT_LIMITS, partLimit = PREVIEW_PART_LIMIT): DocumentPreview {
   const documentPart = partsByType(zip, '', partLimit).get('officeDocument') ?? 'word/document.xml'
   const body = descend(readTree(zip, documentPart, partLimit), 'document', 'body')

@@ -8,17 +8,19 @@ import { appleSpeechRunner, desktopDictation, transcribeDictation, voiceOptions 
 import { matchingShortcuts } from '../src/desktop/renderer/Shortcuts.js'
 import { audibleRange, cleanTranscript, dictate, insertionAt, recordAudio, recordingLimitMs, speechPcm, type VoicePreferences } from '../src/desktop/renderer/voiceInput.js'
 import { VoiceSettings } from '../src/desktop/renderer/VoiceSettings.js'
-import { expectMarkupContainsAll, withAgentControls } from './support/desktopHarness.js'
+import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
 const prefs: VoicePreferences = { engine: 'apple', language: 'en-US', microphone: '', dictionary: '', removeFillers: false, shortcut: 'auto' }
 const signal = new AbortController().signal
 
 test('voice settings, shortcut and test appear without opening a microphone', () => {
-  // Live voice and the wake word belong to Superagent, which most people never turn on.
+  // The wake word belongs to Superagent, which is not in the app. Live voice talks with the open chat.
   const simple = renderToStaticMarkup(<VoiceSettings />)
-  expect([...simple.matchAll(/<h3[^>]*>([^<]*)/g)].map(m => m[1])).toEqual(['Dictation', 'Words and corrections'])
+  expect([...simple.matchAll(/<h3[^>]*>([^<]*)/g)].map(m => m[1])).toEqual(['Live voice', 'Dictation', 'Words and corrections'])
+  expect(simple).toContain('talk with the chat you have open')
   expect(simple).not.toContain('Superagent')
-  const html = withAgentControls(() => renderToStaticMarkup(<VoiceSettings />))
+  expect(simple).not.toContain('Ask Artemis')
+  const html = renderToStaticMarkup(<VoiceSettings superagent />)
   expectMarkupContainsAll(html, ['Transcribe with', 'Words and corrections', 'Microphone', 'Test dictation', 'Off', 'I say', 'Write it as', 'Add row'])
   expect(html).not.toContain('<textarea')
   expect(html.match(/aria-label="Remove row /g)).toHaveLength(28)

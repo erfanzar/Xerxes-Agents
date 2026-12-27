@@ -11,8 +11,11 @@ import { useState, type ReactElement } from 'react'
 
 import { chatLocalSource, chatModelMismatch, chatModelName, cloudModel, downloadProgress, localAvailability, localName, MODE_LABELS, modeTexts, runOnCloudModel, runOnLocalModel, setupLine, setupProblem, useLocalSource } from './modeChoice.js'
 import { localMachineLabel } from './runModeView.js'
+import { readStorage, writeStorage } from './storage.js'
 import { store, type Snapshot } from './store.js'
 import type { HeldMessage } from './types.js'
+
+const FASTER_HYBRID_KEY = 'xerxes.desktop.fasterHybrid.v1'
 
 type StripSnapshot = Pick<Snapshot, 'runMode' | 'localSetup' | 'providers' | 'providerModels' | 'models' | 'featuredModels' | 'model' | 'modelLocal' | 'unfinishedLocal' | 'runModeSaving' | 'turnActive' | 'runtimeUpdate' | 'runtimeUpdateMessage'>
 
@@ -22,7 +25,7 @@ export function LocalSetupStrip({ snap, held, onEditHeld }: {
   readonly held: HeldMessage | null
   readonly onEditHeld?: (held: NonNullable<ReturnType<typeof store.takeHeldMessage>>) => void
 }): ReactElement | null {
-  const [dismissed, setDismissed] = useState('')
+  const [dismissed, setDismissed] = useState(''), [asked, setAsked] = useState(() => readStorage(FASTER_HYBRID_KEY) === 'done')
   const { job, then, last } = snap.localSetup, view = snap.runMode, mode = view?.mode ?? null, waiting = view?.restartPending === true && mode !== null, machine = localMachineLabel()
   if (snap.runModeSaving) return <div className="modestrip" role="status"><div className="modestrip__row"><span className="modestrip__text">Switching…</span></div></div>
   const running = job?.state === 'running', failed = job?.state === 'failed' && dismissed !== job.id && mode !== 'private'
@@ -30,7 +33,10 @@ export function LocalSetupStrip({ snap, held, onEditHeld }: {
   const mismatch = running || waiting ? null : chatModelMismatch(snap), cloud = cloudModel(snap)
   // The same model can be here and in the cloud; then the source tells the two apart.
   const cloudName = !cloud ? '' : cloud.name === chatModelName(snap) ? `${cloud.name} (${cloud.source})` : cloud.name
-  if (!running && !failed && !held && !mismatch && !waiting && !unfinished) return null
+  // Hybrid from before private folders keeps every file from the cloud model, which is slow. Opening files to it is the person's choice, asked once.
+  const offerFaster = !asked && !running && !waiting && !held && mode === 'hybrid' && view?.lead === 'cloud' && view.privacy.allFiles && view.privateFolders !== null
+  if (!running && !failed && !held && !mismatch && !waiting && !unfinished && !offerFaster) return null
+  const answer = (faster: boolean): void => { writeStorage(FASTER_HYBRID_KEY, 'done'); setAsked(true); if (faster) void store.setRunMode('hybrid', { privacy: { allFiles: false } }) }
   const problem = failed ? setupProblem(job) : null, progress = downloadProgress(snap)
   const edit = (): void => { const taken = store.takeHeldMessage(); if (taken) onEditHeld?.(taken) }
   const resume = (): void => {
@@ -85,6 +91,13 @@ export function LocalSetupStrip({ snap, held, onEditHeld }: {
           <button type="button" className="btn btn--ghost" disabled={snap.turnActive} onClick={() => { const source = chatLocalSource(snap); if (source) void useLocalSource({ profile: source.name, model: source.model }) }}>Use Local for new chats too</button>
         </div>
       )}
+      {offerFaster && (
+        <div className="modestrip__row" role="status">
+          <span className="modestrip__text">Hybrid can be much faster now: {cloud?.name ?? 'the cloud model'} does the work itself. It asks before it opens a file that looks sensitive, and never opens folders you keep private. At the moment it opens none of them.</span>
+          <button type="button" className="btn" disabled={snap.turnActive} onClick={() => answer(true)}>Use the faster Hybrid</button>
+          <button type="button" className="btn btn--ghost" onClick={() => answer(false)}>Keep every file private</button>
+        </div>
+      )}
       {held && (
         <div className="modestrip__row">
           <span className="modestrip__text modestrip__held">Waiting to send: “{held.text.length > 120 ? `${held.text.slice(0, 119)}…` : held.text}”{picturesLost ? ' Its pictures were not kept when Xerxes closed. Choose Edit to add them again.' : ''}</span>
@@ -99,6 +112,6 @@ export function LocalSetupStrip({ snap, held, onEditHeld }: {
 /** What the mode still at work means for files and the internet, while another one waits to start. */
 export const waitingModeNote = (view: Snapshot['runMode']): string => {
   if (!view?.restartPending || view.mode === null) return ''
-  const now = modeTexts().find(t => t.mode === view.runningMode)
+  const now = modeTexts(undefined, view.privacy.allFiles).find(t => t.mode === view.runningMode)
   return `Xerxes switches to ${MODE_LABELS[view.mode]} when the other work in it is finished.${now ? ` Until then that work runs under ${now.title}: ${now.privacy}` : ''}`
 }

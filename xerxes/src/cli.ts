@@ -263,6 +263,7 @@ function buildDaemonRuntime(
       finally { try { await s.computerUseHost.dispose() } finally { try { await s.lspManager.close() } finally { try { await s.pythonCompletion.close() } finally { await s.auditEmitter?.close() } } } }
     },
     onSessionEvict: sid => { host.monitors?.disposeOwner(sid); for (const h of s.subagentHosts.values()) h.cancelSource(sid); s.memoryToolContext.prune(sid) },
+    stopLocalSubagents: sid => [...s.subagentHosts.values()].reduce((n, h) => n + h.interruptLocal(sid), 0),
     runningSubagents: sid => [...s.subagentHosts.values()].reduce((n, h) => n + h.manager.listTasks().filter(t => t.sourceId === sid && (t.status === 'running' || t.status === 'pending')).length, 0),
     ...(host.onSessionModeChange ? { onSessionModeChange: host.onSessionModeChange } : {}),
     subagentRetry: async request => {

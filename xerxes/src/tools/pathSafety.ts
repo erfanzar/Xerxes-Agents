@@ -8,6 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { ValidationError } from '../core/errors.js'
 import { errorMessage } from '../core/parse.js'
 import { xerxesHome } from '../daemon/paths.js'
+import { currentHiddenFolders, currentLentFiles } from '../security/hiddenFolders.js'
 
 export class WorkspacePathError extends ValidationError {
   constructor(candidate: string, message: string) { super('path', message, candidate) }
@@ -38,7 +39,7 @@ export class WorkspacePathResolver {
    * User input must still pass resolve/recheck (including aliases). */
   isPrivatePath(absolute: string): boolean {
     const key = pathKey(absolute)
-    return this.privatePaths.some(p => key === p || key.startsWith(p + sep) || (p.endsWith('.key') && key.startsWith(p + '.')))
+    return this.privatePaths.some(p => key === p || key.startsWith(p + sep) || (p.endsWith('.key') && key.startsWith(p + '.'))) || inHiddenFolder(key)
   }
 
   /** Tree operations like cp/rm do not resolve individual descendants. */
@@ -47,9 +48,13 @@ export class WorkspacePathResolver {
     if (this.privatePaths.some(p => isWithinRoot(key, p))) {
       throw new WorkspacePathError(absolute, 'cannot operate on a tree containing private Desktop data')
     }
+    if (inHiddenFolder(key) || currentHiddenFolders().some(p => isWithinRoot(key, pathKey(p)))) {
+      throw new WorkspacePathError(absolute, 'contains something the person keeps private from cloud models')
+    }
   }
 
   private check(absolute: string): string {
+    if (inHiddenFolder(pathKey(absolute))) throw new WorkspacePathError(absolute, 'is something the person keeps private from cloud models')
     if (this.isPrivatePath(absolute)) throw new WorkspacePathError(absolute, 'private Desktop data is not accessible to tools')
     return absolute
   }
@@ -97,6 +102,9 @@ export class WorkspacePathResolver {
     }
   }
 }
+
+/** `key` is an absolute path through `pathKey`. */
+const inHiddenFolder = (key: string): boolean => currentHiddenFolders().some(p => isWithinRoot(pathKey(p), key)) && !currentLentFiles().some(f => pathKey(f) === key)
 
 function pathKey(path: string): string {
   if (process.platform === 'win32') return path.toLowerCase().replace(/[. ]+(?=\\|$)/g, '').replace(/:(?!\\).*$/, '')

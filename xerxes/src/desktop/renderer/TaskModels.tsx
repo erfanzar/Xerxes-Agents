@@ -73,9 +73,9 @@ export function ModelSplitChipView({ task, hybrid, cloudLeads = false, onOpen }:
   if (split.localShare === null || (!hybrid && (!split.localTokens || !split.cloudTokens))) return null
   const pct = pctOf(split), spend = cloudSpend(split), machine = localMachineLabel()
   // "Local" pairs with "cloud"; the title still says where local is.
-  const text = !split.cloudTokens ? 'All local' : !split.localTokens ? 'All in the cloud' : `${pct}% local`
+  const text = !split.cloudTokens ? 'All local' : !split.localTokens ? 'Cloud model only' : `${pct}% local`
   const title = [
-    !split.cloudTokens ? `This task ran entirely on ${machine}.` : `This task: ${pct}% of tokens on ${machine}, ${100 - pct}% in the cloud${spend ? ` (${spend})` : ''}.`,
+    !split.cloudTokens ? `This task ran entirely on ${machine}.` : !split.localTokens ? `Only the cloud model has written in this task${spend ? ` (${spend})` : ''}. Scripts and commands ran on ${machine}.` : `This task: ${pct}% of tokens on ${machine}, ${100 - pct}% in the cloud${spend ? ` (${spend})` : ''}.`,
     ...task.models.map(m => {
       const p = whereOf(m), loc = p === 'local' ? `on ${machine}` : p === 'cloud' ? 'cloud' : 'unknown location'
       return `${modelRoleLabel(m.role)} · ${m.model} (${loc}): ${compactTokens(processedTokens(m))} tokens in ${m.calls} ${m.calls === 1 ? 'call' : 'calls'}${p === 'cloud' ? `, ${costLabel(m.costUsd, m.costBasis)}` : ''}`

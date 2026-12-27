@@ -10,7 +10,7 @@ const areas: Record<string, readonly string[]> = {
   'Files and code': ['ReadFile', 'WriteFile', 'AppendFile', 'FileEditTool', 'ApplyPatchTool', 'NotebookEditTool', 'FileOutlineTool', 'GlobTool', 'GrepTool', 'ListDir', 'copy_file', 'move_file', 'delete_file', 'analyze_code_structure', 'create_diff', 'apply_diff'],
   Git: ['git_status', 'git_diff', 'git_log', 'git_add', 'EnterWorktreeTool', 'ExitWorktreeTool'],
   'Commands and terminals': ['exec_command', 'check_command', 'list_commands', 'kill_command', 'pty_open', 'pty_write', 'pty_list', 'pty_close', 'read_terminal_output'],
-  'Data, Excel and PDF': ['CSVProcessor', 'XlsxReader', 'XlsxWriter', 'XlsxConvert', 'PdfWriter', 'JSONProcessor', 'TextProcessor', 'DataConverter', 'DateTimeProcessor'],
+  'Data, Excel, Word, PowerPoint and PDF': ['CSVProcessor', 'XlsxReader', 'XlsxWriter', 'XlsxConvert', 'PdfWriter', 'PdfEditor', 'DocxWriter', 'SlidesWriter', 'OfficeEditor', 'JSONProcessor', 'TextProcessor', 'DataConverter', 'DateTimeProcessor'],
   Web: ['DuckDuckGoSearch', 'GoogleSearch', 'WebScraper', 'RSSReader', 'APIClient', 'URLAnalyzer'],
   'Mail and calendar': ['gmail_search', 'gmail_read', 'gmail_draft', 'gmail_send', 'calendar_list', 'calendar_create', 'calendar_update', 'calendar_delete'],
   'Images and audio': ['vision_analyze', 'generate_image', 'text_to_speech', 'transcribe_audio'],

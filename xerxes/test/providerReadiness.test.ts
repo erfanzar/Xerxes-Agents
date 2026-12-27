@@ -6,12 +6,13 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { claudeCodeAuthStatus, parseClaudeCodeAuthStatus } from '../src/auth/claudeCodeLogin.js'
 import { CodexSession } from '../src/auth/codexAuth.js'
 import { CredentialStorage } from '../src/auth/storage.js'
 import { ProfileStore } from '../src/bridge/profiles.js'
 import { OAuthToken } from '../src/mcp/oauth.js'
 import { ConfigurationError } from '../src/core/errors.js'
-import { createSignInReadinessProbe, type SignInReadinessState } from '../src/daemon/providerReadiness.js'
+import { createSignInReadinessProbe, planName, type SignInReadinessState } from '../src/daemon/providerReadiness.js'
 import { InMemoryDaemonRuntime } from '../src/daemon/runtime.js'
 import { DaemonServer } from '../src/daemon/server.js'
 import { DaemonRpc } from '../src/desktop/main/daemon.js'
@@ -37,6 +38,32 @@ test('the probe reports whether this machine\'s own Claude Code sign-in works, a
     expect(JSON.stringify(result)).not.toContain('/usr/local/bin')
   }
   expect((await createSignInReadinessProbe({ environment: {}, executable: installed, login: async () => ({}) })('unsupported')).state).toBe('unknown')
+})
+
+test('Claude Code itself says whether it is signed in and to which account, over what an old saved token suggests', async () => {
+  const lapsed = async () => { throw new Error("Claude Code's saved access token lapsed Jul 14.") }
+  const probe = (authStatus: () => Promise<Awaited<ReturnType<typeof claudeCodeAuthStatus>>>) => createSignInReadinessProbe({ environment: {}, executable: installed, login: lapsed, authStatus })('claude-code')
+  expect(await probe(async () => ({ loggedIn: false }))).toMatchObject({ state: 'not_signed_in', reason: expect.stringContaining('that sign-in has ended') })
+  expect(await probe(async () => ({ loggedIn: true, email: 'ana@example.test', plan: 'max' }))).toEqual({ state: 'ready', account: { via: 'claude_code', email: 'ana@example.test', plan: 'Max' } })
+  // An older version that cannot say, or one that fails to start, leaves it to the saved sign-in.
+  expect((await probe(async () => undefined)).state).toBe('ready')
+  expect((await probe(async () => { throw new Error('spawn failed') })).state).toBe('ready')
+  expect(parseClaudeCodeAuthStatus('Not logged in')).toBeUndefined()
+  expect(parseClaudeCodeAuthStatus('{"loggedIn":"yes"}')).toBeUndefined()
+})
+
+test('Claude Code is asked without the person\'s own settings, and its exit code does not hide its answer', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'xclaude-status-')))
+  try {
+    const executable = join(dir, 'claude')
+    await Bun.write(executable, `#!/bin/sh\nif [ "$1" = "--setting-sources" ] && [ -z "$2" ] && [ "$3 $4" = "auth status" ]; then echo '{"loggedIn":false,"authMethod":"none"}'; exit 1; fi\necho '{"loggedIn":true}'\n`)
+    await chmod(executable, 0o700)
+    expect(await claudeCodeAuthStatus(executable, { PATH: '/usr/bin:/bin' })).toEqual({ loggedIn: false })
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test('a plan is named in words people know, never by a provider\'s internal name', () => {
+  expect(['max', 'chatgptplusplan', 'self_serve_business_prolite', 'pro', 'default_claude_max_20x', 'something_else', undefined].map(planName)).toEqual(['Max', 'Plus', 'Business', 'Pro', 'Max', undefined, undefined])
 })
 
 test('Codex readiness accepts native or CLI OAuth without requiring the executable or exposing credentials', async () => {
@@ -95,7 +122,7 @@ test('Codex discovers a CLI on the host PATH and reads auth.json without invokin
     const auth = JSON.stringify({ tokens: { access_token: 'synthetic-cli-access', refresh_token: 'synthetic-cli-refresh' } })
     const authPath = join(cliHome, 'auth.json')
     await Bun.write(authPath, auth)
-    expect(await probe('openai-codex')).toEqual({ state: 'ready' })
+    expect(await probe('openai-codex')).toEqual({ state: 'ready', account: { via: 'codex' } })
     expect(await readFile(authPath, 'utf8')).toBe(auth)
     expect(await session.stored()).toBeUndefined()
     // API-key-only, malformed and expired/nonrenewable CLI files are not OAuth readiness.
@@ -107,7 +134,7 @@ test('Codex discovers a CLI on the host PATH and reads auth.json without invokin
     await session.store(new OAuthToken({ accessToken: 'synthetic-stored-access', refreshToken: 'synthetic-stored-refresh', expiresAt: 1 }))
     const storedPath = join(dir, 'credentials', 'openai-codex.json')
     const before = await readFile(storedPath, 'utf8')
-    expect(await probe('openai-codex')).toEqual({ state: 'ready' })
+    expect(await probe('openai-codex')).toEqual({ state: 'ready', account: { via: 'xerxes' } })
     expect(await readFile(storedPath, 'utf8')).toBe(before)
     expect(fetches).toBe(0)
   } finally { await rm(dir, { recursive: true, force: true }) }
@@ -143,8 +170,10 @@ test('provider_list carries readiness only when asked and only for sign-in profi
   const runtime = new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: dir, sessionDirectory: join(dir, 'sessions') })
   const profiles = new ProfileStore(join(dir, 'profiles.json'))
   profiles.save({ name: 'keyed', provider: 'openai', model: 'gpt-4o', apiKey: 'synthetic-key', baseUrl: 'https://fixture.invalid' })
+  profiles.save({ name: 'long', provider: 'openai', model: 'gpt-4o', apiKey: 'synthetic-long-key-wxyz', baseUrl: 'https://fixture.invalid' })
   const server = new DaemonServer({ runtime, socketPath: join(dir, 'd.sock'), projectDirectory: dir, profileStore: profiles,
     providerReadiness: createSignInReadinessProbe({ environment: {}, executable: installed, login: async () => ({}),
+      authStatus: async () => ({ loggedIn: true, email: 'ana@example.test', plan: 'pro' }),
       codexExecutable: installed, codexSession: { stored: async () => undefined },
       codexCliTokens: async () => new OAuthToken({ accessToken: 'synthetic-codex-access', refreshToken: 'synthetic-codex-refresh' }),
     }) })
@@ -157,9 +186,14 @@ test('provider_list carries readiness only when asked and only for sign-in profi
     const rows = (await rpc.call('provider_list', { with_readiness: true }))
     expect(rows.readiness_supported).toBe(true)
     const list = rows.profiles as Array<Record<string, unknown>>
-    expect(list.find(row => row.name === 'claude-code')).toMatchObject({ signs_in: true, ready: true, ready_state: 'ready' })
+    expect(list.find(row => row.name === 'claude-code')).toMatchObject({ signs_in: true, ready: true, ready_state: 'ready', account: { via: 'claude_code', email: 'ana@example.test', plan: 'Pro' } })
     expect(list.find(row => row.name === 'codex')).toMatchObject({ provider: 'openai-codex', signs_in: true, ready: true, ready_state: 'ready' })
     expect(list.find(row => row.name === 'keyed')?.ready).toBeUndefined()
+    // Enough of a long key to tell two apart; nothing of a short one.
+    expect(list.find(row => row.name === 'keyed')?.key_hint).toBeUndefined()
+    expect(list.find(row => row.name === 'long')?.key_hint).toBe('wxyz')
+    expect(JSON.stringify(rows)).not.toContain('synthetic-long-key')
+    expect(JSON.stringify(plain)).not.toMatch(/key_hint|ana@example/)
     for (const secret of ['synthetic-key', 'synthetic-codex-access', 'synthetic-codex-refresh']) expect(JSON.stringify(rows)).not.toContain(secret)
   } finally { rpc.dispose(); await server.stop(); await runtime.shutdown(); await rm(dir, { recursive: true, force: true }) }
 })

@@ -5,7 +5,7 @@ import type { Block } from './types.js'
 
 export function isGroupedActivity(block: Block, _approvalToolId?: string): boolean {
   if (block.kind === 'notice' && block.planDecision) return false
-  return block.kind !== 'user' && block.kind !== 'agent' && block.kind !== 'agents' && block.kind !== 'reflection'
+  return block.kind !== 'user' && block.kind !== 'agent' && block.kind !== 'agents' && block.kind !== 'reflection' && block.kind !== 'files'
 }
 
 export function isDisclosedActivity(blocks: readonly Block[], approvalToolId?: string): boolean {

@@ -7,11 +7,11 @@ import { basename, dirname, extname, isAbsolute, resolve } from 'node:path'
 import { isMissingFileError } from '../core/atomicFs.js'
 import { ValidationError } from '../core/errors.js'
 import { errorMessage, finiteNumber, isRecord } from '../core/parse.js'
-import { readOfficeZip } from '../skills/powerpoint/zip.js'
+import { openOfficeZip, readOfficeZip } from '../skills/powerpoint/zip.js'
 
 export const RESULT_CHECKS_ENV = 'XERXES_RESULT_CHECKS'
 export type ChecksMode = 'off' | 'warn' | 'enforce'
-export type CheckCode = 'xlsx_invalid' | 'xlsx_is_text' | 'pdf_invalid' | 'pdf_is_text' | 'csv_ragged' | 'csv_bad_date' | 'conflict_markers' | 'syntax_error' | 'input_modified' | 'unverified_claim'
+export type CheckCode = 'xlsx_invalid' | 'xlsx_is_text' | 'office_invalid' | 'office_is_text' | 'pdf_invalid' | 'pdf_is_text' | 'csv_ragged' | 'csv_bad_date' | 'conflict_markers' | 'syntax_error' | 'input_modified' | 'unverified_claim'
 export const CODE_CHECK_CODES: ReadonlySet<CheckCode> = new Set<CheckCode>(['conflict_markers', 'syntax_error'])
 export interface CheckFinding { readonly code: CheckCode; readonly severity: 'error' | 'warn'; readonly path?: string; readonly message: string }
 export interface ToolRunSummary { readonly name: string; readonly command?: string; readonly ok: boolean }
@@ -98,6 +98,7 @@ export async function runResultChecks(input: ResultCheckInput): Promise<CheckFin
     seen.add(absolute)
     const ext = extname(file).toLowerCase()
     if (ext === '.xlsx') { findings.push(...await checkXlsx(absolute, file)); continue }
+    if (ext === '.docx' || ext === '.pptx') { findings.push(...await checkOffice(absolute, file, ext)); continue }
     if (ext === '.pdf') { findings.push(...await checkPdf(absolute, file)); continue }
     if (ext === '.csv') findings.push(...await checkCsv(absolute, file))
     for (const f of await checkCodeFile(absolute, file)) {
@@ -159,6 +160,16 @@ async function checkXlsx(absolute: string, display: string): Promise<CheckFindin
     ...(!names.some(n => /^xl\/worksheets\/sheet[^/]*\.xml$/iu.test(n)) ? ['xl/worksheets/sheet*.xml'] : []),
   ]
   return missing.length ? fail('xlsx_invalid', `The workbook is missing: ${missing.join(', ')}.`) : []
+}
+
+async function checkOffice(absolute: string, display: string, ext: '.docx' | '.pptx'): Promise<CheckFinding[]> {
+  const bytes = await readBytes(absolute), tool = ext === '.docx' ? 'DocxWriter' : 'SlidesWriter', main = ext === '.docx' ? 'word/document.xml' : 'ppt/presentation.xml'
+  if (bytes === undefined) return []
+  const fail = (code: 'office_invalid' | 'office_is_text', message: string): CheckFinding[] => [{ code, severity: 'error', path: display, message }]
+  if (!bytes.byteLength) return fail('office_invalid', 'The file is empty.')
+  if (looksLikeText(bytes)) return fail('office_is_text', `The file holds plain text, which ${ext === '.docx' ? 'Word' : 'PowerPoint'} cannot open. Make it with ${tool}.`)
+  try { return openOfficeZip(bytes).names.includes(main) ? [] : fail('office_invalid', `The file is missing ${main}. Make it with ${tool}.`) }
+  catch (e) { return fail('office_invalid', `The file could not be opened: ${errorMessage(e)}`) }
 }
 
 async function checkPdf(absolute: string, display: string): Promise<CheckFinding[]> {
@@ -434,7 +445,7 @@ const NEGATION = /\b(?:not|never|no|without|unable to|cannot|can't|couldn't|didn
 const CHECK_COMMAND = /\b(?:bun\s+(?:run\s+)?test|vitest|jest|pytest|mocha|go\s+test|cargo\s+test|(?:npm|pnpm|yarn)\s+(?:run\s+)?test|tsc|eslint|ruff|mypy|lint|validate|validator|verify|check)\b/iu
 const OTHER_ECOSYSTEM_CHECK = /\b(?:(?:make|mvn|gradlew?|dotnet|deno|swift|mix|playwright)\s+test|rspec|phpunit|ctest|unittest|tox|nox|go\s+vet|cargo\s+clippy)\b/iu
 const WRITE_TOOLS = new Set([
-  'WriteFile', 'FileEditTool', 'ApplyPatchTool', 'XlsxWriter', 'XlsxConvert', 'PdfWriter', 'AppendFile', 'MultiEdit', 'Write', 'Edit',
+  'WriteFile', 'FileEditTool', 'ApplyPatchTool', 'XlsxWriter', 'XlsxConvert', 'PdfWriter', 'PdfEditor', 'DocxWriter', 'SlidesWriter', 'OfficeEditor', 'AppendFile', 'MultiEdit', 'Write', 'Edit',
   'NotebookEdit', 'NotebookEditTool', 'append_file', 'apply_patch', 'apply_patch_tool', 'edit_file', 'file_edit_tool',
   'notebook_edit_tool', 'replace_in_file', 'write_file', 'generate_image', 'copy_file', 'move_file', 'delete_file', 'find_and_replace',
 ])

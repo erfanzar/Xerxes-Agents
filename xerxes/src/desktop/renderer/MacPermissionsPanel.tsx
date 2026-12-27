@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { SUPERAGENT_IN_APP } from '../superagentSwitch.js'
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import { asMacPermissionsState, MAC_NOTICE_PERMISSIONS, type MacPermissionAction, type MacPermissionId, type MacPermissionItem, type MacPermissionStatus, type MacPermissionsState } from '../macPermissionsShared.js'
 import { isVscodeHost } from './host.js'
@@ -8,6 +9,8 @@ import { SettingsSection, SettingsSwitchRow, useAliveRef } from './panelPrimitiv
 
 export interface MacPermissionsApi { call(action: MacPermissionAction, params?: Record<string, unknown>): Promise<unknown>; onState(handler: (state: MacPermissionsState) => void): () => void }
 export interface MacPermissionsViewProps {
+  /** Screen control is turned on in Superagent, so its two permissions are listed only with it. */
+  readonly screenControl?: boolean
   readonly available: boolean; readonly state: MacPermissionsState | undefined; readonly busy: MacPermissionId | 'recheck' | null; readonly error?: string | undefined
   readonly onOpen: (id: MacPermissionId) => void; readonly onRequest: (id: MacPermissionId) => void; readonly onRecheck: () => void; readonly onRemind: (remind: boolean) => void; readonly onRelaunch: () => void
 }
@@ -48,7 +51,7 @@ function PermissionRow({ item, owner, busy, onOpen, onRequest }: { readonly item
 }
 
 export function MacPermissionsView(props: MacPermissionsViewProps): ReactElement {
-  const { available, state, busy, error, onOpen, onRequest } = props, [confirmRelaunch, setConfirmRelaunch] = useState(false)
+  const { available, state, busy, error, onOpen, onRequest, screenControl = SUPERAGENT_IN_APP } = props, [confirmRelaunch, setConfirmRelaunch] = useState(false)
   const rows = (items: readonly MacPermissionItem[], owner: string): ReactElement[] => items.map(item => <PermissionRow key={item.id} item={item} owner={owner} busy={busy} onOpen={onOpen} onRequest={onRequest} />)
   return <section aria-labelledby="macperm-title">
     <h2 className="modal__title" id="macperm-title">macOS permissions</h2>
@@ -57,12 +60,12 @@ export function MacPermissionsView(props: MacPermissionsViewProps): ReactElement
       : state.platform !== 'darwin' ? <p role="status" className="notice">These permissions only exist on macOS; nothing to turn on here.</p>
       : <>
         {error && <p role="alert" className="studio-error">{error}</p>}
-        <SettingsSection title="Screen control" description="Agents see and control apps through Cua Driver. These two apply in Desktop, VS Code and the terminal.">
+        {screenControl && <SettingsSection title="Screen control" description="Agents see and control apps through Cua Driver. These two apply in Desktop, VS Code and the terminal.">
           <div className="rowlist">
             {rows(state.items.filter(forDriver), 'Cua Driver')}
             <SettingsSwitchRow title="Show setup when Xerxes starts" description="Opens the setup window until both are on" checked={!state.dismissed} disabled={busy !== null} onChange={props.onRemind} />
           </div>
-        </SettingsSection>
+        </SettingsSection>}
         <SettingsSection title={state.app_label} description="Used by this app only.">
           <div className="rowlist">{rows(state.items.filter(item => !forDriver(item)), state.app_label)}</div>
           <div className="macperm-footer">

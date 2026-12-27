@@ -402,7 +402,7 @@ export class DaemonSwarmHost {
     if (this.options.permissionBroker) return this.options.permissionBroker
     return {
       request: async (req: PermissionRequest): Promise<PermissionDecision> => {
-        if (isGlobalApprovalGatedCall(req)) return 'reject'
+        if (isGlobalApprovalGatedCall(req) || req.sensitive) return 'reject'
         if (mode === 'plan') return isPlanSafeWorkerCall(req) ? 'approve' : 'reject'
         if (mode === 'auto') return 'approve'
         if (mode === 'manual') { const n = req.toolCall.function.name; return n === 'read_board' || n === 'swarm_wait' ? 'approve' : 'reject' }

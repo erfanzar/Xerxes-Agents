@@ -35,6 +35,10 @@ const SIMPLE_FILE_TOOLS: Readonly<Record<string, { readonly keys: readonly strin
   XlsxWriter: { keys: ['path'], op: 'overwrite' },
   XlsxConvert: { keys: ['output_path'], op: 'overwrite' },
   PdfWriter: { keys: ['path'], op: 'overwrite' },
+  PdfEditor: { keys: ['output_path'], op: 'overwrite' },
+  DocxWriter: { keys: ['path'], op: 'overwrite' },
+  SlidesWriter: { keys: ['path'], op: 'overwrite' },
+  OfficeEditor: { keys: ['output_path'], op: 'overwrite' },
   generate_image: { keys: ['output_path'], op: 'created' },
   delete_file: { keys: ['path', 'file_path'], op: 'deleted' },
 }

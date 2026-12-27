@@ -41,8 +41,11 @@ function connectedStore(respond: DesktopBridgeResponder) {
 test('run mode, local status and setup jobs are read from the wire without inventing values', () => {
   // A runtime from before the lead choice reports none: its Hybrid was led from the cloud.
   expect(runModeView(hybrid)).toEqual({
-    mode: 'hybrid', worker: { profile: 'claude-code', model: 'claude-code/opus', local: false }, lead: 'cloud', advisor: null, privacy: { askScope: 'request', cloudResults: 'summary' }, restartPending: false, runningMode: 'hybrid', lockedBy: [],
+    mode: 'hybrid', worker: { profile: 'claude-code', model: 'claude-code/opus', local: false }, lead: 'cloud', advisor: null, privacy: { askScope: 'request', cloudResults: 'summary', allFiles: true, askSensitive: false }, privateFolders: null, restartPending: false, runningMode: 'hybrid', lockedBy: [],
   })
+  // One that has them says which folders, and whether every file is kept.
+  expect(runModeView({ ...hybrid, private_folders: ['/Users/a/Taxes', 3], privacy: { all_files: false, ask_sensitive: true } })).toMatchObject({ privateFolders: ['/Users/a/Taxes'], privacy: { allFiles: false, askSensitive: true } })
+  expect(runModeView({ ...hybrid, private_folders: [], privacy: { all_files: true } })).toMatchObject({ privateFolders: [], privacy: { allFiles: true } })
   expect(runModeView({ ...hybrid, restart_pending: true, running_mode: 'cloud' })).toMatchObject({ mode: 'hybrid', restartPending: true, runningMode: 'cloud' })
   expect(runModeView(hybridLocal)).toMatchObject({ mode: 'hybrid', lead: 'local', worker: { profile: 'bonsai-local', local: true }, advisor: { profile: 'claude-code', model: 'claude-code/opus' } })
   // Outside Hybrid there is no lead, and an advisor reported anyway is not shown as one.
@@ -89,7 +92,7 @@ test('the Models page leads with the three modes and says what Hybrid needs: loc
   const { store } = connectedStore(m => m === 'run_mode.get' ? hybrid : m === 'local.status' ? { ok: true, status: localStatus, job: null } : m === 'provider_list' ? { ok: true, profiles } : { ok: true })
   await Promise.all([store.loadRunMode(), store.loadLocalSetup(), store.loadProviders()])
   const machine = localMachineLabel(), html = renderToStaticMarkup(createElement(RunModeSection, { snap: store.getSnapshot() }))
-  expectMarkupContainsAll(html, ['Local', 'Hybrid', 'Cloud', 'Nothing leaves during a run.', 'Your files stay here.', 'Local model', `on ${machine}, does the file work`, 'Ternary local-model 2 27B', 'llama.cpp 0.9.0', 'Download 7.6 GB and set up local model', 'Cloud lead', 'cannot read your files', 'Claude Code', `A local model on ${machine} does all the work.`, 'Light and balanced agents run on the local model and answer directly', 'aria-checked="true"'])
+  expectMarkupContainsAll(html, ['Local', 'Hybrid', 'Cloud', 'Nothing leaves during a run.', 'Private folders stay here; it gets only short answers about them.', 'Local model', `on ${machine}, does the file work`, 'Ternary local-model 2 27B', 'llama.cpp 0.9.0', 'Download 7.6 GB and set up local model', 'Cloud lead', 'cannot read your files', 'Claude Code', `A local model on ${machine} does all the work.`, 'Light and balanced agents run on the local model and answer directly', 'aria-checked="true"'])
   expect(html).not.toContain('Bonsai'); expect(html).not.toContain('Prism')
   expect(html.match(/In use/g)).toHaveLength(1)
   // Led from the cloud: its card is chosen, the cloud panel is the lead, and Privacy is about what it gets back.

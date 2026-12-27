@@ -31,7 +31,9 @@ export function boundaryCommand(args: string, ports: BoundaryCommandPorts): Boun
         `Data boundary: ${cfg.mode.toUpperCase()}${env.XERXES_DATA_BOUNDARY?.trim() ? ' (set by XERXES_DATA_BOUNDARY)' : ''}`,
         ...(cfg.mode === 'off'
           ? ['Nothing is gated; Xerxes behaves as it always has. Turn it on with /boundary hybrid or /boundary private.']
-          : [`Outbound approval: ${cfg.approveOutbound}`, `Inputs read-only: ${cfg.readOnlyInputs ? `yes (write new files or into ${cfg.outputDir}/)` : 'no'}`, `Private paths: ${cfg.privatePaths.length ? cfg.privatePaths.join(', ') : 'none (add private_paths in .xerxes/data-policy.yaml)'}`]),
+          : [`Outbound approval: ${cfg.approveOutbound}`, `Inputs read-only: ${cfg.readOnlyInputs ? `yes (write new files or into ${cfg.outputDir}/)` : 'no'}`, `Private paths: ${cfg.privatePaths.length ? cfg.privatePaths.join(', ') : 'none (add private_paths in .xerxes/data-policy.yaml)'}`,
+            `Private folders: ${cfg.privateFolders.length ? `${cfg.privateFolders.join(', ')} (no cloud model opens them, in any mode)` : 'none (add one in Desktop, or to runtime.private_folders)'}`,
+            ...(cfg.askSensitive ? ['Sensitive files: the cloud model asks before it reads one (set runtime.sensitive_files to allow to turn this off)'] : [])]),
       ]
       return { ok: true, report: lines.join('\n'), mode: cfg.mode }
     } catch (error) { return { ok: false, report: `Data boundary settings are invalid: ${error instanceof Error ? error.message : String(error)}` } }

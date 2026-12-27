@@ -67,6 +67,14 @@ test('bootstrap records disabled and unavailable optional context as skipped wit
   expect(result.context.git_info).toBeUndefined(); expect(result.context.xerxes_md).toBeUndefined(); expect(result.ok).toBe(true)
 })
 
+test('the rule for finished files needs a plain folder and a tool that can write one', async () => {
+  const prompt = async (documentFolder: boolean, name: string) => (await bootstrap({ host: fakeHost(), cwd: '/workspace/project', documentFolder, tools: [{ name, description: 'x', handler: () => '' }] })).systemPrompt
+  expect(await prompt(true, 'WriteFile')).toContain('Save finished files straight in the working directory')
+  expect(await prompt(true, 'exec_command')).toContain('never in Attachments/')
+  expect(await prompt(false, 'WriteFile')).not.toContain('finished files')
+  expect(await prompt(true, 'ReadFile')).not.toContain('finished files')
+})
+
 test('bootstrap scans and bounds imported instructions and supplemental metadata by UTF-8 bytes', async () => {
   const result = await bootstrap({
     host: fakeHost({
@@ -157,7 +165,7 @@ test('creator-local catalog descriptions follow the resolved profile when aliase
 test('production core tools keep bootstrap prompt below its non-duplicated schema budget', () => {
   const reg = new ToolRegistry(); registerCoreTools(reg, { workspaceRoot: '/workspace' })
   const tools = reg.definitions(); const prompt = buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', tools)
-  expect(tools).toHaveLength(28); expect(prompt.length).toBeLessThan(12_000)
+  expect(tools).toHaveLength(32); expect(prompt.length).toBeLessThan(12_000)
   const longest = tools.map(t => [t.function.name, t.function.description.length] as const).sort((a, b) => b[1] - a[1])
   expect(longest[0]?.[0]).toBe('exec_command')
   for (const [name, length] of longest.slice(1)) expect(length, `${name} description is disproportionate to its blast radius`).toBeLessThan(1_400)

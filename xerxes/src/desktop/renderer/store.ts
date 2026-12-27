@@ -17,11 +17,12 @@
 
 import { useRef, useSyncExternalStore } from 'react'
 
+import { isPreviewable, type FinishedReply } from '../../client/madeFiles.js'
 import { showsAgentChoices } from './agentChoices.js'
 import { todoItemsOf, todosFromResult, type TodoItem } from './todoState.js'
 import { pageIsBackground, pageIsInactive } from './pageVisibility.js'
 import { allowProfileNavigation } from './profileNavigation.js'
-import { hideWorkspaceInState, normalizeWorkspacePath, setThreadInboxState, unhideWorkspaceInState } from './threadInbox.js'
+import { forgetChatInState, hideWorkspaceInState, normalizeWorkspacePath, setThreadInboxState, unhideWorkspaceInState } from './threadInbox.js'
 import type { WorkspaceContext } from '../main/contextNavigation.js'
 import type { ComposerImage, FreshDraft, FreshTaskOptions, TaskTemplate, WorkspaceWindowOptions } from '../freshTask.js'
 import { composerDraft, draftKey, updateDraftImages, writeDraft } from './drafts.js'
@@ -113,9 +114,10 @@ import type {
   TerminalDetail,
   TerminalRow,
   WorkspaceTab,
+  SensitiveFilesView,
 } from './types.js'
 import { harnessOriginOf } from './types.js'
-import type { FeaturedMaker } from './modelSources.js'
+import type { FeaturedMaker, SignedOutSource, SourceAccount } from './modelSources.js'
 import { belongsHere, readHeld, readUnfinished, writeHeld, writeUnfinished, type ChatPlace } from './heldMessages.js'
 import { localSetupJobView, localSetupThenView, localStatusView, runModeView } from './runModeView.js'
 import { isLegacyHarnessPrompt, withoutTurnContext } from './transcriptContent.js'
@@ -219,7 +221,13 @@ export interface AcpCatalogResult {
 }
 export interface ApprovalDiff { readonly path: string; readonly oldText?: string; readonly newText?: string }
 export interface ApprovalOption { readonly optionId: string; readonly name: string; readonly kind: string; readonly warning?: string }
-export interface DesktopApproval extends Approval { readonly canDelegatePlan?: boolean; readonly planId?: string; readonly reviewingPlan?: boolean; readonly allowPermanent?: boolean; readonly diff?: ApprovalDiff; readonly diffs?: readonly ApprovalDiff[]; readonly options?: readonly ApprovalOption[] }
+export interface DesktopApproval extends Approval { readonly canDelegatePlan?: boolean; readonly planId?: string; readonly reviewingPlan?: boolean; readonly allowPermanent?: boolean; readonly diff?: ApprovalDiff; readonly diffs?: readonly ApprovalDiff[]; readonly options?: readonly ApprovalOption[]; readonly sensitive?: SensitiveFilesView }
+function sensitiveFilesView(raw: unknown): SensitiveFilesView | undefined {
+  const asked = recOf(raw)
+  if (!asked) return undefined
+  const files = (Array.isArray(asked.files) ? asked.files : []).flatMap((f: unknown) => { const file = recOf(f), name = str(file?.name); return name ? [{ name, says: str(file?.says) }] : [] })
+  return { files, result: str(asked.result) }
+}
 export interface CompletionHintItem { readonly value: string; readonly label: string; readonly meta: string; readonly kind: 'command' | 'skill'; readonly badge?: string; readonly runtimeProvider?: string }
 export interface AcpSessionBinding {
   readonly session_id: string; readonly agent_id: string; readonly name: string; readonly provider: AcpAgentProvider
@@ -616,6 +624,13 @@ export interface SessionMenuState { readonly id: string; readonly key: string; r
 export interface ReasoningLevelRow { readonly effort: string; readonly description: string }
 export interface ContextBreakdown { readonly systemPromptTokens: number; readonly toolsTokens: number; readonly messagesTokens: number; readonly totalTokens: number; readonly contextLimit: number }
 
+function sourceAccount(value: unknown): SourceAccount | undefined {
+  const row = recOf(value), via = row && str(row.via)
+  if (!row || (via !== 'claude_code' && via !== 'codex' && via !== 'xerxes')) return undefined
+  const email = optStr(row, 'email'), plan = optStr(row, 'plan')
+  return { via, ...(email ? { email } : {}), ...(plan ? { plan } : {}) }
+}
+
 export interface PickerProfile {
   readonly name: string
   readonly label: string
@@ -624,6 +639,7 @@ export interface PickerProfile {
   readonly models: readonly ModelChoice[]
   readonly local?: boolean; readonly baseUrl?: string
   readonly warning?: string
+  readonly account?: SourceAccount; readonly accountId?: string; readonly keyHint?: string
 }
 
 export interface Snapshot {
@@ -656,6 +672,8 @@ export interface Snapshot {
   readonly cacheHitRate: number | null; readonly cacheReadTokens: number | null; readonly cacheWriteTokens: number | null
   readonly sessions: readonly SessionRow[]; readonly live: readonly SessionRow[]; readonly fleet: readonly SessionRow[]
   readonly skillSuggestions: readonly SkillSuggestion[]; readonly creatorTrace: readonly CreatorTrace[]; readonly backgroundJobs: readonly BackgroundJob[]
+  /** The reply that ended here last, and the document it left to look at. */
+  readonly finished: FinishedReply | null
   readonly currentId: string; readonly sessionOpenRevision: number; readonly currentTitle: string; readonly sessionKey: string; readonly goal: string
   readonly waitingInteractions?: readonly (DesktopApproval | import('./types.js').TaskQuestion)[]
   readonly approval: DesktopApproval | null; readonly question: import('./types.js').TaskQuestion | null; readonly interactionHidden: boolean
@@ -1263,7 +1281,7 @@ export class Store {
       ttftMs: null, tokensPerSecond: null, llmDurationMs: 0, llmSteps: 0, toolDurationMs: 0, toolSteps: 0, inputTokens: 0, outputTokens: 0,
       metricPhase: null, metricPhaseStartedAt: null, cacheHitRate: null, cacheReadTokens: null, cacheWriteTokens: null,
       sessions: [], live: [], fleet: [], skillSuggestions: [], creatorTrace: [], backgroundJobs: [],
-      currentId: '', sessionOpenRevision: 0, currentTitle: '', sessionKey: '', goal: '',
+      finished: null, currentId: '', sessionOpenRevision: 0, currentTitle: '', sessionKey: '', goal: '',
       approval: null, question: null, waitingInteractions: [], interactionHidden: false, planMode: false, turnActive: false, networkRetrying: false, liveFocus: null,
       turnFailed: false, turnSeconds: 0, turnStartedAt: null, blocks: [], error: null, tab: 'activity', turnCount: 0,
       queue: [], changes: [], changesKept: false, plan: null, todos: null, log: EMPTY_LOG, failed: null, stopArmed: false,
@@ -2626,27 +2644,30 @@ export class Store {
   private readonly pickerCache = new Map<string, { expires: number; models: readonly ModelChoice[] }>()
 
   /** Read the session's allowed routes first. Never enumerate host profiles for a local relay. */
-  async loadPickerProfiles(signal: AbortSignal, publish: (profiles: readonly PickerProfile[]) => void, refresh = false, options: { readonly connectedOnly?: boolean; /** Name the sources without asking any of them for its models. */ readonly listOnly?: boolean } = {}): Promise<void> {
+  async loadPickerProfiles(signal: AbortSignal, publish: (profiles: readonly PickerProfile[], signedOut: readonly SignedOutSource[]) => void, refresh = false, options: { readonly connectedOnly?: boolean; /** Name the sources without asking any of them for its models. */ readonly listOnly?: boolean } = {}): Promise<void> {
     const { sessionKey, isCurrent } = this.captureSessionRequest()
     const current = (): boolean => !signal.aborted && isCurrent()
     const params = { session_key: sessionKey, for_model_selection: true }, asked = options.connectedOnly ? { person_asked: true } : {}
     const result = await this.bridge.call('provider_list', { ...params, ...(options.connectedOnly ? { with_readiness: true } : {}) })
     if (!current()) return
     if (result.ok === false) throw new Error(str(result.error) || 'Could not list providers')
-    const profiles = new Map<string, PickerProfile>()
+    const profiles = new Map<string, PickerProfile>(), signedOut: SignedOutSource[] = []
     const pending: { name: string; key: string }[] = []
     for (const [k, item] of this.pickerCache) if (item.expires <= Date.now()) this.pickerCache.delete(k)
     for (const item of Array.isArray(result.profiles) ? result.profiles : []) {
       const row = recOf(item), name = row && optStr(row, 'name')
       if (!row || !name) continue
       // An account nobody is signed in to is a source to connect, not one to pick a model from.
-      if (options.connectedOnly && row.signs_in === true && row.ready === false && !(row.active === true && row.ready_state === 'unknown')) continue
-      const label = optStr(row, 'label') ?? name, provider = str(row.provider), model = str(row.model)
+      const label = optStr(row, 'label') ?? name, provider = str(row.provider), model = str(row.model), accountId = optStr(row, 'account_id')
+      if (options.connectedOnly && row.signs_in === true && row.ready === false && !(row.active === true && row.ready_state === 'unknown')) {
+        signedOut.push({ name, label, provider, ...(accountId ? { accountId } : {}) })
+        continue
+      }
       const existing = profiles.get(name)
       const configured = existing?.models ?? []
       const models = model && !configured.some(m => m.id === model) ? [...configured, { id: model, provider: label }] : configured
-      const baseUrl = str(row.base_url)
-      const profile = { name, label, provider, active: row.active === true || Boolean(existing?.active), models, ...(row.local === true ? { local: true } : {}), ...(baseUrl ? { baseUrl } : {}) }
+      const baseUrl = str(row.base_url), account = sourceAccount(row.account), keyHint = optStr(row, 'key_hint')
+      const profile = { ...(account ? { account } : {}), ...(accountId ? { accountId } : {}), ...(keyHint ? { keyHint } : {}), name, label, provider, active: row.active === true || Boolean(existing?.active), models, ...(row.local === true ? { local: true } : {}), ...(baseUrl ? { baseUrl } : {}) }
       profiles.set(name, profile)
       if (result.local_setup === true || existing || options.listOnly || (options.connectedOnly && row.local === true)) continue
       const key = JSON.stringify([this.frame.storageScope, name, provider, row.base_url, model, label])
@@ -2654,7 +2675,7 @@ export class Store {
       if (cached) profiles.set(name, { ...profile, models: cached.models })
       else pending.push({ name, key })
     }
-    const update = (): void => publish([...profiles.values()].sort((a, b) => Number(b.active) - Number(a.active)))
+    const update = (): void => publish([...profiles.values()].sort((a, b) => Number(b.active) - Number(a.active)), signedOut)
     update()
     // Make configured models usable immediately, even when another endpoint is slow.
     const worker = async (): Promise<void> => {
@@ -3242,6 +3263,7 @@ export class Store {
     try {
       const result = await this.bridge.call('session.delete', { session_id: id })
       if (result.ok === false) throw new Error(str(result.error) || 'The chat could not be deleted')
+      setThreadInboxState(state => forgetChatInState(state, id))
       if (!pending || this.frame.sessionMenu === pending) this.patch({ sessionMenu: null })
       if (id === this.frame.currentId && this.frame.connection === 'online') await this.beginFreshTask()
       this.refreshSessions()
@@ -3535,6 +3557,8 @@ export class Store {
       const privacy = options.privacy === undefined ? undefined : {
         ...(options.privacy.askScope === undefined ? {} : { ask_scope: options.privacy.askScope }),
         ...(options.privacy.cloudResults === undefined ? {} : { cloud_results: options.privacy.cloudResults }),
+        ...(options.privacy.allFiles === undefined ? {} : { all_files: options.privacy.allFiles }),
+        ...(options.privacy.askSensitive === undefined ? {} : { ask_sensitive: options.privacy.askSensitive }),
       }
       const result = await this.bridge.call('run_mode.set', {
         mode,
@@ -3560,6 +3584,25 @@ export class Store {
       return { ok: true }
     } catch (error) { this.patch({ runModeError: desktopError(error) }); return { ok: false } }
     finally { this.patch({ runModeSaving: false }) }
+  }
+
+  /** Keep folders from every cloud model, or open them again. In use from the next message on. */
+  async changePrivateFolders(change: { readonly add?: readonly string[]; readonly remove?: readonly string[] }): Promise<{ readonly ok: boolean }> {
+    if (this.frame.runModeSaving || this.frame.turnActive) return { ok: false }
+    this.patch({ runModeSaving: true, runModeError: '' })
+    try {
+      const result = await this.bridge.call('private_folders.set', { ...(change.add ? { add: change.add } : {}), ...(change.remove ? { remove: change.remove } : {}) })
+      if (result.ok === false) { this.patch({ runModeError: str(result.error) || 'The private folders could not be changed.' }); return { ok: false } }
+      this.patch({ runMode: runModeView(result) })
+      return { ok: true }
+    } catch (error) { this.patch({ runModeError: desktopError(error) }); return { ok: false } }
+    finally { this.patch({ runModeSaving: false }) }
+  }
+  async addPrivateFolder(): Promise<void> {
+    try {
+      const picked = await this.bridge.chooseFolder?.()
+      if (typeof picked === 'string' && picked) await this.changePrivateFolders({ add: [picked] })
+    } catch (error) { this.patch({ runModeError: desktopError(error) }) }
   }
 
   private setupThen(raw: unknown): Pick<LocalSetupView, 'then' | 'last'> {
@@ -3777,6 +3820,7 @@ export class Store {
     freshPreset: () => window.xerxes.freshPreset?.() ?? Promise.resolve(null),
     freshDraft: () => window.xerxes.freshDraft?.() ?? Promise.resolve(null),
     chooseWorkspace: () => window.xerxes.chooseWorkspace?.() ?? Promise.resolve(null),
+    chooseFolder: () => window.xerxes.chooseFolder?.() ?? Promise.reject(new Error('This version of the app cannot ask for a folder. Relaunch the updated app.')),
     useWorkspace: (dir, resumeSessionId) => window.xerxes.useWorkspace?.(dir, resumeSessionId) ?? Promise.resolve(null),
     getWorkspace: () => window.xerxes.getWorkspace?.() ?? Promise.resolve(''),
     getResumeSession: () => window.xerxes.getResumeSession?.() ?? Promise.resolve(null),
@@ -4660,7 +4704,7 @@ export class Store {
           return r && optionId ? [{ optionId, name: str(r.name) || optionId, kind: str(r.kind) || 'unknown', ...(warning ? { warning } : {}) }] : []
         })
         const allowPermanent = typeof payload.allow_permanent === 'boolean' ? payload.allow_permanent : options.length > 0 ? options.some(o => o.kind === 'allow_always') : undefined
-        const toolName = str(payload.tool_name) || str(payload.name)
+        const toolName = str(payload.tool_name) || str(payload.name), sensitive = sensitiveFilesView(payload.sensitive_files)
         this.enqueueInteraction({
             id, action: str(payload.action),
             ...(payload.tool_name === 'ExitPlanModeTool' && payload.can_delegate_plan === true && !this.isExternalAcpConnected() ? { canDelegatePlan: true, ...(str(payload.plan_id) ? { planId: str(payload.plan_id) } : {}) } : {}),
@@ -4668,7 +4712,7 @@ export class Store {
             ...(str(payload.tool_call_id) ? { toolCallId: str(payload.tool_call_id) } : {}), ...(toolName ? { toolName } : {}), ...(inputs ? { inputs } : {}),
             ...(str(payload.cwd) ? { cwd: str(payload.cwd) } : {}), ...(str(payload.reason) ? { reason: str(payload.reason) } : {}),
             ...(str(payload.permission_mode) ? { permissionMode: str(payload.permission_mode) } : {}), ...(allowPermanent !== undefined ? { allowPermanent } : {}),
-            ...(diff ? { diff } : {}), ...(diffs.length ? { diffs } : {}), ...(options.length ? { options } : {}),
+            ...(diff ? { diff } : {}), ...(diffs.length ? { diffs } : {}), ...(options.length ? { options } : {}), ...(sensitive ? { sensitive } : {}),
         })
         return
       }
@@ -4722,6 +4766,8 @@ export class Store {
         this.preparingSubmissions.delete(this.sessionKey)
         if (this.frame.planMode && this.agentText.trim()) this.capturePlan(this.agentText)
         this.agentText = ''; this.builder.finalize()
+        const madeFile = this.builder.pushFiles(payload.files).find(f => isPreviewable(f.path))?.path
+        this.builder.pushSent(payload.sent_to_cloud)
         const totals = this.changeTotals()
         if (totals.adds !== this.turnStartTotals.adds || totals.dels !== this.turnStartTotals.dels) this.builder.pushCheckpoint(this.turnCount, totals)
         const turnEndError = typeof payload.error === 'string' && payload.error.trim() ? payload.error.trim() : ''
@@ -4732,7 +4778,8 @@ export class Store {
         this.turnError = null; this.stopTick(); this.queue = []; this.pendingAgentCalls.clear(); this.activeMetricTools.clear()
         if (![...this.agentMembers.values()].some(m => m.status === 'working' && !m.backgroundTaskId)) this.stopFleetPoll()
         const elapsedSeconds = this.frame.turnStartedAt != null ? Math.max(this.frame.turnSeconds, Math.floor((Date.now() - this.frame.turnStartedAt) / 1000)) : this.frame.turnSeconds
-        this.patch({ turnActive: false, compacting: undefined, liveFocus: null, turnSeconds: elapsedSeconds, turnStartedAt: null, turnFailed: this.failure !== null, failed: this.failure, queue: this.queue, metricPhase: null, metricPhaseStartedAt: null, approval: null, question: null, waitingInteractions: [] })
+        const finished = payload.cancelled === true || this.failure ? this.frame.finished : { revision: (this.frame.finished?.revision ?? 0) + 1, sessionId: this.frame.currentId, ...(madeFile ? { path: madeFile } : {}) }
+        this.patch({ finished, turnActive: false, compacting: undefined, liveFocus: null, turnSeconds: elapsedSeconds, turnStartedAt: null, turnFailed: this.failure !== null, failed: this.failure, queue: this.queue, metricPhase: null, metricPhaseStartedAt: null, approval: null, question: null, waitingInteractions: [] })
         void this.refreshGoal(); this.refreshFleet(); this.loadSkillSuggestions(); this.loadCreatorTrace(); void this.refreshSessions(); return
       }
       case 'local_setup': {
@@ -4995,7 +5042,7 @@ export interface XerxesLike {
   getContextScope?(): Promise<string>; getContextHost?(): Promise<string | null>; getContexts?(): Promise<WorkspaceContext[]>
   activateContext?(id: number, sessionId?: string): Promise<void>
   call(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>
-  chooseWorkspace?(): Promise<unknown>; getWorkspaceDirectories?(): Promise<string[]>; removeWorkspace?(dir: string): Promise<string[]>; restoreWorkspace?(dir: string): Promise<string[]>
+  chooseWorkspace?(): Promise<unknown>; chooseFolder?(): Promise<unknown>; getWorkspaceDirectories?(): Promise<string[]>; removeWorkspace?(dir: string): Promise<string[]>; restoreWorkspace?(dir: string): Promise<string[]>
   remote?(action: string, params?: Record<string, unknown>): Promise<unknown>
   openWorkspaceWindow?(dir?: string, resumeSessionId?: string, options?: WorkspaceWindowOptions): Promise<unknown>
   freshDraft?(): Promise<FreshDraft | null>

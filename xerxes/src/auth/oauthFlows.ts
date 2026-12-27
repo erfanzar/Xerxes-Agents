@@ -9,7 +9,8 @@ import { asRecord, finiteNumber } from '../core/parse.js'
 import { xerxesHome as defaultXerxesHome } from '../daemon/paths.js'
 
 export type OAuthFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
-export interface OAuthFlowCredential { access: string; refresh: string; expires: number; scope?: string }
+/** `email`: the account someone signed in to, when the provider said, so the app can show which one it uses. */
+export interface OAuthFlowCredential { access: string; refresh: string; expires: number; scope?: string; email?: string }
 export type DeviceCodePollResult<T> =
   | { status: 'pending' } | { status: 'slow_down'; intervalSeconds?: number }
   | { status: 'failed'; message: string } | { status: 'complete'; value: T }
@@ -123,12 +124,13 @@ export async function postFormRequest(
   finally { deadline?.dispose() }
 }
 
+const CALLBACK_PAGE_GRACE_MS = 2_000
+
 export interface LoopbackCallbackOptions<T> {
   readonly hostname?: string
   readonly port: number
   readonly timeoutMs: number
   readonly signal?: AbortSignal
-  readonly forceStop?: boolean
   readonly onTimeout: () => Error
   readonly onAbort: () => Error
   readonly onBound?: (port: number) => void
@@ -145,21 +147,29 @@ export function runLoopbackCallback<T>(options: LoopbackCallbackOptions<T>): {
   let resolveRes!: (value: T) => void, rejectRes!: (error: Error) => void, settled = false
   const result = new Promise<T>((res, rej) => { resolveRes = res; rejectRes = rej })
   let timer: ReturnType<typeof setTimeout> | undefined
+  let closed = false
   const onAbort = () => finish(undefined, options.onAbort())
-  const close = () => {
+  // The port is given up at once either way. The browser that brought the answer is still waiting for its page,
+  // so that connection is only cut once there has been time to send it.
+  const stop = (answering: boolean) => {
+    if (closed) return
+    closed = true
     if (timer !== undefined) clearTimeout(timer)
     options.signal?.removeEventListener('abort', onAbort)
-    void server.stop(options.forceStop ?? true)
+    void server.stop(!answering)
+    if (answering) setTimeout(() => void server.stop(true), CALLBACK_PAGE_GRACE_MS).unref?.()
   }
-  const finish = (value: T | undefined, error?: Error) => {
+  const close = () => stop(false)
+  const settle = (value: T | undefined, error: Error | undefined, answering: boolean) => {
     if (settled) return
-    settled = true; close()
+    settled = true; stop(answering)
     if (error) rejectRes(error); else resolveRes(value as T)
   }
+  const finish = (value: T | undefined, error?: Error) => settle(value, error, false)
   const server = Bun.serve({
     hostname: options.hostname ?? '127.0.0.1',
     port: options.port,
-    fetch: req => options.fetch(req, finish),
+    fetch: req => options.fetch(req, (value, error) => settle(value, error, true)),
   })
   const port = Number(server.url.port) || options.port
   timer = setTimeout(() => finish(undefined, options.onTimeout()), options.timeoutMs)
@@ -202,8 +212,8 @@ export function parseFlowCredential(record: Record<string, unknown>, requireRefr
   const access = stringField(record, 'access'), refresh = stringField(record, 'refresh')
   const expires = typeof record.expires === 'number' ? record.expires : undefined
   if (!access || (requireRefresh && !refresh) || expires === undefined) return undefined
-  const scope = stringField(record, 'scope')
-  return { access, refresh: refresh ?? '', expires, ...(scope ? { scope } : {}) }
+  const scope = stringField(record, 'scope'), email = stringField(record, 'email')
+  return { access, refresh: refresh ?? '', expires, ...(scope ? { scope } : {}), ...(email ? { email } : {}) }
 }
 
 export async function readOAuthCredentialFile<T = OAuthFlowCredential>(

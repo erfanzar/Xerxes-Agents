@@ -46,11 +46,12 @@ import { InMemoryDaemonRuntime, type DaemonSession } from '../daemon/runtime.js'
 import { nativeHarnessMode } from '../daemon/harnessMode.js'
 import { runtimeConnection, runtimePermissionMode, thinkingDefaults } from '../daemon/runtimeConnection.js'
 import { compactionCompletionPort, DaemonServer } from '../daemon/server.js'
-import { BoundaryRegistry, createOutboundGateFactory, createSessionBoundaryFactory } from '../daemon/sessionBoundary.js'
+import { BoundaryRegistry, chatAgent, createOutboundGateFactory, createSessionBoundaryFactory, readPrivateFolder } from '../daemon/sessionBoundary.js'
 import { agentProvider, profileAcceptsModel, sessionProvider } from '../daemon/sessionProvider.js'
 import { daemonBuildIdForEntry } from '../daemon/sourceBuild.js'
 import { runStorageHygiene } from '../daemon/storageHygiene.js'
 import { DaemonSubagentEventBus } from '../daemon/subagentEvents.js'
+import { PrivateWait } from '../daemon/privateWait.js'
 import { createNativeSubagentHost, subagentRetryWirePayload, type NativeSubagentHostOptions } from '../daemon/subagentHost.js'
 import { resolveSubagentRetryRequest } from '../daemon/subagentRetryOwnership.js'
 import { DaemonSwarmHost } from '../daemon/swarmHost.js'
@@ -64,6 +65,7 @@ import { DeclarativeToolForge } from '../extensions/declarativeForge.js'
 import { ManagedPlugins } from '../extensions/managedPlugins.js'
 import { SkillRegistry } from '../extensions/skills.js'
 import { recordTrustedSkillContent } from '../extensions/skillsGuard.js'
+import { provideSkillCommand } from '../skills/skillCommand.js'
 import { workspaceShellHooks } from '../extensions/workspaceHooks.js'
 import { maintainClaudeCode } from '../llms/claudeCodeMaintenance.js'
 import { createLlmClient } from '../llms/client.js'
@@ -92,7 +94,8 @@ import { createRepoIdentityResolver } from '../memory/repoIdentity.js'
 import { BrowserManager, registerBrowserManagerTools } from '../operators/browser.js'
 import { PtySessionManager } from '../operators/pty.js'
 import { parseFailoverSettings } from '../runtime/accountFailover.js'
-import { bootstrap, bootstrapSubagentsForAgent } from '../runtime/bootstrap.js'
+import { isCodeProjectFolder } from '../runtime/objectiveGuard.js'
+import { bootstrap, bootstrapSubagentsForAgent, NO_PROJECT_CONTEXT } from '../runtime/bootstrap.js'
 import { ensureDaemonCompanionClis } from '../runtime/companionInstall.js'
 import { autoSetupCuaDriver, SCREEN_CONTROL_FILE, screenControlOn } from '../runtime/cuaDriverConfig.js'
 import { CUA_DRIVER_AUTO_INSTALL_ENV, setUpCuaDriver } from '../runtime/cuaDriverInstall.js'
@@ -123,7 +126,8 @@ import { TerminalMonitors } from '../runtime/terminalMonitors.js'
 import { TerminalRegistry } from '../runtime/terminalRegistry.js'
 import { nativeWebSocketMonitorSource } from '../runtime/websocketMonitorSource.js'
 import { parseAutoReviewConfig } from '../security/autoReview.js'
-import { deriveDataTrust, parseDataBoundaryConfig } from '../security/dataBoundary.js'
+import { boundaryPermissionPort, deriveDataTrust, parseDataBoundaryConfig } from '../security/dataBoundary.js'
+import { setRunBoundary } from '../security/runBoundary.js'
 import { DaemonTranscriptStore } from '../session/daemonTranscript.js'
 import { ComputerUseGate, DEFAULT_PERMISSION_MODE } from '../streaming/permissions.js'
 import { bridgeDurableTaskLifecycle } from '../tasks/durableTaskBridge.js'
@@ -282,6 +286,17 @@ export function prepareDaemonRuntimeState(
     disposeOwner: async (owner: string) => { await Promise.all([backgroundCommands.disposeOwner(owner), ptySessions.disposeOwner(owner)]) },
   }
   const subagentHosts = new Map<string, ReturnType<typeof createNativeSubagentHost>>(), boundaryRegistry = new BoundaryRegistry()
+  const privateWait = interactions && new PrivateWait({
+    running: chat => [...subagentHosts.values()].flatMap(h => h.privateWork(chat)),
+    finished: ids => Promise.all([...subagentHosts.values()].map(h => { const own = ids.filter(id => h.manager.listTasks().some(t => t.id === id)); return own.length ? h.managerPort.wait(own, 86_400_000) : undefined })),
+    ask: (chat, question, signal) => interactions.ask(chat, { ...question, withdrawable: true }, signal),
+    lend: (chat, files) => { const session = findSession(chat); if (session) boundaryRegistry.boundaryFor(session.cwd, liveRuntime)?.lend(files, chatAgent(chat)) },
+    stop: id => { for (const h of subagentHosts.values()) if (h.manager.cancel(id)) return },
+    turnOf: chat => findSession(chat)?.activeTurnId,
+    reportError: error => console.error(`Offering a choice about a private step failed: ${errorMessage(error)}`),
+  })
+  // The settings in force now. A chat still at work under older ones must not put those back for the others in its folder.
+  let liveRuntime: Record<string, unknown> = { ...config.runtime }
   const promptSnapshots = new SessionPromptSnapshots(), computerUseHost = new MacOSComputerUseHost()
   const screenConsent = new ComputerUseConsentStore(join(home, SCREEN_CONTROL_FILE))
   const computerUseGate = new ComputerUseGate(() => screenConsent.read())
@@ -387,7 +402,7 @@ export function prepareDaemonRuntimeState(
       ...(connection.reasoningEffort ? { reasoningEffort: connection.reasoningEffort } : {}), ...(resources.skillRegistry ? { skillRegistry: resources.skillRegistry } : {}),
       ...(host.remoteProviderBindings ? { resolveSourceClient: (id, m, p) => host.remoteProviderBindings!.sourceClient(requireSource(id), m, p) } : {}),
       resolveSourceProvider: (id, m) => { const s = requireSource(id); return !s.metadata.provider_profile && hasGlobalOverride ? undefined : agentProvider(profileStore, s, m)?.name },
-      resolveSourceWorkspace: id => requireSource(id).cwd, dataBoundaryFor: r => boundaryRegistry.boundaryFor(r, mergedRuntime),
+      resolveSourceWorkspace: id => requireSource(id).cwd, dataBoundaryFor: r => boundaryRegistry.boundaryFor(r, liveRuntime),
       trustOfProfile: p => deriveDataTrust((p ? profileStore.get(p) : undefined) ?? (connection.baseUrl ? { base_url: connection.baseUrl } : undefined)),
       sourceTrust: id => { const s = findSession(id); return s ? sessionDataTrust(s) : 'cloud' }, staysLocal: id => { const s = findSession(id); return s !== undefined && staysLocal(s) }, runSafetyFor: (id, f) => runSafetyRegistry.forSession(id, f),
       restoreModelCallScopes: snap => restoreRecoveredModelCallScopes(snap.modelCallBindings, snap.sourceAgentId, { readSession: findSession, ledger: host.goalTokenLedger, ownerId: host.goalTokenOwner }),
@@ -408,7 +423,7 @@ export function prepareDaemonRuntimeState(
     registerClaudeAgentTools(tools, {
       availableAgents: bootstrapSubagentsForAgent(agentDefinitions),
       intelligence: new AgentSettingsStore(join(home, 'daemon', 'agent-settings.sqlite')).read().settings ?? parseAgentIntelligenceConfig(config.runtime.agent_intelligence),
-      backgroundAgents: subagentHost.turnCoordinator, manager: subagentHost.managerPort, workflowPreflight: workflowPreflightPorts(profileStore, wsRoot),
+      ...(privateWait ? { privateWait } : {}), backgroundAgents: subagentHost.turnCoordinator, manager: subagentHost.managerPort, workflowPreflight: workflowPreflightPorts(profileStore, wsRoot),
       estimateCostUsd: (model, usage, providerProfile) => {
         const profile = providerProfile ? profileStore.get(providerProfile) : undefined, rep = profile?.model_capabilities?.[model]?.cost
         return calcCost(model, usage.input, usage.output, {
@@ -463,11 +478,11 @@ export function prepareDaemonRuntimeState(
       },
       providerOverrides: { ...(connection.provider ? { provider: connection.provider } : {}), ...(connection.baseUrl ? { base_url: connection.baseUrl } : {}) },
       agentDefinitions, agentMemory: s => memoryForProject(projectRootFor(s)), agentSelfMemory: s => getAgentSelfMemory(s.agentId, projectRootFor(s)),
-      bootstrapSystemPrompt: ({ agentId, session, model, tools: rt }) => bootstrap({ cwd: session.cwd, ...(resources.skillRegistry?.markdownIndex() ? { skills: resources.skillRegistry.markdownIndex() } : {}), model, subagents: bootstrapSubagentsForAgent(agentDefinitions, agentId), ...(rt === undefined ? {} : { tools: rt }) }).then(r => r.systemPrompt),
+      bootstrapSystemPrompt: ({ agentId, session, model, tools: rt, privateWorkspace }) => bootstrap({ cwd: session.cwd, documentFolder: !isCodeProjectFolder(session.cwd), ...(privateWorkspace ? NO_PROJECT_CONTEXT : {}), ...(resources.skillRegistry?.markdownIndex() ? { skills: resources.skillRegistry.markdownIndex() } : {}), model, subagents: bootstrapSubagentsForAgent(agentDefinitions, agentId), ...(rt === undefined ? {} : { tools: rt }) }).then(r => r.systemPrompt),
       llm, hookRunnerForSession: s => hooksForWorkspace(s.cwd), runSafetyForSession: (s, f) => runSafetyRegistry.forSession(s.id, f),
       recoverEngineFor: systemEngineRecoveryFor(config.runtime, process.env), replyBudgetFor: c => resolveReplyBudget(mergedRuntime, c),
       autoReviewFor: () => parseAutoReviewConfig((mergedRuntime as Record<string, unknown>).auto_review),
-      dataBoundaryForSession: createSessionBoundaryFactory<DaemonSession>({ runtime: () => mergedRuntime, trustOf: sessionDataTrust, registry: boundaryRegistry }),
+      dataBoundaryForSession: createSessionBoundaryFactory<DaemonSession>({ runtime: () => liveRuntime, trustOf: sessionDataTrust, registry: boundaryRegistry }),
       maxNetworkRetries: daemonMaxNetworkRetries,
       promptProfileForSession: (s, turn) => nativeHarnessMode(s, {
         profiles: profileStore, defaultModel: connection.model, hasGlobalOverride, runtime: mergedRuntime, env: process.env, turn,
@@ -479,7 +494,7 @@ export function prepareDaemonRuntimeState(
         ...(interactions ? { approve: outboundApprovalPort((sid, q, sig) => interactions.ask(sid, q, sig)) } : {}),
       }),
       routeForSession: createTurnRouter<DaemonSession>({ runtime: () => mergedRuntime, profiles: profileStore, boundaryMode: s => parseDataBoundaryConfig(mergedRuntime, process.env, { root: s.cwd }).mode, buildProvider: (p, m) => providerRouteFor(p, m, 'route') }),
-      escalationForSession: createEscalationFactory<DaemonSession>({ runtime: () => mergedRuntime, boundaryMode: s => parseDataBoundaryConfig(mergedRuntime, process.env, { root: s.cwd }).mode, advisorAvailable: () => advisorRegistered, defaultMode: s => defaultEscalationMode({ runtime: mergedRuntime, env: process.env, model: s.model || connection.model, local: () => sessionDataTrust(s) === 'local' }) }),
+      escalationForSession: createEscalationFactory<DaemonSession>({ runtime: () => mergedRuntime, boundaryMode: s => parseDataBoundaryConfig(mergedRuntime, process.env, { root: s.cwd }).mode, touchesPrivate: s => readPrivateFolder(boundaryRegistry.boundaryFor(s.cwd, liveRuntime), s.id), advisorAvailable: () => advisorRegistered, defaultMode: s => defaultEscalationMode({ runtime: mergedRuntime, env: process.env, model: s.model || connection.model, local: () => sessionDataTrust(s) === 'local' }) }),
       ...(advisorRegistered ? { consultAdvisor: (s, req, sig) => tools.execute({ id: `escalation-advisor-${crypto.randomUUID()}`, type: 'function', function: { name: 'AskAdvisor', arguments: { question: req.question, context: req.context, kind: 'answer' } } }, { agentId: s.agentId, metadata: s.metadata, sessionId: s.id }, sig) } : {}),
       ...(fallbackModel === undefined ? {} : { fallbackModel, createLlmForModel: c => createLlmClient(c, baseClientSpec, accountOptions) }),
       ...(connection.maxTokens === undefined ? {} : { maxTokens: connection.maxTokens }),
@@ -521,7 +536,8 @@ export function prepareDaemonRuntimeState(
       ...(computerUseTool === undefined ? {} : { computerUseGate }),
     })
   }
-  const runnerFactory = (settings: Readonly<Record<string, unknown>>) => host.workspaces
+  setRunBoundary(cwd => { const boundary = boundaryRegistry.boundaryFor(cwd, liveRuntime); return boundary && boundaryPermissionPort(boundary, () => 'cloud') })
+  const runnerFactory = (settings: Readonly<Record<string, unknown>>) => (liveRuntime = { ...config.runtime, ...settings }, host.workspaces)
     ? new WorkspaceTurnRunner(host.workspaces, (cwd, res) => createWorkspaceRunner(settings, cwd, res))
     : createWorkspaceRunner(settings, workspaceRoot, { skillRegistry: host.skillRegistry ?? new SkillRegistry(), mcpManager: host.mcpManager ?? new MCPManager(), agentPresetRoster: host.agentPresetRoster ?? new AgentPresetRoster({ projectDirectory: workspaceRoot }) })
   return {
@@ -587,6 +603,8 @@ export async function runDaemonProcess(
   let personalization: ReturnType<typeof desktopPersonalization>
   try {
     const home = xerxesHome(), remoteProviderBindings = new RemoteProviderBindings(), profileStore = new ProfileStore()
+    void provideSkillCommand({ home, env: process.env, platform: process.platform, bun: process.execPath, entry: resolve(entryDir, entryFile) })
+      .catch(e => console.error(`The xerxes skill command is not available to skills: ${errorMessage(e)}`))
     const interactions = createProductionInteractionBoard({ onApprovalStoreError: e => console.error(`Could not persist approval decision: ${errorMessage(e)}`) })
     const browserManager = new BrowserManager()
     const workspaces = new DaemonWorkspaces({

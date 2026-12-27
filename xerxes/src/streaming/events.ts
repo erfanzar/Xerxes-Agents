@@ -4,6 +4,7 @@
 import type { JsonObject, ToolCall } from '../types/toolCalls.js'
 import type { TokenUsage } from '../llms/client.js'
 import type { ChatMessage } from '../types/messages.js'
+import type { SensitiveAsk } from '../security/sensitiveAccess.js'
 
 export interface AgentState {
   apiCallsComplete: boolean
@@ -31,6 +32,8 @@ export interface ToolExecutionRecord {
 
 export interface PermissionRequest {
   readonly description: string
+  /** The question is whether a cloud model may read these files, and not whether the tool may run. */
+  readonly sensitive?: SensitiveAsk
   readonly inputs: JsonObject
   readonly requestId: string
   readonly toolCall: ToolCall

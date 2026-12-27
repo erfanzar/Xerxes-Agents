@@ -37,7 +37,7 @@ test('Desktop Settings orients the current section in both the rail and breadcru
 test('General offers a single keyboard stop for each named appearance group', () => {
   const general = renderSettings('general')
   const groups = [...general.matchAll(/<div class="seg" role="radiogroup" aria-labelledby="([^"]+)">(.+?)<\/div>/g)]
-  expect(groups.map(g => g[1])).toEqual(['theme-label', 'ui-font-size', 'style-label', 'sidebar-layout', 'ui-scale', 'session-density'])
+  expect(groups.map(g => g[1])).toEqual(['theme-label', 'ui-font-size', 'style-label', 'chat-grouping-setting', 'ui-scale', 'session-density'])
   for (const [, id, options] of groups) {
     expect(general).toContain('id="' + id + '"')
     expect(options?.match(/tabindex="0"/g)).toHaveLength(1)

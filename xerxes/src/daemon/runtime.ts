@@ -42,6 +42,8 @@ import type { XerxesActor } from '../types/messages.js';
 import { applyInteractionRecords, authorSummary } from './collaboration.js';
 import { resolveProjectDirectory, xerxesHome } from './paths.js';
 import type { DaemonInteractionBoard } from './interactions.js';
+import type { MadeFile } from '../client/madeFiles.js';
+import { sentToCloud } from '../client/sentToCloud.js';
 import { claimDirectSubagentConversation, isSubagentConversationActive } from './subagentConversations.js';
 
 export type CodeCompletionRequest = PythonCompletionRequest;
@@ -190,6 +192,8 @@ export interface TurnRunner {
   attachSwarmHooks?(hooks: RuntimeSwarmHooks): void;
   defaultLlmClient?(): LlmClient | undefined;
   liveMessages?(session: DaemonSession): readonly RawMessage[] | undefined;
+  /** Whether this file's contents may go into a message for the chat's model; private files stay here when that is a cloud model. */
+  mayAttachFile?(session: DaemonSession, path: string): boolean | 'ask' | Promise<boolean | 'ask'>;
   readonly managesSessionState?: boolean;
   dropSession?(sessionId: string): void;
   dropWorkspace?(cwd: string): void;
@@ -291,6 +295,7 @@ export interface DaemonRuntime {
   sessionById?(sessionId: string): DaemonSession | undefined;
   evictIdleSessions?(options?: { readonly maxLoaded?: number; readonly isPinned?: (session: DaemonSession) => boolean }): Promise<readonly string[]>;
   toolInventory?(sessionKey: string): readonly RuntimeToolInventoryEntry[] | undefined;
+  mayAttachFile?(session: DaemonSession, path: string): boolean | 'ask' | Promise<boolean | 'ask'>;
   attachSwarmHooks?(hooks: RuntimeSwarmHooks): void;
   defaultLlmClient?(): LlmClient | undefined;
   inspectHooks?(sessionKey: string): WorkspaceHookInspection | undefined;
@@ -331,6 +336,8 @@ export interface InMemoryDaemonRuntimeOptions {
   readonly liveSubagentIds?: () => readonly string[];
   readonly refreshSubagents?: (session: DaemonSession) => void;
   readonly runningSubagents?: (sessionId: string) => number;
+  /** Stop also ends this chat's agents on the model of this computer, which can do one thing at a time. */
+  readonly stopLocalSubagents?: (sessionId: string) => number;
   readonly subagentRetry?: (request: SubagentRetryRequest) => Promise<SubagentRetryResult>;
   readonly subagentSteer?: (request: { sessionKey: string; task: string; message: string }) => Promise<{ ok: boolean; delivered?: boolean; error?: string }>;
   readonly subagentInterrupt?: (request: { sessionKey: string; task?: string }) => Promise<{ ok: boolean; found?: boolean; interrupted?: number; error?: string }>;
@@ -354,6 +361,8 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
   private readonly runtimeSettings: JsonRpcPayload;
   private readonly sessions = new Map<string, DaemonSession>();
   private readonly sessionsById = new Map<string, DaemonSession>();
+  /** When each chat's last turn ended, so a turn a helper's report started also shows what the helper made in between. */
+  private readonly turnEndedAt = new Map<string, number>();
   private readonly sessionLastTouched = new Map<string, number>();
   private touchCounter = 0;
   private readonly maxLoadedSessions: number;
@@ -435,6 +444,10 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
       disarmGoal(session.id);
     }
     controller.abort(new Error('Turn cancelled'));
+    if (session) {
+      try { this.options.stopLocalSubagents?.(session.id); }
+      catch (error) { console.error(`Stopping the local agents of session '${session.id}' failed: ${errorMessage(error)}`); }
+    }
     return true;
   }
 
@@ -963,6 +976,8 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
     const session = this.sessionStatus(sessionKey);
     return session && this.options.formatCode ? this.options.formatCode(session.cwd, request, signal) : undefined;
   }
+  mayAttachFile(session: DaemonSession, path: string): boolean | 'ask' | Promise<boolean | 'ask'> { return this.turnRunner.mayAttachFile?.(session, path) ?? true; }
+
   toolInventory(sessionKey: string): readonly RuntimeToolInventoryEntry[] | undefined {
     const session = this.sessionStatus(sessionKey);
     return session ? (this.inFlightTurnRunners.get(session.id) ?? this.turnRunner).toolInventory?.(session) : undefined;
@@ -1083,6 +1098,8 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
     const assistantParts: string[] = [];
     const thinkingParts: string[] = [];
     let outcomeReason: TurnOutcomeReason | undefined;
+    let usedTools = false;
+    const turnStartedAt = Date.now();
     const turnCountBefore = session.turnCount;
     const displayText = options.displayText?.trim() || text;
     session.inflightUser = displayText;
@@ -1091,11 +1108,12 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
     delete session.inflightSteers; delete session.inflightThinking; delete session.inflightTools; delete session.inflightTodoResult;
 
     const emitSessionEvent = (event: DaemonEvent): void => {
+      if (event.type === 'tool_call') usedTools = true;
       if (event.type === 'status_update') outcomeReason = turnOutcomeReason(event.payload.stop_reason) ?? outcomeReason;
       recordInflightTrail(session, event);
       emit({ ...event, payload: { ...event.payload, session_id: session.id } });
     };
-    const processed = await (await import('./atMentions.js')).processAtMentions(text, session.cwd);
+    const processed = await (await import('./atMentions.js')).processAtMentions(text, session.cwd, undefined, path => this.mayAttachFile(session, path));
     if (controller.signal.aborted) {
       session.status = 'idle'; session.activeTurnId = ''; session.lastActive = Date.now();
       emitSessionEvent({ type: 'turn_end', payload: { cancelled: true } });
@@ -1186,6 +1204,9 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
       }
       if (lastMessage && outcomeReason) lastMessage.turn_outcome = { version: 1, reason: outcomeReason, turn_id: session.activeTurnId };
       const outcome = outcomeReason;
+      const madeFiles = usedTools || options.origin === 'agent' ? await this.madeFilesOf(session, turnStartedAt, options.origin === 'agent') : [];
+      const sent = usedTools ? sentToCloud(session.messages.slice(session.messages.findLastIndex(m => m.role === 'user' && m.origin !== 'harness') + 1)) : [];
+      this.turnEndedAt.set(session.id, Date.now());
       session.status = 'idle'; session.activeTurnId = ''; session.lastActive = Date.now();
       const withRecords = applyInteractionRecords(session.messages, session.metadata);
       if (withRecords !== session.messages) session.messages = [...withRecords];
@@ -1208,7 +1229,7 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
       session.metadata.last_message_at = new Date(session.lastActive).toISOString();
       try { await this.saveSession(session); }
       catch (error) { emitSessionEvent({ type: 'notification', payload: { level: 'error', message: `Could not save session: ${errorMessage(error)}` } }); }
-      emitSessionEvent({ type: 'turn_end', payload: { cancelled: outcome ? outcome === 'aborted' : controller.signal.aborted, ...(outcome ? { stop_reason: outcome } : {}) } });
+      emitSessionEvent({ type: 'turn_end', payload: { cancelled: outcome ? outcome === 'aborted' : controller.signal.aborted, ...(outcome ? { stop_reason: outcome } : {}), ...(madeFiles.length ? { files: madeFiles } : {}), ...(sent.length ? { sent_to_cloud: sent } : {}) } });
       if (this.pendingDefaultSessions.delete(sessionKey)) this.applyDefaultSettings(session);
       delete session.inflightUser; delete session.inflightSteers; delete session.inflightAssistant;
       delete session.inflightStartedAt; delete session.inflightThinking; delete session.inflightTools; delete session.inflightTodoResult;
@@ -1231,6 +1252,21 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
         try { start(); } catch (error) { console.error('Post-turn work failed:', errorMessage(error)); }
       }
     }
+  }
+
+  /** The documents this turn made or changed. Showing them is a courtesy, so a failure here never fails the turn. */
+  private async madeFilesOf(session: DaemonSession, startedAt: number, afterHelpers: boolean): Promise<readonly MadeFile[]> {
+    try {
+      const { findMadeFiles, madeFilesByTurn, withMadeFiles } = await import('./madeFiles.js');
+      const since = afterHelpers ? Math.min(startedAt, this.turnEndedAt.get(session.id) ?? startedAt) : startedAt;
+      const start = session.messages.findLastIndex(m => m.role === 'user' && m.origin !== 'harness');
+      const shared = [...this.sessions.values()].some(s => s !== session && s.cwd === session.cwd && (s.status === 'working' || s.lastActive >= since));
+      const shown = new Map([...madeFilesByTurn(session.metadata).values()].flat().map(f => [f.path, f.modified_at]));
+      const found = await findMadeFiles({ cwd: session.cwd, since, messages: session.messages.slice(Math.max(0, start)), shared: shared || since < startedAt, known: new Set(shown.keys()) });
+      const files = found.filter(f => shown.get(f.path) !== f.modified_at);
+      if (files.length && session.activeTurnId) withMadeFiles(session.metadata, session.activeTurnId, files);
+      return files;
+    } catch (error) { console.error(`Listing the files of session '${session.id}' failed: ${errorMessage(error)}`); return []; }
   }
 
   hasPendingSteer(sessionKey: string): boolean { return (this.steerQueues.get(sessionKey)?.length ?? 0) > 0; }

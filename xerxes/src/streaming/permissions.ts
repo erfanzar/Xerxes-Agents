@@ -68,7 +68,8 @@ export class ComputerUseGate {
       ...(board.isPending ? { isPending: (id: string) => board.isPending?.(id) === true } : {}),
       request: async (request, signal, revise) => {
         const call = request.toolCall
-        if (call.function.name !== 'computer_use') return board.request(request, signal, revise)
+        // Whether a cloud model may see something private is never answered by a grant to use the screen.
+        if (call.function.name !== 'computer_use' || request.sensitive) return board.request(request, signal, revise)
         const inputs = call.function.arguments
         this.grants.delete(inputs)
         const { enabled, epoch, autonomous } = this.read()
@@ -134,7 +135,7 @@ export const SAFE_TOOLS = new Set([
 
 const WRITING_TOOLS = new Set([
   'Write', 'WriteFile', 'write_file', 'Edit', 'FileEditTool', 'MultiEdit', 'AppendFile', 'ApplyPatchTool',
-  'NotebookEdit', 'NotebookEditTool', 'XlsxWriter', 'XlsxConvert', 'PdfWriter',
+  'NotebookEdit', 'NotebookEditTool', 'XlsxWriter', 'XlsxConvert', 'PdfWriter', 'PdfEditor', 'DocxWriter', 'SlidesWriter', 'OfficeEditor',
 ])
 
 export const PLAN_ACCEPT_ALL_TOOLS = new Set([

@@ -1,6 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { readMadeFiles, type MadeFile } from '../../client/madeFiles.js'
+import { readSentToCloud } from '../../client/sentToCloud.js'
 import { reflectionNotice, type ReflectionNotice } from './learning.js'
 import { deferredImageRef, isLegacyHarnessPrompt, transcriptContent } from './transcriptContent.js'
 import { harnessOriginOf, type AgentMember, type Block, type QueueItem, type ToolContentBlock, type ToolDiffEntry, type ToolItem, type TranscriptImage } from './types.js'
@@ -641,6 +643,19 @@ export class BlockBuilder {
     this.invalidateSnapshot()
   }
 
+  /** The documents the reply made, shown under it. */
+  pushFiles(value: unknown): readonly MadeFile[] {
+    const files = readMadeFiles(value)
+    if (files.length) { this.finalize(); this.appendBlock({ kind: 'files', id: this.nextId(), files }); this.invalidateSnapshot() }
+    return files
+  }
+
+  /** What the cloud model got from private files during the reply, shown under it. */
+  pushSent(value: unknown): void {
+    const sent = readSentToCloud(value)
+    if (sent.length) { this.finalize(); this.appendBlock({ kind: 'sent', id: this.nextId(), sent }); this.invalidateSnapshot() }
+  }
+
   snapshot(turnActive: boolean): readonly Block[] {
     if (this.cachedSnapshot !== null && this.cachedSnapshotActive === turnActive) return this.cachedSnapshot
     if (!turnActive) { this.blocksExposed = true; this.cachedSnapshot = this.blocks; this.cachedSnapshotActive = false; return this.blocks }
@@ -750,7 +765,8 @@ function storedResultFields(stored: Record<string, unknown> | null | undefined):
     ...storedMetaFields(stored),
     ...(typeof stored.artifact_id === 'string' && stored.artifact_id ? { artifact_id: stored.artifact_id } : {}),
     ...(typeof stored.durationMs === 'number' ? { duration_ms: stored.durationMs } : {}),
-    ...(stored.permitted === false ? { error: typeof stored.result === 'string' ? stored.result : 'Tool permission denied' } : {}),
+    // Without its own result the refusal is in the tool message, where `toolFailureText` finds it.
+    ...(stored.permitted === false ? typeof stored.result === 'string' ? { error: stored.result } : { permitted: false } : {}),
     ...(typeof stored.error === 'string' && stored.error ? { error: stored.error } : {}),
   }
 }
@@ -801,6 +817,8 @@ export function blocksFromStoredMessages(messages: unknown, hydration: StoredHyd
       executionIndex += 1; continue
     }
     flushDeferredText()
+    if (record.made_files !== undefined) { builder.pushFiles(record.made_files); continue }
+    if (record.sent_to_cloud !== undefined) { builder.pushSent(record.sent_to_cloud); continue }
 
     const turnThinking = role === 'assistant' ? (nonEmptyStr(record.thinking) ? (record.thinking as string) : thinking[assistantIndex]) : undefined
     if (role === 'assistant') assistantIndex += 1

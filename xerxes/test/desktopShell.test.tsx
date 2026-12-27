@@ -39,7 +39,7 @@ const renderRail = (snap: Snapshot): string => htmlOf(createElement(DesktopRail,
 test('provider configuration failures retain their error and expose a settings action', () => {
   for (const error of ['Authentication failed: invalid credential', 'Certificate verification failed']) {
     const html = render(snapshot({ failed: { error, turn: 2, lastUser: 'Continue the task' } }))
-    expectMarkupContainsAll(html, [error, 'Provider settings'])
+    expectMarkupContainsAll(html, [error, 'Fix connection'])
     expect(html).toMatch(/<button class="btn"[^>]*>.*?Retry<\/button>/)
   }
 })

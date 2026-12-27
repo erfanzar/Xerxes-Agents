@@ -25,7 +25,7 @@ import {
 import type { ContextMessage } from '../context/compressor.js'
 import { ValidationError } from '../core/errors.js'
 import type { ToolExecutor } from '../executors/toolRegistry.js'
-import type { LlmClient } from '../llms/client.js'
+import type { LlmClient, TokenUsage } from '../llms/client.js'
 import type { RecoverEngine } from '../local/engineRecovery.js'
 import { withCapturedModelCallScopes, type ModelCallScope } from '../llms/callBudget.js'
 import { effectiveContextLimit } from '../llms/providerRegistry.js'
@@ -36,7 +36,8 @@ import type {
   SpawnedAgentSnapshot,
   SpawnedAgentStatus,
 } from '../operators/subagents.js'
-import { bootstrap, bootstrapSubagentsForAgent } from '../runtime/bootstrap.js'
+import { bootstrap, bootstrapSubagentsForAgent, NO_PROJECT_CONTEXT } from '../runtime/bootstrap.js'
+import { isCodeProjectFolder } from '../runtime/objectiveGuard.js'
 import { buildLeanSystemPrompt, leanLoadedToolNames, leanToolSurface, localDay, readLeanProjectInstructions } from '../runtime/leanPrompt.js'
 import { skillPromptSection, type SkillRegistry } from '../extensions/skills.js'
 import type { RunHistory } from '../runtime/runHistory.js'
@@ -69,7 +70,10 @@ import { recordModelUsage } from '../runtime/modelUsageLedger.js'
 import type { RunSafety } from '../runtime/runSafety.js'
 import type { DataTrust } from '../security/boundaryTypes.js'
 import { subagentBoundaryPort, type DataBoundary } from '../security/dataBoundary.js'
+import { chatAgent } from './sessionBoundary.js'
 import { isGoogleToolName, runAsDelegate } from '../mcp/googleIsolation.js'
+import type { PrivateWork } from './privateWait.js'
+import { filesNamedIn, helperStart, PRIVATE_HELPER_MAX_STEPS, PRIVATE_HELPER_REPLY_BUDGET, PRIVATE_HELPER_THINKING, privateHelperPrompt, privateHelperTools, startingWith } from './privateHelper.js'
 
 export type { SubagentRetryOptions } from '../agents/subagentManager.js'
 
@@ -138,6 +142,10 @@ export interface NativeSubagentHost {
   invalidateAll(): number
   cancelSource(sourceAgentId: string): number
   interruptSource(sourceAgentId: string): number
+  /** Stops only the agents of this chat that run on a model of this computer: there is one such model, and the next request waits for it. */
+  interruptLocal(sourceAgentId: string): number
+  /** What this chat has the model of this computer do with private files right now. */
+  privateWork(sourceAgentId: string): readonly PrivateWork[]
   steer(task: string, message: string): boolean
   retry(task: string, options?: SubagentRetryOptions): Promise<SpawnedAgentSnapshot>
   reconfigure(options: NativeSubagentHostOptions): void
@@ -178,7 +186,7 @@ export function createNativeSubagentHost(options: NativeSubagentHostOptions): Na
 
   const conversations = new SubagentConversationPersistence(options.transcriptStore)
   const historySessionIds = new Map<string, string>()
-  const runningChildDepths = new Map<string, { readonly childDepth: number; readonly taskId: string }>()
+  const runningChildDepths = new Map<string, { readonly childDepth: number; readonly taskId: string }>(), privateWork = new Map<string, PrivateWork & { readonly source: string }>()
 
   const manager = new SubAgentManager({
     ...(routedWorktrees ? { worktree: routedWorktrees } : {}),
@@ -214,7 +222,7 @@ export function createNativeSubagentHost(options: NativeSubagentHostOptions): Na
       try {
         // Every child step (and any tool it reaches, even through a cached registry reference) runs as a delegate.
         const output = await runAsDelegate('subagent', () => runWithActiveSession({ cwd: request.worktree?.path ?? workspace }, () =>
-          runNativeSubagent(request, execConfig, conversations, historySessionIds.get(request.task.id), runningChildDepths)))
+          runNativeSubagent(request, execConfig, conversations, historySessionIds.get(request.task.id), runningChildDepths, privateWork)))
         request.cancelSignal.throwIfAborted()
         if (!output.content.trim()) throw new Error('Subagent completed without a final response')
         if (run) history?.finish(run.ownerSessionId, run.id, 'succeeded', { output: output.content })
@@ -255,6 +263,8 @@ export function createNativeSubagentHost(options: NativeSubagentHostOptions): Na
     invalidateAll: () => managerPort.invalidateAll(),
     cancelSource: sourceAgentId => managerPort.invalidateSource(sourceAgentId),
     interruptSource: sourceAgentId => managerPort.interruptSource(sourceAgentId),
+    interruptLocal: sourceAgentId => managerPort.interruptSource(sourceAgentId, task => options.trustOfProfile?.(task.providerProfile || undefined, task.model) === 'local'),
+    privateWork: sourceAgentId => [...privateWork.values()].filter(w => w.source === sourceAgentId),
     steer: (task, message) => managerPort.steer?.(task, message) ?? false,
     retry: (task, retryOptions) => managerPort.retry(task, retryOptions ?? {}),
     reconfigure(nextOptions) {
@@ -662,13 +672,13 @@ class RichSubagentManagerPort implements SpawnedAgentManagerPort {
     return source ? this.invalidateMatching((m, t) => (m?.sourceAgentId ?? (t.sourceId || undefined)) === source) : 0
   }
 
-  interruptSource(sourceAgentId: string): number {
+  interruptSource(sourceAgentId: string, only?: (task: SubAgentTask) => boolean): number {
     const source = sourceAgentId.trim()
     if (!source) return 0
     let cancelled = 0
     for (const task of this.manager.listTasks()) {
       const owner = this.handles.get(task.id)?.sourceAgentId ?? (task.sourceId || undefined)
-      if (owner === source && (task.status === 'pending' || task.status === 'running') && this.manager.cancel(task.id)) cancelled += 1
+      if (owner === source && (task.status === 'pending' || task.status === 'running') && (only === undefined || only(task)) && this.manager.cancel(task.id)) cancelled += 1
     }
     return cancelled
   }
@@ -859,7 +869,7 @@ class RecoverableSubagentManagerPort implements SpawnedAgentManagerPort {
 
   steer(handleId: string, message: string): boolean { return this.live.steer(handleId, message) }
   reconfigure(options: NativeSubagentHostOptions, generation: number): void { this.live.reconfigure(options, generation) }
-  interruptSource(sourceAgentId: string): number { return this.live.interruptSource(sourceAgentId) }
+  interruptSource(sourceAgentId: string, only?: (task: SubAgentTask) => boolean): number { return this.live.interruptSource(sourceAgentId, only) }
   invalidateHandlesExceeding(nextMode: PermissionMode): number { return this.live.invalidateHandlesExceeding(nextMode) }
 
   restoreSnapshots(snapshots: readonly SpawnedAgentSnapshot[]): number {
@@ -1016,6 +1026,7 @@ async function runNativeSubagent(
   conversations: SubagentConversationPersistence,
   persistedHistorySessionId: string | undefined,
   runningChildDepths: Map<string, { readonly childDepth: number; readonly taskId: string }>,
+  privateWork: Map<string, PrivateWork & { readonly source: string }>,
 ): Promise<{ readonly content: string }> {
   const model = request.task.model.trim() || stringConfig(request.config.model) || options.model
   const providerProfile = stringConfig(request.config.providerProfile)
@@ -1052,16 +1063,19 @@ async function runNativeSubagent(
         return permissionMode === 'auto' && DELEGATED_PROJECT_MEMORY_WRITES.has(req.toolCall.function.name) && req.inputs.scope === 'project' ? 'approve' : 'reject'
       } }
     : undefined
-  const lean = options.promptProfileFor?.(model) === 'lean'
   const policyTools = subagentTools(options.tools, request.config)
-  // Lean children get the shared core-plus-loaded surface; the catalog lists only tools their policy admits.
-  const leanSurface = lean ? leanToolSurface(policyTools, [], { userRequest: request.prompt }) : undefined
-  const tools = leanSurface ? leanSurface.tools : policyTools
   const cwd = request.worktree?.path || options.cwd
   const boundaryRoot = request.task.sourceId ? options.resolveSourceWorkspace?.(request.task.sourceId) ?? options.cwd : options.cwd
   const boundary = options.dataBoundaryFor?.(boundaryRoot)
   const childTrust: DataTrust = boundary ? options.trustOfProfile?.(usageProfile, model) ?? 'cloud' : 'local'
+  const notesStayHere = boundary?.wholeWorkspacePrivate === true && childTrust === 'cloud'
   const parentTrust: DataTrust = !boundary ? 'local' : !request.task.parentId && request.task.sourceId ? options.sourceTrust?.(request.task.sourceId) ?? 'cloud' : 'cloud'
+  // A cloud model leads and this agent does the part that stays here: a person waits on the slow model of this computer.
+  const privateHelper = boundary !== undefined && childTrust === 'local' && parentTrust === 'cloud'
+  const lean = !privateHelper && options.promptProfileFor?.(model) === 'lean'
+  // Lean children get the shared core-plus-loaded surface; the catalog lists only tools their policy admits.
+  const leanSurface = lean ? leanToolSurface(policyTools, [], { userRequest: request.prompt }) : undefined
+  const tools = privateHelper ? privateHelperTools(policyTools, request.prompt) : leanSurface ? leanSurface.tools : policyTools
   const runSafety = request.task.sourceId ? await options.runSafetyFor?.(request.task.sourceId, boundaryRoot) : undefined
   const forParent = (text: string): string => boundary
     ? boundary.filterSubagentResult(text, { childAgentId: request.task.id, childTrust, parentTrust, ...(request.task.parentId ? { parentAgentId: request.task.parentId } : {}) }).text
@@ -1096,7 +1110,14 @@ async function runNativeSubagent(
   const compactionInput: ChildCompactionRequest = { conversation, conversations, model, options, request, state }
   await compactChildConversation(compactionInput)
   runningChildDepths.set(request.task.id, { childDepth: request.depth, taskId: request.task.id })
+  const source = request.task.sourceId
+  if (privateHelper && source) {
+    const files = filesNamedIn(request.prompt, cwd).filter(file => boundary.keptFromCloud(resolve(cwd, file), chatAgent(source)))
+    privateWork.set(request.task.id, { id: request.task.id, title: request.task.title, startedAt: Date.now(), files, source })
+  }
 
+  const ownSteps = request.config._agentMaxTurns, maxSteps = typeof ownSteps === 'number' ? ownSteps : privateHelper ? PRIVATE_HELPER_MAX_STEPS : undefined
+  const start = privateHelper && options.toolExecutor ? helperStart(request.prompt, cwd, tools.map(t => t.function.name)) : undefined, userMessage = start?.message ?? request.prompt
   let output = ''
   const previousMessageCount = state.messages.length
   const previousTurnCount = state.turnCount
@@ -1113,11 +1134,15 @@ async function runNativeSubagent(
         if (!skill) throw new ValidationError('skills', `preloaded skill '${name}' is unavailable; inspect /skills diagnostics`, name)
         return skillPromptSection(skill)
       })
-      const basePrompt = lean
-        ? [buildLeanSystemPrompt({ cwd, model, date: localDay(new Date()), toolNames: tools.map(t => t.function.name), loadableToolNames: leanSurface?.loadableNames ?? [], projectInstructions: await readLeanProjectInstructions(cwd) }), request.systemPrompt].filter(Boolean).join('\n\n')
+      // An agent the person wrote keeps its own instructions; the built-in ones are about code, which this is not.
+      const ownPrompt = ['user', 'project', 'plugin'].includes(options.agentDefinitions.get(request.task.agentDefName ?? '')?.source ?? '') ? request.systemPrompt : ''
+      const basePrompt = privateHelper
+        ? [privateHelperPrompt({ cwd, date: localDay(new Date()), toolNames: tools.map(t => t.function.name) }), ownPrompt].filter(Boolean).join('\n\n')
+        : lean
+        ? [buildLeanSystemPrompt({ cwd, model, documentFolder: !isCodeProjectFolder(cwd), date: localDay(new Date()), toolNames: tools.map(t => t.function.name), loadableToolNames: leanSurface?.loadableNames ?? [], projectInstructions: notesStayHere ? undefined : await readLeanProjectInstructions(cwd) }), request.systemPrompt].filter(Boolean).join('\n\n')
         : (await bootstrap({
             ...(request.config._agentPromptMode === 'replace' ? { baseSystemPrompt: request.systemPrompt } : {}),
-            cwd,
+            cwd, documentFolder: !isCodeProjectFolder(cwd), ...(notesStayHere ? NO_PROJECT_CONTEXT : {}),
             subagents: bootstrapSubagentsForAgent(options.agentDefinitions, request.task.agentDefName),
             // The skills index tells the child to use SkillTool, so only children that can call it get it.
             ...(options.skills && tools.some(t => t.function.name === 'SkillTool') ? { skills: options.skills } : {}),
@@ -1126,15 +1151,15 @@ async function runNativeSubagent(
           })).systemPrompt
       const maxTokens = options.maxTokens ?? options.maxOutputTokens?.(model)
       let leanRoundNames: readonly string[] = tools.map(t => t.function.name)
-      const childSystemPrompt = lean
+      const childSystemPrompt = lean || privateHelper
         ? [basePrompt, ...preloadedSkills].filter(Boolean).join('\n\n')
         : [basePrompt, ...(request.config._agentPromptMode === 'replace' ? [] : [request.systemPrompt]), ...preloadedSkills].filter(Boolean).join('\n\n')
       const events = runTurn({
         agentId: request.task.agentDefName || request.task.id,
         ...(maxTokens === undefined ? {} : { maxTokens }),
-        ...(typeof request.config._agentMaxTurns === 'number' ? { maxModelTurns: request.config._agentMaxTurns } : {}),
+        ...(maxSteps === undefined ? {} : { maxModelTurns: maxSteps }),
         model,
-        ...(stringConfig(request.config.reasoningEffort) ? { thinking: { effort: stringConfig(request.config.reasoningEffort) } } : {}),
+        ...(privateHelper ? { thinking: PRIVATE_HELPER_THINKING, replyBudget: PRIVATE_HELPER_REPLY_BUDGET } : stringConfig(request.config.reasoningEffort) ? { thinking: { effort: stringConfig(request.config.reasoningEffort) } } : {}),
         permissionMode,
         sessionId: conversation.historySessionId,
         state,
@@ -1143,8 +1168,9 @@ async function runNativeSubagent(
         ...(options.topK === undefined ? {} : { topK: options.topK }),
         tools,
         ...(options.topP === undefined ? {} : { topP: options.topP }),
-        userMessage: request.prompt,
+        userMessage,
       }, {
+        unfinishedReply: usage => recordSubagentUsage(usage.model, usage, request, usageProfile),
         drainSteer: () => request.drainSteer(),
         ...childMidTurnCompaction(compactionInput, childSystemPrompt, tools),
         ...(lean ? {
@@ -1158,18 +1184,18 @@ async function runNativeSubagent(
             const permitted = subagentTools(options.currentTools?.() ?? options.tools, request.config)
             return { callable: new Set(permitted.map(t => t.function.name)), mode: 'code', loadable: leanToolSurface(permitted).loadableNames }
           },
-        } : options.currentTools ? {
+        } : options.currentTools && !privateHelper ? {
           refreshTools: (current: readonly ToolDefinition[] | undefined) => withPluginTools(
             current,
             subagentTools(options.currentTools!().filter(t => isPluginToolName(t.function.name)), request.config),
           ),
         } : {}),
-        llm: options.llm,
+        llm: start ? startingWith(options.llm, start) : options.llm,
         // A child on Xerxes's own local engine gets it back after a crash or a
         // failed GPU backend, as the main turn does, instead of failing its task.
         ...(options.recoverEngine === undefined ? {} : { recoverEngine: options.recoverEngine }),
         ...(permissionBroker === undefined ? {} : { permissionBroker }),
-        ...(boundary ? { dataBoundary: subagentBoundaryPort(boundary, childTrust, request.task.id) } : {}),
+        ...(boundary ? { dataBoundary: subagentBoundaryPort(boundary, childTrust, request.task.id, cwd, request.task.sourceId ? chatAgent(request.task.sourceId) : undefined) } : {}),
         ...(runSafety ? { runSafety } : {}),
         // Hosts without an executor cannot run any tool call, so there is nothing for loadHidden to widen.
         toolExecutor: lean && options.toolExecutor ? {
@@ -1197,8 +1223,8 @@ async function runNativeSubagent(
           const visibleText = reportNativeSubagentEvent(event, request, usageProfile)
           if (event.type === 'turn_done' && event.reason && event.reason !== 'completed' && event.reason !== 'objective_verified') {
             terminalFailure = new Error(
-              event.reason === 'tool_budget_exhausted' && typeof request.config._agentMaxTurns === 'number'
-                ? `Subagent reached maxTurns=${request.config._agentMaxTurns}. Output is partial; resume this agent to continue.`
+              event.reason === 'tool_budget_exhausted' && maxSteps !== undefined
+                ? `Subagent reached maxTurns=${maxSteps}. Output is partial; resume this agent to continue.`
                 : event.reason === 'context_overflow'
                   ? 'Subagent provider context window was exhausted'
                   : event.reason === 'provider_failed'
@@ -1227,8 +1253,8 @@ async function runNativeSubagent(
         await iterator.return(undefined)
       }
     } catch (error) {
-      if (!state.messages.slice(previousMessageCount).some(m => m.role === 'user' && m.content === request.prompt)) {
-        state.messages.push({ role: 'user', content: request.prompt })
+      if (!state.messages.slice(previousMessageCount).some(m => m.role === 'user' && m.content === userMessage)) {
+        state.messages.push({ role: 'user', content: userMessage })
       }
       if (state.turnCount === previousTurnCount) state.turnCount = previousTurnCount + 1
       try {
@@ -1247,6 +1273,7 @@ async function runNativeSubagent(
     return { content: forParent(latestAssistantText(state.messages) || output) }
   } finally {
     runningChildDepths.delete(request.task.id)
+    privateWork.delete(request.task.id)
     await options.disposeProcessOwner?.(conversation.historySessionId).catch(error => {
       console.warn(`Could not stop background processes of subagent ${request.task.id}: ${errorText(error)}`)
     })
@@ -1373,6 +1400,13 @@ function publishChildCompaction(bus: DaemonSubagentEventBus, request: SubagentTa
   })
 }
 
+function recordSubagentUsage(model: string, usage: TokenUsage, request: SubagentTaskRunRequest, profile?: string): void {
+  recordModelUsage({
+    model, profile, ...(request.task.sourceId ? { session: request.task.sourceId } : {}), role: 'subagent',
+    inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheCreationTokens,
+  })
+}
+
 function reportNativeSubagentEvent(event: StreamEvent, request: SubagentTaskRunRequest, profile?: string): string {
   if (event.type === 'text') { request.report.text(event.text); return event.text }
   if (event.type === 'thinking') { request.report.thinking(event.text); return '' }
@@ -1385,16 +1419,7 @@ function reportNativeSubagentEvent(event: StreamEvent, request: SubagentTaskRunR
     return ''
   }
   if (event.type === 'usage_update') {
-    recordModelUsage({
-      model: event.model,
-      profile,
-      ...(request.task.sourceId ? { session: request.task.sourceId } : {}),
-      role: 'subagent',
-      inputTokens: event.usage.inputTokens,
-      outputTokens: event.usage.outputTokens,
-      cacheReadTokens: event.usage.cacheReadTokens,
-      cacheWriteTokens: event.usage.cacheCreationTokens,
-    })
+    recordSubagentUsage(event.model, event.usage, request, profile)
     request.report.usage({
       model: event.model,
       inputTokens: event.cumulative.inputTokens,

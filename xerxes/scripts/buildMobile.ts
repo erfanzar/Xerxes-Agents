@@ -45,6 +45,8 @@ async function writeIcons(): Promise<void> {
     throw new Error(`assets/logo-512.png must be 8-bit RGB or RGBA, got depth ${logo.depth} with ${logo.channels} channels`)
   }
   const raster: Raster = { width: logo.width, height: logo.height, channels: logo.channels, data: logo.data as Uint8Array }
+  // The bird alone, for inside the app; the phone's own icons are full squares it can cut to shape.
+  await cp(join(REPO_ROOT, 'assets', 'logo-128.png'), join(iconDir, 'mark.png'))
   await Promise.all(([['icon-192.png', 192], ['icon-512.png', 512], ['apple-touch-icon.png', 180]] as const).map(([name, size]) => {
     const scaled = size === raster.width ? raster : downscale(raster, size)
     return writeFile(join(iconDir, name), encode({ width: scaled.width, height: scaled.height, channels: scaled.channels, depth: 8, data: scaled.data }))

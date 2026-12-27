@@ -70,7 +70,7 @@ function Starting({ error }: { readonly error: string | null }): ReactElement {
 export function WelcomeSteps({ snap, finish, closable, initialMode }: { readonly snap: Snapshot; readonly finish: () => void; readonly closable: boolean; readonly initialMode?: 'cloud' | 'hybrid' }): ReactElement {
   const [mode, setMode] = useState<'cloud' | 'hybrid' | null>(initialMode ?? null), [working, setWorking] = useState(false), titleId = useId(), dialog = useRef<HTMLDivElement>(null)
   const local = localAvailability(snap), name = localName(snap), busy = working || snap.runModeSaving
-  const { sources, loading } = useConnectedSources(mode !== null && snap.connection === 'online', '')
+  const { sources, signedOut, loading } = useConnectedSources(mode !== null && snap.connection === 'online', '')
   useDialogFocus(dialog, true)
   const run = async (work: () => Promise<{ readonly ok: boolean }>): Promise<void> => {
     if (busy) return
@@ -107,7 +107,7 @@ export function WelcomeSteps({ snap, finish, closable, initialMode }: { readonly
                 return (
                   <button key={choice.mode} type="button" className="hello__card" disabled={off || busy} data-mode={choice.mode}
                     onClick={() => { if (choice.mode === 'private') void run(runOnLocalModel); else setMode(choice.mode) }}>
-                    <span className="hello__card-head"><Icon name={ICONS[choice.mode]} size={18} /><strong>{choice.title}</strong>{choice.mode === 'cloud' && <em>Fastest to start</em>}</span>
+                    <span className="hello__card-head"><Icon name={ICONS[choice.mode]} size={18} /><strong>{choice.title}</strong>{choice.mode === 'cloud' && <em>Recommended</em>}</span>
                     <span>{choice.summary}</span>
                     <span className="hello__privacy">{choice.privacy}</span>
                     <span className="hello__needs" data-blocked={choice.mode !== 'cloud' && local.blocked ? 'true' : undefined}>{needs(choice.mode)}</span>
@@ -118,9 +118,9 @@ export function WelcomeSteps({ snap, finish, closable, initialMode }: { readonly
           </>
         ) : (
           <>
-            <h1 id={titleId} className="hello__sr">{mode === 'cloud' ? 'Choose the cloud model' : 'Choose the cloud model that leads'}</h1>
-            {mode === 'hybrid' && <p className="hello__lead">This model leads. {name} on {thisMachine().replace(/^This/, 'this')} reads your files for it.</p>}
-            <PickModel featured={snap.featuredModels} sources={sources} loading={loading} providers={snap.providers} providerTypes={snap.providerTypes} alwaysAskSource busy={busy} onBack={() => setMode(null)} onPick={picked} />
+            <h1 id={titleId} className="hello__sr">Choose the cloud model</h1>
+            {mode === 'hybrid' && <p className="hello__lead">This model does the work. {name} on {thisMachine().replace(/^This/, 'this')} handles only what you keep private.</p>}
+            <PickModel featured={snap.featuredModels} sources={sources} signedOut={signedOut} loading={loading} providers={snap.providers} providerTypes={snap.providerTypes} alwaysAskSource busy={busy} onBack={() => setMode(null)} onPick={picked} />
           </>
         )}
         {busy && <p className="hello__status" role="status">Setting up…</p>}

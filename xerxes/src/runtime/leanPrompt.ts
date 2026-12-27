@@ -8,7 +8,7 @@ import { scanContextContent } from '../security/promptScanner.js'
 import { revealedToolNames } from '../executors/toolRegistry.js'
 import type { ChatMessage } from '../types/messages.js'
 import type { JsonSchema, ToolDefinition } from '../types/toolCalls.js'
-import { findProjectInstructionFiles, type ProjectInstructionFile } from './bootstrap.js'
+import { FINISHED_FILES_RULE, findProjectInstructionFiles, type ProjectInstructionFile } from './bootstrap.js'
 import { protectedRunExclusion } from './protectedRun.js'
 import { byCodePoint, leanCatalogNames, leanDirectRead, leanSearchExample, leanToolAreaLines } from './leanToolGroups.js'
 
@@ -39,7 +39,11 @@ const LEAN_SHORT_DESCRIPTIONS = new Map([
   ['list_commands', 'List this session’s background commands. Exited entries remain; verify status by proc_id.'],
   ['ListDir', 'List workspace entries (default: current directory).'],
   ['GlobTool', 'Find paths, not contents, by Bun glob (e.g. src/**/*.ts).'],
+  ['XlsxWriter', 'Write an .xlsx workbook. Text starting with "=" is a formula; use one for anything calculated.'],
 ])
+/** Sheet settings a small model does without. The tool still takes them. */
+const LEAN_SHEET_EXTRAS = ['totals', 'inputs', 'header_row', 'widths', 'charts']
+const LEAN_SHEET_WORDS: Readonly<Record<string, string>> = { formats: 'E.g. {"C2:C40": "currency"}; also date, percent, integer.' }
 
 // Shrunk lean definitions are cached per source definition, so rebuilding the surface each round keeps identical objects.
 const LEAN_DEFINITIONS = new WeakMap<ToolDefinition, ToolDefinition>()
@@ -53,6 +57,8 @@ export interface LeanToolOptions { readonly protected?: boolean; readonly includ
 export interface LeanSystemPromptInput {
   readonly cwd: string; readonly model: string; readonly date: string; readonly toolNames: readonly string[]
   readonly projectInstructions?: string | undefined; readonly commandSandbox?: boolean; readonly localOnly?: boolean
+  /** Set for a folder that is not a code project: says where finished documents and working files go. */
+  readonly documentFolder?: boolean
   /** Tools this agent may load with ToolSearchTool; rendered as a grouped catalog when ToolSearchTool is in toolNames. */
   readonly loadableToolNames?: readonly string[]
 }
@@ -109,7 +115,7 @@ export function selectLeanTools<T extends ToolDefinition>(definitions: readonly 
         ...def,
         function: sweDescription !== undefined
           ? { ...def.function, description: sweDescription, parameters: shrinkSchema(requiredOnly(def.function.parameters)) }
-          : { ...def.function, description: LEAN_SHORT_DESCRIPTIONS.get(name) ?? firstSentence(def.function.description, MAX_TOOL_DESCRIPTION_CHARS), parameters: shrinkSchema(def.function.parameters, name !== 'ListDir') },
+          : { ...def.function, description: LEAN_SHORT_DESCRIPTIONS.get(name) ?? firstSentence(def.function.description, MAX_TOOL_DESCRIPTION_CHARS), parameters: shrinkSchema(name === 'XlsxWriter' ? plainSheets(def.function.parameters) : def.function.parameters, name !== 'ListDir') },
       }
       LEAN_DEFINITIONS.set(def, lean)
     }
@@ -146,6 +152,7 @@ export function buildLeanSystemPrompt(input: LeanSystemPromptInput): string {
     '- Ask before an irreversible delete, overwrite or send.',
     '- Cut tool output names its saved file: read it for the rest.',
   ]
+  if (input.documentFolder) lines.push(FINISHED_FILES_RULE)
   if (has('exec_command')) lines.push('- exec_command runs one program without a shell: cmd is the program, args its arguments, stdin its input (e.g. a script).')
   if (has('exec_command') && input.commandSandbox) {
     lines.push(input.localOnly
@@ -154,15 +161,20 @@ export function buildLeanSystemPrompt(input: LeanSystemPromptInput): string {
   }
   if (has('check_command')) lines.push('- A command past its timeout keeps running in the background: read it with check_command and its proc_id.')
   const loadable = new Set(has(LEAN_TOOL_SEARCH) ? input.loadableToolNames ?? [] : [])
-  const convert = has('XlsxConvert') ? 'with XlsxConvert' : loadable.has('XlsxConvert') ? 'with XlsxConvert (load it with ToolSearchTool)' : ''
+  const convert = has('XlsxConvert') ? 'with XlsxConvert' : loadable.has('XlsxConvert') ? 'with XlsxConvert (load it)' : ''
   if (has('XlsxWriter')) {
     lines.push(convert
       ? `- Write .xlsx with XlsxWriter (WriteFile stores plain text). Python may lack openpyxl: for a script, convert .xlsx to CSV and back ${convert}.`
       : '- Write .xlsx files with XlsxWriter. WriteFile would store plain text, not a workbook.')
   } else if (convert) lines.push(`- Python may lack openpyxl: for a script, convert .xlsx to CSV and back ${convert}.`)
-  if (!has('XlsxReader') && loadable.has('XlsxReader')) lines.push('- To read .xlsx rows, load XlsxReader with ToolSearchTool.')
+  if (!has('XlsxReader') && loadable.has('XlsxReader')) lines.push('- To read .xlsx rows, load XlsxReader.')
   // Local models otherwise try pip-installing PDF libraries and hand-building fonts; one line here prevents that.
-  if (has('PdfWriter') || loadable.has('PdfWriter')) lines.push(`- For PDFs, ${has('PdfWriter') ? 'call' : 'load'} PdfWriter with Markdown; never install PDF libraries.`)
+  const makers = ([['PdfWriter', 'PDF'], ['DocxWriter', 'Word'], ['SlidesWriter', 'PowerPoint']] as const).filter(([name]) => has(name) || loadable.has(name))
+  const editors = (['OfficeEditor', 'PdfEditor'] as const).filter(name => has(name) || loadable.has(name))
+  if (makers.length || editors.length) {
+    const load = [...makers.map(([name]) => name), ...editors].some(name => !has(name)) ? 'load' : 'call'
+    lines.push(`- ${[...(makers.length ? [`For ${makers.map(([name, kind], i) => `${kind}${i ? '' : ` ${load}`} ${name}`).join(', ')}`] : []), ...(editors.length ? [`to edit, ${editors.join(' or ')}`] : [])].join('; ')}. Never install libraries.`)
+  }
   if (has('FileOutlineTool')) lines.push('- Large files: FileOutlineTool first.')
   if (has('ApplyPatchTool')) lines.push('- Multi-file edits: ApplyPatchTool.')
   if (has('AskUserQuestionTool')) lines.push('- If unclear in a way that changes the result, ask with AskUserQuestionTool.')
@@ -255,6 +267,16 @@ function shrinkSchema(schema: JsonSchema, keepDescriptions = true): JsonSchema {
       : Array.isArray(v) ? v.map(shrinkVal) : isRecord(v) ? shrinkSchema(v, keepDescriptions) : v
   }
   return out
+}
+
+/** The workbook schema with only each sheet's name, rows and number formats. */
+function plainSheets(schema: JsonSchema): JsonSchema {
+  const properties = isRecord(schema.properties) ? schema.properties : {}, sheets = properties.sheets, items = isRecord(sheets) ? sheets.items : undefined
+  if (!isRecord(sheets) || !isRecord(items) || !isRecord(items.properties)) return schema
+  const kept = Object.fromEntries(Object.entries(items.properties).filter(([key]) => !LEAN_SHEET_EXTRAS.includes(key))
+    .map(([key, value]) => [key, isRecord(value) ? { type: value.type, ...(value.items === undefined ? {} : { items: value.items }), ...(key in LEAN_SHEET_WORDS ? { description: LEAN_SHEET_WORDS[key] } : {}) } : value]))
+  const { description: _, ...list } = sheets
+  return { ...schema, properties: { ...properties, sheets: { ...list, items: { ...items, properties: kept } } } }
 }
 const shrinkVal = (v: unknown): unknown => (Array.isArray(v) ? v.map(shrinkVal) : isRecord(v) ? shrinkSchema(v) : v)
 

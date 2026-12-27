@@ -16,8 +16,8 @@ const MODE_ICONS: Record<RunModeName, IconName> = { private: 'shield', hybrid: '
 
 /**
  * How new tasks run: Local (a local model on this computer, nothing leaves),
- * Hybrid or Cloud. Hybrid has a lead: a cloud model (the default), which plans
- * and checks while the local model does the file work here, or the local model,
+ * Hybrid or Cloud. Hybrid has a lead: a cloud model (the default), which works
+ * while the local model handles the private folders here, or the local model,
  * which asks a cloud advisor only through the escalation card. Below the
  * choice, what the chosen mode needs: the local model set up on this
  * computer, and the cloud model that advises, leads or does the work. The
@@ -54,7 +54,7 @@ export function RunModeSection({ snap, advancedOnly = false }: { snap: Snapshot;
   const cloudModelId = (hybridInUse ? (view.lead === 'local' ? view.advisor?.model : view.worker?.model) : undefined) || cloudProfile?.model || ''
   const cloudModelName = cloudModelId ? modelChipName(cloudModelId, snap.providerModels[cloudInUse] ?? snap.models) : ''
   const cloudLine = cloudProfile ? [cloudModelName, cloudProfile.label].filter(Boolean).filter((part, index, all) => all.indexOf(part) === index).join(' · ') : 'Choose a cloud model below'
-  const privacy = view?.privacy ?? { askScope: 'request', cloudResults: 'summary' }
+  const privacy = view?.privacy ?? { askScope: 'request', cloudResults: 'summary', allFiles: false, askSensitive: true }, allFiles = privacy.allFiles
   const choosePrivacy = (next: Partial<NonNullable<typeof view>['privacy']>): void => {
     if (hybridInUse) void store.setRunMode('hybrid', { lead, privacy: next })
   }
@@ -91,7 +91,7 @@ export function RunModeSection({ snap, advancedOnly = false }: { snap: Snapshot;
               <span className="modecard__head">
                 <Icon name={MODE_ICONS[choice.mode]} size={15} />
                 <span className="modecard__name">{choice.label}</span>
-                {choice.mode === 'hybrid' && !view?.mode && <span className="provcard__badge provcard__badge--quiet">Recommended</span>}
+                {choice.mode === 'cloud' && !view?.mode && <span className="provcard__badge provcard__badge--quiet">Recommended</span>}
                 {current && <span className="provcard__badge provcard__badge--accent">In use</span>}
               </span>
               <span className="modecard__summary">{choice.summary}</span>
@@ -131,7 +131,7 @@ export function RunModeSection({ snap, advancedOnly = false }: { snap: Snapshot;
                 <span className="provcard__badge provcard__badge--quiet">Default</span>
               </span>
               <span className="modecard__summary">{cloudLine}</span>
-              <span className="modecard__boundary">Plans and checks; never reads your files. The local model does the file work.</span>
+              <span className="modecard__boundary">{allFiles ? 'Plans and checks; never reads your files. The local model does the file work.' : 'Does the work. The local model handles what you keep private.'}</span>
             </button>
           </div>
         </div>
@@ -142,7 +142,7 @@ export function RunModeSection({ snap, advancedOnly = false }: { snap: Snapshot;
           <div className="localpanel__head">
             <Icon name="laptop" size={15} />
             <strong>Local model</strong>
-            <span className="row__s">{`on ${machine}, ${shown === 'hybrid' && lead === 'cloud' ? 'does the file work' : shown === 'hybrid' ? 'leads and does the work' : 'does the work'}`}</span>
+            <span className="row__s">{`on ${machine}, ${shown === 'hybrid' && lead === 'cloud' ? allFiles ? 'does the file work' : 'handles what you keep private' : shown === 'hybrid' ? 'leads and does the work' : 'does the work'}`}</span>
             {local.status?.server.running
               ? <span className="provcard__badge provcard__badge--accent">Running</span>
               : local.status ? <span className="provcard__badge provcard__badge--quiet">Stopped</span> : null}
@@ -192,7 +192,7 @@ export function RunModeSection({ snap, advancedOnly = false }: { snap: Snapshot;
             <strong>{lead === 'local' ? 'Cloud advisor' : 'Cloud lead'}</strong>
             <span className="row__s">{lead === 'local'
               ? 'answers when the local model asks and you allow it; sees only what the card shows'
-              : 'plans, splits the work and checks it; cannot read your files'}</span>
+              : allFiles ? 'plans, splits the work and checks it; cannot read your files' : 'does the work; cannot open the folders you keep private'}</span>
           </div>
           {cloudProfiles.length === 0
             ? <p className="row__s">Add a provider below: an API key or a sign-in.</p>
@@ -220,6 +220,7 @@ export function RunModeSection({ snap, advancedOnly = false }: { snap: Snapshot;
             )}
           <p className="row__s">{lead === 'local'
             ? 'Every agent runs on the local model. Change this under Agent intelligence.'
+            : !allFiles ? 'Light agents run on the local model, for what you keep private; the others run on the cloud model. Change this under Agent intelligence.'
             : 'Light and balanced agents run on the local model and answer directly; smart agents run on the lead. Change this under Agent intelligence.'}</p>
         </div>
       )}
@@ -229,7 +230,7 @@ export function RunModeSection({ snap, advancedOnly = false }: { snap: Snapshot;
           <div className="localpanel__head">
             <Icon name="shield" size={15} />
             <strong>Privacy</strong>
-            <span className="row__s">{lead === 'local' ? `your files stay on ${machine}` : 'the cloud lead never reads your files'}</span>
+            <span className="row__s">{lead === 'local' ? `your files stay on ${machine}` : allFiles ? 'the cloud lead never reads your files' : 'the cloud model cannot open the folders you keep private'}</span>
           </div>
           {lead === 'local' ? (
             <div className="field">
@@ -242,14 +243,14 @@ export function RunModeSection({ snap, advancedOnly = false }: { snap: Snapshot;
             </div>
           ) : (
             <div className="field">
-              <span id="runmode-privacy-results" className="tiercard__label">What the lead gets from the local model</span>
+              <span id="runmode-privacy-results" className="tiercard__label">{allFiles ? 'What the lead gets from the local model' : 'What the cloud model learns about what you keep private'}</span>
               <div className="seg" role="radiogroup" aria-labelledby="runmode-privacy-results">
                 <button type="button" role="radio" aria-checked={privacy.cloudResults === 'summary'} className={privacy.cloudResults === 'summary' ? 'is-on' : ''} disabled={busy || !hybridInUse} onClick={() => choosePrivacy({ cloudResults: 'summary' })}>Short summaries</button>
                 <button type="button" role="radio" aria-checked={privacy.cloudResults === 'withhold'} className={privacy.cloudResults === 'withhold' ? 'is-on' : ''} disabled={busy || !hybridInUse} onClick={() => choosePrivacy({ cloudResults: 'withhold' })}>Only that it finished</button>
               </div>
               <p className="row__s">{privacy.cloudResults === 'summary'
-                ? 'Only short extracts of what local agents find reach the lead: about 3 KB a reply.'
-                : 'The lead learns only that the local work finished, so it cannot check the result itself.'}</p>
+                ? 'The files stay here. The local model’s short answers go to it, facts from the files included: about 3 KB each at most. Every reply shows what was sent.'
+                : 'It learns only that the local work finished, so it cannot check the result itself.'}</p>
             </div>
           )}
           {agents && <p className="row__s">External agents (Claude Code, Codex, Antigravity) run outside Xerxes and send your files to their own provider, so Hybrid does not start them.</p>}

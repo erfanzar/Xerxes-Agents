@@ -1,6 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { statSync } from 'node:fs'
+
 export type CommandSandboxRunner = 'seatbelt' | 'bubblewrap'
 
 export interface CommandSandboxPolicy {
@@ -8,12 +10,16 @@ export interface CommandSandboxPolicy {
   readonly readOnlyFolders: readonly string[]
   readonly readOnlyFiles: readonly string[]
   readonly tempFolder: string
+  /** Folders a command may not read or write, whatever else it may do. */
+  readonly hiddenFolders?: readonly string[]
 }
 
 export interface BoundCommandSandbox {
   readonly runner: CommandSandboxRunner
   readonly wrap: (argv: readonly string[]) => string[]
   readonly env: Readonly<Record<string, string>>
+  /** It only hides private folders: the network and every other file stay open, so a result does not call it a sandbox. */
+  readonly shieldOnly?: true
 }
 
 export interface CommandSandbox {
@@ -35,6 +41,9 @@ const SEATBELT_MACH_SERVICES = [
 ]
 
 const sbplString = (text: string): string => `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+/** Last in a profile, where it wins. Apple events are refused too: another app could be told to read the folder instead. */
+const hiddenRules = (folders: readonly string[]): string[] => folders.length
+  ? [`(deny file-read* file-write* ${folders.map(p => `(subpath ${sbplString(p)})`).join(' ')})`, '(deny appleevent-send)'] : []
 const sandboxEnv = (policy: CommandSandboxPolicy): Readonly<Record<string, string>> =>
   Object.freeze({ TMPDIR: policy.tempFolder, MPLCONFIGDIR: policy.tempFolder, XDG_CACHE_HOME: policy.tempFolder })
 
@@ -50,8 +59,14 @@ export function seatbeltProfile(policy: CommandSandboxPolicy): string {
   ]
   if (policy.readOnlyFolders.length) lines.push(`(deny file-write* ${policy.readOnlyFolders.map(p => `(subpath ${sbplString(p)})`).join(' ')})`)
   if (policy.readOnlyFiles.length) lines.push(`(deny file-write* ${policy.readOnlyFiles.map(p => `(literal ${sbplString(p)})`).join(' ')})`)
-  return lines.join('\n')
+  return [...lines, ...hiddenRules(policy.hiddenFolders ?? [])].join('\n')
 }
+
+/** An empty folder, or an empty file, in place of each one that exists; bubblewrap would create the others on the real disk. */
+const hiddenMounts = (paths: readonly string[]): string[] => paths.flatMap(p => {
+  const found = statSync(p, { throwIfNoEntry: false })
+  return found === undefined ? [] : found.isDirectory() ? ['--tmpfs', p] : ['--ro-bind', '/dev/null', p]
+})
 
 export function bubblewrapArgs(policy: CommandSandboxPolicy, argv: readonly string[]): string[] {
   return [
@@ -59,7 +74,7 @@ export function bubblewrapArgs(policy: CommandSandboxPolicy, argv: readonly stri
     ...policy.writable.flatMap(p => ['--bind', p, p]),
     ...policy.readOnlyFolders.flatMap(p => ['--ro-bind-try', p, p]),
     ...policy.readOnlyFiles.flatMap(p => ['--ro-bind', p, p]),
-    '--', ...argv,
+    ...hiddenMounts(policy.hiddenFolders ?? []), '--', ...argv,
   ]
 }
 
@@ -90,3 +105,28 @@ export async function findCommandSandbox(
   }
   return { reason: `no command sandbox is supported on ${host.platform}` }
 }
+
+export type FolderShield = (folders: readonly string[]) => BoundCommandSandbox
+
+/** Runs a command with private folders hidden and nothing else changed; undefined where this computer cannot. */
+export async function findFolderShield(host: CommandSandboxHost = SYSTEM_SANDBOX_HOST): Promise<FolderShield | undefined> {
+  if (host.platform === 'darwin') {
+    const path = host.which(SANDBOX_EXEC)
+    if (path === null || await host.run([path, '-p', ['(version 1)', '(allow default)', ...hiddenRules(['/private/var/empty'])].join('\n'), '/usr/bin/true']) !== 0) return undefined
+    return folders => { const p = ['(version 1)', '(allow default)', ...hiddenRules(folders)].join('\n'); return { runner: 'seatbelt', shieldOnly: true, env: {}, wrap: argv => [path, '-p', p, ...argv] } }
+  }
+  if (host.platform === 'linux') {
+    const path = host.which('bwrap'), open = ['--die-with-parent', '--dev-bind', '/', '/']
+    if (path === null || await host.run([path, ...open, '--', '/bin/true']) !== 0) return undefined
+    return folders => ({ runner: 'bubblewrap', shieldOnly: true, env: {}, wrap: argv => [path, ...open, ...hiddenMounts(folders), '--', ...argv] })
+  }
+  return undefined
+}
+
+let shield: Promise<FolderShield | undefined> | undefined, ready: FolderShield | undefined
+/** This computer's folder shield, looked for once. */
+export function folderShield(): Promise<FolderShield | undefined> {
+  return shield ??= findFolderShield().catch(() => undefined).then(found => (ready = found))
+}
+/** Whether commands can be shielded, as far as is known yet: until `folderShield` has answered, no. */
+export const folderShieldReady = (): boolean => ready !== undefined

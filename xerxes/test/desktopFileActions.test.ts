@@ -17,14 +17,14 @@ const recorder = (failure = '') => {
 test('open and reveal resolve inside the task folder, symlinks included', () => withTempDir(async root => {
   const ws = join(root, 'workspace'), out = join(ws, 'out'), file = join(out, 'report.xlsx'), priv = join(root, 'private.pdf')
   await mkdir(out, { recursive: true })
-  await Promise.all([Bun.write(file, 'x'), Bun.write(priv, 'x')])
+  await Promise.all([Bun.write(file, 'x'), Bun.write(priv, 'x'), Bun.write(join(root, 'private.env'), 'x')])
   await symlink(priv, join(ws, 'link.pdf'))
   const { calls, port } = recorder()
   expect(await performFileAction({ action: 'open', path: 'out/report.xlsx', cwd: ws }, port)).toEqual({ ok: true })
   expect(await performFileAction({ action: 'reveal', path: './out/report.xlsx', cwd: ws }, port)).toEqual({ ok: true })
   const real = await realpath(file)
   expect(calls).toEqual([`open ${real}`, `reveal ${real}`])
-  for (const path of ['../private.pdf', 'link.pdf', priv]) expect(await performFileAction({ action: 'open', path, cwd: ws }, port)).toMatchObject({ ok: false, error: expect.stringContaining('inside this task') })
+  for (const path of ['../private.pdf', 'link.pdf', join(root, 'private.env')]) expect(await performFileAction({ action: 'open', path, cwd: ws }, port)).toMatchObject({ ok: false, error: expect.stringContaining('inside this task') })
   expect(await performFileAction({ action: 'open', path: 'out', cwd: ws }, port)).toMatchObject({ ok: false, error: expect.stringContaining('Only files') })
   expect(await performFileAction({ action: 'open', path: 'gone.pdf', cwd: ws }, port)).toMatchObject({ ok: false, error: expect.stringContaining('no longer exists') })
   expect(calls.length).toBe(2)
@@ -33,6 +33,18 @@ test('open and reveal resolve inside the task folder, symlinks included', () => 
   expect(await performFileAction({ action: 'reveal', path: '..', cwd: ws }, port)).toMatchObject({ ok: false, error: expect.stringContaining('inside this task') })
   expect(calls.slice(2)).toEqual([`reveal ${await realpath(ws)}`, `reveal ${await realpath(out)}`])
 }, 'file-actions-'))
+
+test('a document a reply saved elsewhere opens by its full path; anything else outside the folder stays closed', () => withTempDir(async root => {
+  const ws = join(root, 'workspace'), memo = join(root, 'Memo for Ana.docx'), script = join(root, 'setup.command'), plain = join(root, 'settings.json')
+  await mkdir(ws)
+  await Promise.all([Bun.write(memo, 'x'), Bun.write(script, 'echo hi'), Bun.write(plain, '{}')])
+  await symlink(script, join(root, 'looks-like.docx'))
+  const { calls, port } = recorder(), real = await realpath(memo)
+  expect(await performFileAction({ action: 'open', path: memo, cwd: ws }, port)).toEqual({ ok: true })
+  expect(await performFileAction({ action: 'reveal', path: memo, cwd: ws }, port)).toEqual({ ok: true })
+  for (const path of [script, plain, root, join(root, 'looks-like.docx')]) for (const action of ['open', 'reveal'] as const) expect(await performFileAction({ action, path, cwd: ws }, port)).toMatchObject({ ok: false })
+  expect(calls).toEqual([`open ${real}`, `reveal ${real}`])
+}, 'file-actions-elsewhere-'))
 
 test('a file that would run as a program is never opened, only shown', () => withTempDir(async ws => {
   await Promise.all([Bun.write(join(ws, 'report.command'), 'echo hi'), Bun.write(join(ws, 'run'), '#!/bin/sh\n'), Bun.write(join(ws, 'summary.pdf'), '%PDF-')])

@@ -24,8 +24,13 @@ test('compaction failure keeps technical evidence and offers compaction instead 
   for (const s of ['Original history preserved', 'What the provider said', err, 'Retry compaction']) expect(html).toContain(s)
   expect(html).not.toContain('resubmit')
   const auth = card('Authentication failed')
-  expect(auth).toContain('Provider settings')
+  expect(auth).toContain('Fix connection')
   expect(auth).not.toContain('Retry compaction')
+  // The account that was turned down is named, with the ways out.
+  const claude = card("Claude Code: Failed to authenticate. API Error: 401 Invalid authentication credentials Run 'claude' in a terminal and sign in with your Claude plan, then retry.")
+  for (const s of ['not signed in to your Claude account', 'use an API key, or choose another model', 'Fix connection']) expect(claude).toContain(s)
+  expect(card('openai-codex: 401 Unauthorized')).toContain('not signed in to your ChatGPT account')
+  expect(card('401 Unauthorized')).toContain('did not accept your key or sign-in')
 })
 
 test('failure presentation removes only exact duplicates in the latest turn without mutating history', () => {

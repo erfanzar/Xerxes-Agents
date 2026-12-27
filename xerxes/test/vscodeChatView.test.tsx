@@ -188,7 +188,7 @@ test('vscode.css preserves narrow-pane layout, unified Vibes/Neo composer, and r
     "data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock){",
     'grid-template-columns:minmax(0,1fr) auto;',
     ".composer-wrap:not(.agent-dock)>.composer-dock>.composer::before{content:'❯';grid-column:auto;grid-row:auto;",
-    '.welcome__logo--compact{width:38px;height:38px;border-radius:10px;overflow:hidden;',
+    '.welcome__logo--compact{width:38px;height:38px;margin:0 auto 2px}',
     '@container (max-width:560px){', '.xv-settings-jump{flex:none;display:flex;flex-wrap:wrap;',
     '@media (max-width:540px){', '.t3-mpop__cols{flex-direction:column;overflow-y:auto}', '.atelier.xv .setup-backdrop{position:fixed;inset:0;z-index:160;',
   ])

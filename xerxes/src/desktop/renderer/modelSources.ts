@@ -26,8 +26,8 @@ const key = (provider: string, name: string, baseUrl: string, keyUrl: string, de
   ({ id: `${provider}-key`, kind: 'key', name: `${name} API key`, detail, provider, baseUrl, keyUrl })
 
 const PAY = (host: string): string => `Pay for what you use, with a key from ${host}`
-const CLAUDE: SourceOption = { id: 'claude', kind: 'claude', name: 'Claude account', detail: 'Use your Claude Pro, Max or Team plan. No key needed.' }
-const CHATGPT: SourceOption = { id: 'chatgpt', kind: 'chatgpt', name: 'ChatGPT account', detail: 'Use your ChatGPT Plus, Pro or Team plan. No key needed.' }
+const CLAUDE: SourceOption = { id: 'claude', kind: 'claude', name: 'Claude account', detail: 'Use your Claude Pro, Max or Team plan' }
+const CHATGPT: SourceOption = { id: 'chatgpt', kind: 'chatgpt', name: 'ChatGPT account', detail: 'Use your ChatGPT Plus, Pro or Team plan' }
 export const OPENROUTER: SourceOption = key('openrouter', 'OpenRouter', 'https://openrouter.ai/api/v1', 'https://openrouter.ai/keys', 'One key for models from every maker')
 export const CUSTOM: SourceOption = { id: 'custom', kind: 'custom', name: 'Custom endpoint', detail: 'Your company’s or your own server, by its web address' }
 
@@ -140,7 +140,36 @@ export function sourceName(profile: SourceProfile): string {
   return `${maker ? makerName(maker) : titleWords(profile.provider)} key`
 }
 
-export interface SourceModels { readonly name: string; readonly label: string; readonly provider: string; readonly active: boolean; readonly local?: boolean; readonly models: readonly ModelChoice[]; readonly warning?: string }
+/** Whose account a source is, and what keeps its sign-in: Claude Code or Codex on this computer, or Xerxes. */
+export interface SourceAccount { readonly email?: string; readonly plan?: string; readonly via: 'claude_code' | 'codex' | 'xerxes' }
+export interface SourceModels {
+  readonly name: string; readonly label: string; readonly provider: string; readonly active: boolean; readonly local?: boolean; readonly models: readonly ModelChoice[]; readonly warning?: string
+  readonly account?: SourceAccount
+  /** An account signed in to through Xerxes, which can be signed out here. */
+  readonly accountId?: string
+  /** The last characters of a saved key. */
+  readonly keyHint?: string
+}
+/** An account that is set up here but cannot answer until someone signs in. */
+export type SignedOutSource = Pick<SourceModels, 'name' | 'label' | 'provider' | 'accountId'>
+
+/** The model in use as something to connect to. "Default" at an account is whichever model it gives, so its newest stands in for it. */
+export function wantedModel(model: { readonly key: string; readonly name: string; readonly model: string }, provider: string, featured: readonly FeaturedMaker[]): WantedModel {
+  const maker = makerOf(model.model, provider), first = model.key === 'default' ? featured.find(m => m.id === maker)?.models[0] : undefined
+  return first ? { key: modelKey(first.id), name: first.name, maker } : { key: model.key, name: model.name, maker }
+}
+
+export const accountOption = (provider: string): SourceOption | undefined => provider === 'claude-code' ? CLAUDE : provider === 'openai-codex' ? CHATGPT : undefined
+
+/** Which account or key a source is, in one line: "ana@example.com · Max plan · signed in through Claude Code". */
+export function sourceIdentity(source: Pick<SourceModels, 'provider' | 'account' | 'keyHint'>): string {
+  if (source.keyHint) return `Key ending in ${source.keyHint}`
+  const account = source.account
+  if (!account) return ''
+  const via = account.via === 'claude_code' ? 'signed in through Claude Code' : account.via === 'codex' ? 'signed in through Codex' : 'signed in through Xerxes'
+  if (!account.email && !account.plan) return via[0]!.toUpperCase() + via.slice(1)
+  return [account.email, account.plan ? `${account.plan} plan` : '', via].filter(Boolean).join(' · ')
+}
 export interface ModelRow {
   readonly key: string; readonly name: string; readonly maker: string
   readonly sources: readonly { readonly profile: string; readonly name: string; readonly model: string }[]

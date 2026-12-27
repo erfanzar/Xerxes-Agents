@@ -4,7 +4,7 @@
 const MiB = 1024 * 1024
 
 export const PREVIEW_FILE_LIMITS = Object.freeze({
-  image: 10 * MiB, pdf: 10 * MiB, table: 32 * MiB, sheet: 32 * MiB, document: 32 * MiB, html: 4 * MiB,
+  image: 10 * MiB, pdf: 10 * MiB, table: 32 * MiB, sheet: 32 * MiB, document: 32 * MiB, html: 4 * MiB, slides: 200 * MiB, page: 32 * MiB,
 })
 export const PREVIEW_PART_LIMIT = 64 * MiB
 

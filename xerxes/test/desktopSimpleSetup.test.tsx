@@ -9,13 +9,15 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 import { setShowsAgentChoices, showsAgentChoices } from '../src/desktop/renderer/agentChoices.js'
 import { LocalSetupStrip } from '../src/desktop/renderer/LocalSetupStrip.js'
-import { needsModel, sendsPicturesToCloud } from '../src/desktop/renderer/App.js'
+import { ApprovalCard, needsModel, sendsPicturesToCloud } from '../src/desktop/renderer/App.js'
 import { belongsHere, readHeld, readUnfinished, writeHeld, writeUnfinished } from '../src/desktop/renderer/heldMessages.js'
 import { chatModelMismatch, chatModelName, cloudModel, downloadProgress, localAvailability, modeTexts, ownLocalModel, runOnCloudModel, setupLine, setupProblem } from '../src/desktop/renderer/modeChoice.js'
-import type { FeaturedMaker } from '../src/desktop/renderer/modelSources.js'
+import { sourceIdentity, wantedModel, type FeaturedMaker, type SourceModels } from '../src/desktop/renderer/modelSources.js'
 import { SettingsFold } from '../src/desktop/renderer/panelPrimitives.js'
+import { folderPrivacy, KeepPrivateSwitch, PrivateFoldersSettings } from '../src/desktop/renderer/PrivateFolders.js'
 import { PickModel, signInError, type ChooserStep } from '../src/desktop/renderer/PickModel.js'
 import { localSetupJobView, localStatusView, runModeView } from '../src/desktop/renderer/runModeView.js'
+import { SensitiveBody, sensitiveOption, sensitiveTitle } from '../src/desktop/renderer/SensitiveFiles.js'
 import { SimpleModelMenu, usesSimpleMenu } from '../src/desktop/renderer/SimpleModelMenu.js'
 import { store, Store, type Snapshot } from '../src/desktop/renderer/store.js'
 import { WelcomeSteps, welcomeStage } from '../src/desktop/renderer/Welcome.js'
@@ -91,9 +93,46 @@ test('model first, then source: the list has real names, and a picked model show
   expect(sources).not.toContain('Codex')
 })
 
+test('every way to connect is listed, with which account or key is connected and which one is in use', () => {
+  const opus = [{ id: 'claude-opus-5-6', provider: 'anthropic' }], wanted = { key: 'claude-opus-5-6', name: 'Claude Opus 5.6', maker: 'anthropic' }
+  const claude: SourceModels = { name: 'claude-code', label: 'Claude Code', provider: 'claude-code', active: true, models: opus, account: { email: 'ana@example.test', plan: 'Max', via: 'claude_code' } }
+  const page = (over: Partial<Parameters<typeof PickModel>[0]>): string => html(createElement(PickModel, { featured, sources: [], loading: false, providers: [], providerTypes: [], initialStep: { at: 'sources', wanted }, onPick: () => undefined, ...over }))
+  const one = page({ sources: [claude], inUse: wanted.key, inUseProfile: 'claude-code' })
+  expectMarkupContainsAll(one, ['Connected', 'ana@example.test · Max plan · signed in through Claude Code', 'In use', 'Connect another way', 'Another Claude account', 'Sign in with a different one', 'Anthropic API key', 'OpenRouter API key', 'Custom endpoint'])
+  const keyed: SourceModels = { name: 'anthropic', label: 'anthropic', provider: 'anthropic', active: false, models: opus, keyHint: 'wxyz' }
+  const two = page({ sources: [claude, keyed], inUse: wanted.key, inUseProfile: 'claude-code' })
+  expectMarkupContainsAll(two, ['Key ending in wxyz', 'Use this'])
+  expect(two).not.toContain('Add key</span></button><button type="button" class="chooser__source"><span class="chooser__name">Anthropic API key')
+  // An account without this model is still shown, with the reason, and one whose models did not load is not blamed for it.
+  const other: SourceModels = { ...claude, models: [{ id: 'claude-haiku-5-5', provider: 'anthropic' }] }
+  expectMarkupContainsAll(page({ sources: [other] }), ['ana@example.test · Signed in, but it does not offer Claude Opus 5.6', 'See its models', 'Another Claude account'])
+  expect(page({ sources: [{ ...other, warning: 'HTTP 500' }] })).toContain('could not get its models just now')
+  expect(page({ sources: [other], loading: true })).toContain('Checking its models…')
+  // A sign-in that has ended is said, and is not offered as something to use.
+  const ended = page({ signedOut: [{ name: 'claude-code', label: 'Claude Code', provider: 'claude-code' }] })
+  expectMarkupContainsAll(ended, ['Use your Claude Pro, Max or Team plan. You are not signed in.', 'Sign in'])
+  expect(ended).not.toMatch(/Use this|Another Claude account|>Connected</)
+})
+
+test('the connection of a model can be changed from the list, even with one source', () => {
+  const sources: SourceModels[] = [{ name: 'claude-code', label: 'Claude Code', provider: 'claude-code', active: true, models: [{ id: 'claude-opus-5-6', provider: 'anthropic' }] }]
+  expectMarkupContainsAll(html(createElement(PickModel, { featured, sources, loading: false, providers: [], providerTypes: [], onPick: () => undefined })), ['aria-label="Change how Claude Opus 5.6 connects"'])
+})
+
+test('an account or key is told apart by its address, plan or last characters', () => {
+  const at = (account: SourceModels['account'], keyHint?: string): string => sourceIdentity({ provider: 'x', ...(account ? { account } : {}), ...(keyHint ? { keyHint } : {}) })
+  expect(at({ via: 'codex', email: 'ana@example.test', plan: 'Business' })).toBe('ana@example.test · Business plan · signed in through Codex')
+  expect(at({ via: 'xerxes' })).toBe('Signed in through Xerxes')
+  expect(at(undefined, 'wxyz')).toBe('Key ending in wxyz')
+  expect(at(undefined)).toBe('')
+  // "Default" at an account stands for its newest model, so it can be connected another way.
+  expect(wantedModel({ key: 'default', name: 'Claude (chosen by your account)', model: 'claude-code/default' }, 'claude-code', featured)).toEqual({ key: 'claude-opus-5-6', name: 'Claude Opus 5.6', maker: 'anthropic' })
+})
+
 test('sign-in failures say what to do next', () => {
   expect(signInError('Error: listen EADDRINUSE: address already in use 127.0.0.1:1455')).toStartWith('Another sign-in is still open.')
   expect(signInError('TypeError: fetch failed')).toContain('Check your internet connection')
+  expect(signInError('Error: Anthropic sign-in was not completed: access_denied')).toBe('Sign-in was not completed. Try again when you are ready.')
   expect(signInError('access_denied')).toBe('Sign-in was not completed. Try again when you are ready.')
 })
 
@@ -207,6 +246,9 @@ test('nothing to answer yet asks for a model; Hybrid asks before a picture goes 
   expect(sendsPicturesToCloud(snap({ runMode: mode('hybrid', { lead: 'cloud' }), model: BONSAI }))).toBe(false)
   expect(sendsPicturesToCloud(snap({ runMode: mode('hybrid', { lead: 'local' }) }))).toBe(false)
   expect(sendsPicturesToCloud(snap({ runMode: mode('cloud') }))).toBe(false)
+  // Where the cloud model opens files anyway, a picture is nothing to ask about; in a private folder it is.
+  const kept = (folders: string[]) => snap({ runMode: mode('hybrid', { lead: 'cloud', private_folders: folders, privacy: { all_files: false } }), model: 'claude-opus-5-6' })
+  expect(sendsPicturesToCloud(kept([]))).toBe(false); expect(sendsPicturesToCloud(kept(['/work']))).toBe(true)
 })
 
 test('a chat is only called local when its own source runs here, not when the model name matches', () => {
@@ -221,6 +263,87 @@ test('a chat is only called local when its own source runs here, not when the mo
   expect(chatModelMismatch(at(true))).toBe('local-chat'); expect(sendsPicturesToCloud(at(true))).toBe(false)
   expect(html(createElement(LocalSetupStrip, { held: null, snap: at(false, 'cloud') }))).toBe('')
   expectMarkupContainsAll(html(createElement(LocalSetupStrip, { held: null, snap: at(true, 'cloud') })), ['This chat stays on', '(OpenRouter)</button>'])
+})
+
+test('the folder of a chat is kept private from the model menu, which says what that means in each mode', () => {
+  const at = (name: string, cwd: string, folders: string[], over: Record<string, unknown> = {}): string => html(createElement(KeepPrivateSwitch, { onManage: () => {}, snap: snap({ cwd, runMode: mode(name, { private_folders: folders, privacy: { all_files: false }, ...over }) }) }))
+  const acme = '/Users/sam/Clients/Acme', open = at('hybrid', acme, [])
+  expectMarkupContainsAll(open, ['Keep this folder private', 'The cloud model can open “Acme”.', '>Private folders</button>']); expect(open).not.toContain('checked')
+  expectMarkupContainsAll(at('hybrid', acme, [acme]), ['checked=""', 'The cloud model cannot open “Acme”. Ternary Bonsai 2.5 27B on this Mac works in it, which takes longer.', 'All private folders'])
+  expectMarkupContainsAll(at('cloud', acme, [acme]), ['in Cloud nothing works in it. In Hybrid, Ternary Bonsai 2.5 27B on this Mac does.'])
+  // Kept by a folder above it: this switch cannot open it alone.
+  expectMarkupContainsAll(at('hybrid', acme, ['/Users/sam/Clients']), ['disabled=""', 'checked=""', '“Acme” is in ~/Clients, which is private.'])
+  expectMarkupContainsAll(at('cloud', '/Users/sam/Clients', [acme]), ['One folder in “Clients” is private. The cloud model can open the rest.'])
+  expectMarkupContainsAll(at('hybrid', acme, [], { privacy: { all_files: true } }), ['Every file is private', 'does all the file work'])
+  // Nothing goes out in Local, the home folder is where everything lives, and an older runtime has no private folders.
+  for (const none of [at('private', acme, []), at('hybrid', '/Users/sam', []), at('hybrid', acme, [], { lead: 'local' }), html(createElement(KeepPrivateSwitch, { onManage: () => {}, snap: snap({ cwd: acme, runMode: mode('hybrid') }) }))]) expect(none).toBe('')
+  expect(folderPrivacy('/Users/sam/Clients2', ['/Users/sam/Clients'])).toEqual({ keptBy: null, itself: false, inside: 0 })
+})
+
+test('Settings lists the private folders, adds one through the folder dialog, and sends each change at once', async () => {
+  const page = (name: string, folders: string[] | undefined, over: Partial<Snapshot> = {}): string => html(createElement(PrivateFoldersSettings, { snap: snap({ runMode: mode(name, folders ? { private_folders: folders, privacy: { all_files: false } } : {}), ...over }) }))
+  expectMarkupContainsAll(page('hybrid', ['/Users/sam/Clients/Acme']), ['Private folders', '>Acme<', '~/Clients/Acme', 'Stop keeping ~/Clients/Acme private', 'Add a folder', 'Keep every file private', 'What a chat has already read stays in that chat.'])
+  expectMarkupContainsAll(page('cloud', []), ['None yet.', 'In Cloud nothing works in them']); expect(page('cloud', [])).not.toContain('Keep every file private')
+  expect(page('hybrid', undefined)).toBe(''); expect(page('hybrid', [], { storageScope: 'ssh:box' })).toBe('')
+
+  let folders: string[] = []
+  const bridge = connect((m, p) => {
+    if (m !== 'private_folders.set') return { ok: true }
+    const { add = [], remove = [] } = p as { add?: string[]; remove?: string[] }
+    if (add.includes('/gone')) return { ok: false, code: 'invalid_folder', error: 'There is no such folder.' }
+    folders = [...folders.filter(f => !remove.includes(f)), ...add]
+    return { ok: true, mode: 'hybrid', worker: cloudWorker, lead: 'cloud', private_folders: folders, privacy: { all_files: false }, restart_pending: false, locked_by: [] }
+  })
+  const picks: Array<string | null> = ['/Users/sam/Taxes', null]
+  Object.assign(bridge, { chooseFolder: async () => picks.shift() ?? null })
+  await store.addPrivateFolder(); await store.addPrivateFolder()
+  expect(store.getSnapshot().runMode?.privateFolders).toEqual(['/Users/sam/Taxes'])
+  await store.changePrivateFolders({ add: ['/gone'] })
+  expect(store.getSnapshot()).toMatchObject({ runModeError: 'There is no such folder.', runModeSaving: false, runMode: { privateFolders: ['/Users/sam/Taxes'] } })
+  await store.changePrivateFolders({ remove: ['/Users/sam/Taxes'] })
+  expect(store.getSnapshot()).toMatchObject({ runModeError: '', runMode: { privateFolders: [] } })
+  expect(bridge.calls.filter(c => c.method === 'private_folders.set').map(c => c.params)).toEqual([{ add: ['/Users/sam/Taxes'] }, { add: ['/gone'] }, { remove: ['/Users/sam/Taxes'] }])
+})
+
+test('the card for a sensitive file names both models, says why it asks, and sends the answer picked', async () => {
+  const both = snap({ runMode: mode('hybrid', { private_folders: [], privacy: { all_files: false, ask_sensitive: true } }), localSetup: setup({ status: status({ ready: true, model: { id: BONSAI, label: 'Ternary Bonsai 2.5 27B', bytes: 8_270_000_000, downloaded: true } }) }) }), without = snap({ runMode: both.runMode }), unknown = snap({ runMode: both.runMode, localSetup: setup({ status: null }) })
+  const one = { files: [{ name: 'Taxes/W-2 2025.pdf', says: 'looks like tax records' }], result: '' }, name = cloudModel(both)!.name
+  expect(sensitiveTitle(one, both)).toBe(`Let ${name} read “Taxes/W-2 2025.pdf”?`); expect(sensitiveTitle({ ...one, files: [...one.files, ...one.files] }, both)).toBe(`Let ${name} read these 2 files?`)
+  expect(sensitiveTitle({ files: [], result: 'has what look like 3 Social Security numbers' }, both)).toBe(`Send this result to ${name}?`)
+  expect(sensitiveOption({ optionId: 'keep', name: 'Keep it on this computer', kind: 'reject_once' }, both)).toBe('Use Ternary Bonsai 2.5 27B on this Mac'); expect(sensitiveOption({ optionId: 'keep', name: 'Keep it on this computer', kind: 'reject_once' }, without)).toBe('Keep on this Mac'); expect(sensitiveOption({ optionId: 'keep', name: '', kind: 'reject_once' }, unknown)).toMatch(/^Use .+ on this Mac$/); expect(sensitiveOption({ optionId: 'read', name: 'Let it read', kind: 'allow_once' }, both)).toBe('Let it read')
+  expectMarkupContainsAll(html(createElement(SensitiveBody, { sensitive: one, command: 'cat x', snap: both })), ['It looks like tax records.', 'private but slower', '<summary>Show the command</summary>'])
+  expectMarkupContainsAll(html(createElement(SensitiveBody, { sensitive: one, command: '', snap: without })), ['If you say no, it stays on this Mac'])
+  expectMarkupContainsAll(html(createElement(SensitiveBody, { sensitive: { files: [], result: 'has what look like 3 Social Security numbers' }, command: '', snap: both })), ['It has what look like 3 Social Security numbers.'])
+  expectMarkupContainsAll(html(createElement(SensitiveBody, { sensitive: { files: [{ name: 'people.csv', says: '' }], result: 'has what look like 3 Social Security numbers' }, command: '', snap: both })), ['What was read from “people.csv” has what look like 3 Social Security numbers.', `${name} gets only a short answer`])
+  const many = Array.from({ length: 7 }, (_, i) => ({ name: `Payslip ${i}.pdf`, says: 'looks like pay or staff records' }))
+  expectMarkupContainsAll(html(createElement(SensitiveBody, { sensitive: { files: many, result: '' }, command: '', snap: both })), ['Payslip 4.pdf', 'and 2 more'])
+
+  const bridge = connect(() => ({ ok: true }))
+  bridge.push('approval_request', {
+    id: 'p1', request_id: 'p1', tool_name: 'exec_command', inputs: { cmd: 'cat', args: ['payroll.csv'] }, cwd: '/work', allow_permanent: true, sensitive_files: { files: [{ name: 'payroll.csv', says: 'looks like pay or staff records' }] },
+    options: [{ option_id: 'read', name: 'Let it read', kind: 'allow_once' }, { option_id: 'read_all', name: 'Any file in this chat', kind: 'allow_always' }, { option_id: 'keep', name: 'Keep it on this computer', kind: 'reject_once' }],
+  })
+  const approval = store.getSnapshot().approval!, card = html(createElement(ApprovalCard, { approval, policy: 'accept-all' }))
+  expectMarkupContainsAll(card, ['read “payroll.csv”?', 'It looks like pay or staff records.', 'cat payroll.csv', 'Let it read', 'Any file in this chat', 'data-option-id="keep"']); expect(card).not.toContain('Policy:'); expect(card).not.toContain('--danger')
+  store.approveWithOption('p1', 'keep'); await waitUntil(() => bridge.calls.some(c => c.method === 'permission_response'))
+  expect(bridge.calls.find(c => c.method === 'permission_response')?.params).toEqual({ request_id: 'p1', response: 'reject', option_id: 'keep' })
+})
+
+test('asking about sensitive files is a switch in Settings, for Hybrid led by the cloud, and the menu says when it is on', async () => {
+  const at = (ask: boolean, over: Record<string, unknown> = {}, name = 'hybrid'): Partial<Snapshot> => ({ cwd: '/Users/sam/Clients/Acme', runMode: mode(name, { private_folders: [], privacy: { all_files: false, ask_sensitive: ask }, ...over }) })
+  const page = (over: Partial<Snapshot>): string => html(createElement(PrivateFoldersSettings, { snap: snap(over) })), menu = (over: Partial<Snapshot>): string => html(createElement(KeepPrivateSwitch, { onManage: () => {}, snap: snap(over) }))
+  expectMarkupContainsAll(page(at(true)), ['Ask before opening sensitive files', 'checked=""']); expect(page(at(false))).toContain('Ask before opening sensitive files'); expect(page(at(false))).not.toContain('checked')
+  for (const none of [at(true, {}, 'cloud'), at(true, { privacy: { all_files: true, ask_sensitive: true } })]) expect(page(none)).not.toContain('Ask before opening')
+  expect(menu(at(true))).toContain('It asks first if a file looks sensitive.'); expect(menu(at(false))).not.toContain('sensitive'); expect(menu(at(true, {}, 'cloud'))).not.toContain('sensitive')
+  const bridge = connect(m => m === 'run_mode.set' ? { ok: true, mode: 'hybrid', worker: cloudWorker, lead: 'cloud', private_folders: [], privacy: { all_files: false, ask_sensitive: false }, restart_pending: false, locked_by: [] } : { ok: true })
+  await store.setRunMode('hybrid', { privacy: { askSensitive: false } })
+  expect(bridge.calls.find(c => c.method === 'run_mode.set')?.params).toEqual({ mode: 'hybrid', privacy: { ask_sensitive: false } }); expect(store.getSnapshot().runMode?.privacy.askSensitive).toBe(false)
+})
+
+test('someone whose Hybrid keeps every file private is offered the faster one, and nothing changes until they say so', () => {
+  const strip = (over: Record<string, unknown>, name = 'hybrid'): string => html(createElement(LocalSetupStrip, { held: null, snap: snap({ model: 'claude-code/opus', runMode: mode(name, { lead: name === 'hybrid' ? 'cloud' : null, private_folders: [], ...over }) }) }))
+  expectMarkupContainsAll(strip({ privacy: { all_files: true } }), ['Hybrid can be much faster now', 'It asks before it opens a file that looks sensitive, and never opens folders you keep private.', 'Use the faster Hybrid', 'Keep every file private'])
+  expect(strip({ privacy: { all_files: false } })).toBe(''); expect(strip({ privacy: { all_files: true } }, 'cloud')).toBe(''); expect(strip({ privacy: { all_files: true }, private_folders: undefined })).toBe('')
 })
 
 test('Settings connects a source without using it', () => {
@@ -266,7 +389,10 @@ test('names in the menu are real models, including the one on a server of the pe
 test('each mode states where typed text and files go', () => {
   const text = Object.fromEntries(modeTexts('this Mac').map(t => [t.mode, t.privacy]))
   expect(text.private).toBe('Nothing you type leaves this Mac.')
-  expect(text.cloud).toContain('go to that model’s provider')
+  expect(text.cloud).toContain('go to that model’s provider'); expect(text.hybrid).toContain('go to that model’s provider')
+  const hybrid = (asks: boolean) => modeTexts('this Mac', false, asks).find(t => t.mode === 'hybrid')!.summary
+  expect(hybrid(true)).toBe('A cloud model does the work. It asks before it opens a file that looks sensitive. A model on this Mac handles what you keep private.'); expect(hybrid(false)).not.toContain('sensitive')
+  expect(modeTexts('this Mac', true).find(t => t.mode === 'hybrid')?.privacy).toContain('The files themselves stay on this Mac.')
   expect(setupLine(snap({ runMode: null, localSetup: setup({ job: running }) }), { mode: 'private', profile: null, model: null, lead: null })).toContain('it is sent when the model is ready')
   expect(localAvailability({ localSetup: setup({ status: null }) })).toMatchObject({ checking: true, ready: false })
 })

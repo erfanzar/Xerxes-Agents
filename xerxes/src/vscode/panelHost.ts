@@ -151,6 +151,7 @@ export class PanelHost {
       case 'desktop:resume': return this.session
       case 'desktop:starts-fresh': { const f = this.fresh; this.fresh = false; return f }
       case 'desktop:activate-context': throw new Error('Switch folders with File → Open Folder in VS Code.')
+      case 'desktop:choose-folder': return this.ports.chooseFolder()
       case 'desktop:choose-workspace': { const dir = await this.ports.chooseFolder(); if (dir) await this.ports.openFolder(dir); return dir }
       case 'desktop:use-workspace': {
         const dir = typeof args[0] === 'string' ? args[0] : ''

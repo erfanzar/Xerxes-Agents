@@ -21,6 +21,7 @@ export const READ_ONLY_INSPECTION_TOOL_NAMES: ReadonlySet<string> = new Set([
 const PATCH_MUTATING_TOOL_NAMES = new Set(['ApplyPatchTool', 'apply_patch', 'apply_patch_tool', 'git_apply_patch'])
 const FILE_MUTATING_TOOL_NAMES = new Set([
   'AppendFile', 'ApplyPatchTool', 'Edit', 'FileEditTool', 'MultiEdit', 'NotebookEdit', 'NotebookEditTool', 'Write', 'WriteFile', 'XlsxConvert', 'XlsxWriter', 'PdfWriter',
+  'PdfEditor', 'DocxWriter', 'SlidesWriter', 'OfficeEditor',
   'append_file', 'apply_patch', 'apply_patch_tool', 'edit_file', 'file_edit_tool', 'find_and_replace', 'git_apply_patch', 'notebook_edit_tool', 'replace_in_file', 'write_file',
 ])
 const CSV_TOOL_NAMES = new Set(['CSVProcessor', 'csv_processor'])

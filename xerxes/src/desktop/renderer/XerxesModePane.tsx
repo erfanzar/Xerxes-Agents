@@ -104,7 +104,7 @@ export function XerxesModePane({ snap, localName, cloudName }: {
           </div>
           <p className="t3-mpop__mode-note">{lead === 'local'
             ? `Asks ${cloud} only when it is stuck, and only with your OK.`
-            : `${localName} does the file work on ${machine}; the lead never reads your files.`}</p>
+            : view.privacy.allFiles ? `${localName} does the file work on ${machine}; the lead never reads your files.` : `${localName} on ${machine} handles what you keep private.`}</p>
         </>
       )}
 

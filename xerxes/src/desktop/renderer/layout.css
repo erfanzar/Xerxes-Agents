@@ -599,7 +599,8 @@
   :root:not(#layout) .atelier :is(.desktop-rail .file-browser--preview:not(.file-browser--tree)>.file-browser__navigation,.desktop-rail .file-browser--preview.file-browser--tree>.file-browser__document){display:none}
   :root:not(#layout) .atelier .desktop-rail .file-browser--preview.file-browser--tree>.file-browser__navigation{flex:1;max-height:none;border:0}
 }
-@container (min-width:521px){:root:not(#layout) .atelier .desktop-rail .file-browser--preview.file-browser--tree{grid-template-columns:minmax(0,1fr)}:root:not(#layout) .atelier .desktop-rail .file-browser--preview.file-browser--tree>.file-browser__navigation{display:none}}
+/* A file opened from the chat has the panel to itself; its button brings the list back. */
+@container (min-width:521px){:root:not(#layout) .atelier .desktop-rail .file-browser--preview:is(.file-browser--tree:not(.file-browser--alone),.file-browser--alone:not(.file-browser--tree)){grid-template-columns:minmax(0,1fr);&>.file-browser__navigation{display:none}}}
 :root:not([data-host='vscode']):not(#layout) .atelier .modal:has(>.modal__side){width:min(980px,calc(100vw - 48px));height:min(720px,calc(100dvh - 56px));overflow:hidden}
 :root:not([data-host='vscode']):not(#layout) .atelier .modal:not(:has(>.modal__side)){width:min(580px,calc(100vw - 48px));height:auto;max-height:calc(100dvh - 64px);overflow:hidden}
 :root[data-theme='light']:not(#layout) .atelier{

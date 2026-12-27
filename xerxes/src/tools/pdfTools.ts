@@ -63,7 +63,7 @@ export function registerPdfTools(registry: ToolRegistry, options: PdfToolOptions
   registry.register(PDF_WRITER_DEFINITION, (inputs, _context, signal) => writePdf(inputs, options, signal), 'default', PDF_WRITER_CAPS, PDF_WRITER_GUIDANCE)
 }
 
-interface PdfSource { readonly kind: PdfSourceKind; readonly text: string; readonly baseDir?: string }
+export interface PdfSource { readonly kind: PdfSourceKind; readonly text: string; readonly baseDir?: string }
 
 export async function writePdf(inputs: JsonObject, options: PdfToolOptions, signal?: AbortSignal): Promise<JsonObject> {
   if (options.platform !== 'darwin') {
@@ -82,7 +82,7 @@ export async function writePdf(inputs: JsonObject, options: PdfToolOptions, sign
 
   const target = await options.resolvePath(path)
   if (!overwrite && await exists(target)) throw new ValidationError('path', 'already exists; pass overwrite=true to replace it', path)
-  const source = await readSource(inputs, options)
+  const source = await readDocumentSource(inputs, options)
   const token = (options.pageBreakToken ?? randomToken)()
   const resolveReadable = options.resolveReadable ?? options.resolvePath
   const prepared = await preparePdfHtml(
@@ -111,7 +111,7 @@ export async function writePdf(inputs: JsonObject, options: PdfToolOptions, sign
   }
 }
 
-async function readSource(inputs: JsonObject, options: PdfToolOptions): Promise<PdfSource> {
+export async function readDocumentSource(inputs: JsonObject, options: Pick<PdfToolOptions, 'resolvePath' | 'resolveReadable'>): Promise<PdfSource> {
   const given = (['markdown', 'html', 'source_path'] as const).filter(k => inputs[k] !== undefined && inputs[k] !== null)
   if (given.length !== 1) throw new ValidationError('markdown', `give exactly one of markdown, html or source_path (got ${given.length ? given.join(', ') : 'none'})`)
   const key = given[0]!
