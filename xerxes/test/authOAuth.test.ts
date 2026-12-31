@@ -9,6 +9,7 @@ import { OAuthClient, anthropicPreset, copilotPreset, githubPatPreset, openaiPre
 import { CredentialConflictError, CredentialStorage, CredentialTamperedError } from '../src/auth/storage.js'
 import { OAuthToken, buildAuthorizeUrl, exchangeCode, generatePkcePair, refreshToken, type OAuthConfig, type OAuthFetch } from '../src/mcp/oauth.js'
 import { withTempDir } from './support/tempWorkspace.js'
+import { runLoopbackCallback } from '../src/auth/oauthFlows.js'
 
 const CONFIG: OAuthConfig = {
   clientId: 'client-id',
@@ -208,3 +209,16 @@ test('guarded saves compare-and-swap against the on-disk record seen at load', (
   await storage.save('github', new OAuthToken({ accessToken: 'recreated' }), { expectedFingerprint: null })
   expect((await storage.load('github'))?.accessToken).toBe('recreated')
 }))
+
+test('a second sign-in on the same port reaches its own listener, not the one that just closed', async () => {
+  const listen = (port: number, name: string) => runLoopbackCallback<string>({
+    port, forceStop: false, timeoutMs: 5_000, onTimeout: () => new Error('timeout'), onAbort: () => new Error('abort'),
+    fetch(_request, finish) { finish(name); return new Response(name) },
+  })
+  let port = 0
+  for (const name of ['first', 'second', 'third']) {
+    const callback = listen(port, name); port = callback.port
+    expect(await (await fetch(`http://127.0.0.1:${port}/callback`)).text()).toBe(name)
+    expect(await callback.result).toBe(name)
+  }
+})

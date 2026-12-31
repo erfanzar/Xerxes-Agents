@@ -174,7 +174,10 @@ export function runLoopbackCallback<T>(options: LoopbackCallbackOptions<T>): {
       // The daemon synchronously loads providers even when nobody is signing in. Bun's
       // logo macro must stay out of that require() graph; load it only on a browser return.
       const { signInPage } = await import('./signInPage.js')
-      return options.fetch(req, finish, signInPage)
+      const page = await options.fetch(req, finish, signInPage)
+      // A retry listens on the same fixed port. On Bun 1.3.12 a kept-alive connection would still reach this listener.
+      page.headers.set('Connection', 'close')
+      return page
     },
   })
   const port = Number(server.url.port) || options.port
