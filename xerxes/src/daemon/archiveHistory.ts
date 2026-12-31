@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat } from 'node:fs/promises'
+import { lstat, open } from 'node:fs/promises'
 import { createZstdDecompress } from 'node:zlib'
 import { isCompactionSummaryMessage } from '../context/compressor.js'
 import { parseTranscriptJson } from '../session/zstdTranscriptCodec.js'
@@ -93,27 +93,65 @@ function parseRecord(bytes: Buffer): Record<string, unknown> | undefined {
   return undefined
 }
 
+/**
+ * Byte offsets where the zstd frames of a file end. Every compression pass adds a frame, and the streaming decompressor of
+ * the oldest supported Bun stops after the first one. Anything unreadable is left to the decompressor as one last piece.
+ */
+async function zstdFrameEnds(path: string): Promise<number[]> {
+  const file = await open(path), ends: number[] = [], head = Buffer.alloc(8)
+  try {
+    const { size } = await file.stat(), read = async (at: number, n: number) => (await file.read(head, 0, n, at)).bytesRead === n
+    for (let at = 0; at < size;) {
+      if (!await read(at, 8)) return [...ends, size]
+      const magic = head.readUInt32LE(0)
+      let next = at + 8
+      if ((magic & 0xfffffff0) >>> 0 === 0x184d2a50) next += head.readUInt32LE(4)
+      else if (magic === 0xfd2fb528) {
+        const flags = head[4]!, single = flags >> 5 & 1
+        next = at + 5 + (single ? 0 : 1) + [0, 1, 2, 4][flags & 3]! + [single, 2, 4, 8][flags >> 6]!
+        for (let last = false; !last;) {
+          if (!await read(next, 3)) return [...ends, size]
+          const block = head.readUIntLE(0, 3)
+          last = (block & 1) === 1
+          next += 3 + ((block >> 1 & 3) === 1 ? 1 : block >> 3) // a run-length block stores one byte
+        }
+        if (flags >> 2 & 1) next += 4 // checksum
+      } else return [...ends, size]
+      if (next > size) return [...ends, size]
+      ends.push(at = next)
+    }
+    return ends
+  } finally { await file.close() }
+}
+
+async function* archiveChunks(path: string): AsyncGenerator<Buffer> {
+  if (!path.endsWith('.zst')) { yield* createReadStream(path) as AsyncIterable<Buffer>; return }
+  let start = 0
+  for (const end of await zstdFrameEnds(path)) {
+    const file = createReadStream(path, { start, end: end - 1 }), source = file.pipe(createZstdDecompress())
+    // pipe() leaves the reader waiting forever when the file itself fails.
+    file.on('error', error => source.destroy(error))
+    try { yield* source as AsyncIterable<Buffer> } finally { source.destroy(); file.destroy() }
+    start = end
+  }
+}
+
 /** One line at a time, so a long archive is never in memory as a whole. */
 async function* archiveLines(path: string): AsyncGenerator<Buffer> {
-  const file = createReadStream(path), source = path.endsWith('.zst') ? file.pipe(createZstdDecompress()) : file
-  // pipe() leaves the reader waiting forever when the file itself fails.
-  if (source !== file) file.on('error', error => source.destroy(error))
   let pending: Buffer[] = [], empty = true
-  try {
-    for await (const chunk of source as AsyncIterable<Buffer>) {
-      let from = 0
-      empty = false
-      for (let nl = chunk.indexOf(0x0a); nl >= 0; nl = chunk.indexOf(0x0a, from)) {
-        const tail = chunk.subarray(from, nl)
-        yield pending.length ? Buffer.concat([...pending, tail]) : tail
-        pending = []; from = nl + 1
-      }
-      if (from < chunk.byteLength) pending.push(chunk.subarray(from))
+  for await (const chunk of archiveChunks(path)) {
+    let from = 0
+    empty = false
+    for (let nl = chunk.indexOf(0x0a); nl >= 0; nl = chunk.indexOf(0x0a, from)) {
+      const tail = chunk.subarray(from, nl)
+      yield pending.length ? Buffer.concat([...pending, tail]) : tail
+      pending = []; from = nl + 1
     }
-    // The decompressor ends quietly on a cut-off file. A cut inside a record is reported by the parser; this is the rest.
-    if (empty && source !== file) throw new Error('Conversation archive is damaged and could not be read; the file is preserved for recovery')
-    if (pending.length) yield Buffer.concat(pending)
-  } finally { source.destroy(); file.destroy() }
+    if (from < chunk.byteLength) pending.push(chunk.subarray(from))
+  }
+  // The decompressor ends quietly on a cut-off file. A cut inside a record is reported by the parser; this is the rest.
+  if (empty && path.endsWith('.zst')) throw new Error('Conversation archive is damaged and could not be read; the file is preserved for recovery')
+  if (pending.length) yield Buffer.concat(pending)
 }
 
 interface ArchivePart { readonly path: string; readonly size: number; readonly stamp: string }

@@ -287,25 +287,31 @@ async function consent(ctx: Context, provider: Provider, ports: BrowserPorts, ap
   const server = Bun.serve({
     hostname: '127.0.0.1', port: ctx.app?.port ?? 0, development: false,
     fetch(request, listener) {
-      const url = new URL(request.url), q = url.searchParams
-      if (consumed || request.method !== 'GET' || url.pathname !== '/callback' || request.headers.get('host') !== `${host}:${server.port}` ||
-          q.getAll('state').length !== 1 || !constantTimeEquals(q.get('state') ?? '', state)) return signInPage(name, 'invalid', 400)
-      consumed = true
-      const code = q.get('code'), issuers = q.getAll('iss')
-      // RFC 9207: compare every supplied issuer verbatim, and require it whenever advertised.
-      const verified = issuers.length ? issuers.length === 1 && issuers[0] === provider.issuer : !provider.requireIssuer
-      if (!verified || q.has('error') || !visible(code) || q.getAll('code').length !== 1) {
-        const denied = verified && !q.has('code') && q.getAll('error').length === 1 && q.get('error') === 'access_denied'
-        result.reject(new ConnectorSignInError(denied ? 'denied' : 'callback'))
-        return signInPage(name, denied ? 'denied' : 'invalid', 400)
-      }
-      ports.signIn?.progress('exchange')
-      result.resolve(code)
-      if (!ports.signIn) return signInPage(name, 'received')
-      listener.timeout(request, 35) // Allow the bounded 30-second browser handoff to finish.
-      return connectorSignInPage(name, ports.signIn.result)
+      const page = answer(request, listener)
+      // A connector with a fixed port reuses it for the next sign-in. A kept-alive connection would still reach this listener.
+      page.headers.set('Connection', 'close')
+      return page
     },
   })
+  function answer(request: Request, listener: typeof server): Response {
+    const url = new URL(request.url), q = url.searchParams
+    if (consumed || request.method !== 'GET' || url.pathname !== '/callback' || request.headers.get('host') !== `${host}:${server.port}` ||
+        q.getAll('state').length !== 1 || !constantTimeEquals(q.get('state') ?? '', state)) return signInPage(name, 'invalid', 400)
+    consumed = true
+    const code = q.get('code'), issuers = q.getAll('iss')
+    // RFC 9207: compare every supplied issuer verbatim, and require it whenever advertised.
+    const verified = issuers.length ? issuers.length === 1 && issuers[0] === provider.issuer : !provider.requireIssuer
+    if (!verified || q.has('error') || !visible(code) || q.getAll('code').length !== 1) {
+      const denied = verified && !q.has('code') && q.getAll('error').length === 1 && q.get('error') === 'access_denied'
+      result.reject(new ConnectorSignInError(denied ? 'denied' : 'callback'))
+      return signInPage(name, denied ? 'denied' : 'invalid', 400)
+    }
+    ports.signIn?.progress('exchange')
+    result.resolve(code)
+    if (!ports.signIn) return signInPage(name, 'received')
+    listener.timeout(request, 35) // Allow the bounded 30-second browser handoff to finish.
+    return connectorSignInPage(name, ports.signIn.result)
+  }
   const deadline = requestDeadline(ports.consentTimeoutMs ?? 180_000, 'Connector sign-in', ctx.signal)
   try {
     const redirectUri = `http://${host}:${server.port}/callback`
