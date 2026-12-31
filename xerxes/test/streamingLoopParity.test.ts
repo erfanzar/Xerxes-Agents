@@ -86,7 +86,7 @@ test('streaming loop waits for detached subagents and resumes the same parent tu
   expect(requests[1]?.messages).toContainEqual({ role: 'user', origin: 'harness', content: '[sub-agent events]\n[agent result title="Review" status=completed]\nreview findings\n[/agent result]' })
   expect(state.turnCount).toBe(1)
   expect(state.messages.filter(m => m.role === 'user')).toHaveLength(2)
-  expect(events.filter(e => e.type === 'text').map(e => e.text)).toEqual(['The review is running.', 'Integrated review findings.'])
+  expect(events.filter(e => e.type === 'text').map(e => e.text)).toEqual(['The review is running.', '\n\n', 'Integrated review findings.'])
 })
 
 test('streaming loop persists joined subagent results before honoring a simultaneous parent cancellation', async () => {

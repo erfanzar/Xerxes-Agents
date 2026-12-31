@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
+import { LEGACY_RETRY_LABEL, retryProgressLabel } from '../../client/retryProgress.js'
 import { compactObj, isPlainObject } from '../../client/wireSchema.js'
 import { MacOSScrollAccel, type KeyBinding, type KeyEvent, type ScrollBoxRenderable, type TextareaRenderable } from '@opentui/core'
 import { useKeyboard, usePaste, useTerminalDimensions } from '@opentui/react'
@@ -74,7 +75,7 @@ import { ReasoningPicker } from './reasoningPicker.js'
 import { RunOverlay } from './runOverlay.js'
 import { ScheduleOverlay } from './scheduleOverlay.js'
 import { SessionPicker } from './sessionPicker.js'
-import { BrailleSpinner, ShimmerText, useShimmerTick } from './shimmerText.js'
+import { BrailleSpinner, ShimmerText, shimmerMotionReduced, useSharedProgressTick, useShimmerTick } from './shimmerText.js'
 import { SideQuestionOverlay } from './sideQuestionOverlay.js'
 import { SnapshotOverlay } from './snapshotOverlay.js'
 import { SuperagentOverlay } from './superagentOverlay.js'
@@ -212,6 +213,7 @@ export function LiveProgressPill({ cols, tick }: { cols?: number; tick?: number 
   const providerWaiting = useTurnSelector(s => s.providerWaiting)
   const reasoningStreaming = useTurnSelector(s => s.reasoningStreaming)
   const networkRetrying = useTurnSelector(s => s.networkRetrying)
+  const retryProgress = useTurnSelector(s => s.retryProgress)
   const streaming = useTurnSelector(s => s.streaming)
   const streamSegments = useTurnSelector(s => s.streamSegments)
   const streamPendingTools = useTurnSelector(s => s.streamPendingTools)
@@ -222,13 +224,15 @@ export function LiveProgressPill({ cols, tick }: { cols?: number; tick?: number 
     busy: ui.busy, providerWaiting, reasoningStreaming, streamPendingTools, streamSegments, streaming, thinkingVisible, tools
   })
   const active = (live || compacting) && !(!networkRetrying && !compacting && tools.length === 0 && thinkingInline)
-  const liveTick = useShimmerTick(active && tick === undefined)
-  const effectiveTick = tick ?? liveTick
+  const now = Date.now(), motionReduced = shimmerMotionReduced()
+  const countingDown = retryProgress !== null && now - retryProgress.receivedAt < retryProgress.delayMs
+  const liveTick = useSharedProgressTick(active && tick === undefined && (!motionReduced || countingDown))
+  const effectiveTick = tick ?? (motionReduced ? 0 : liveTick)
   if (!active) return null
 
   const pulse = getTurnPulse()
-  const liveness = describeLiveness({ lastDeltaAt: pulse.lastDeltaAt, now: Date.now(), startedAt: pulse.startedAt, toolCount: tools.length })
-  const rawPhase = networkRetrying ? 'Retrying connection…' : compacting ? 'Compacting context…' : tools.length > 0 ? 'Working…'
+  const liveness = describeLiveness({ lastDeltaAt: pulse.lastDeltaAt, now, startedAt: pulse.startedAt, toolCount: tools.length })
+  const rawPhase = networkRetrying ? (retryProgress ? retryProgressLabel(retryProgress, now) : LEGACY_RETRY_LABEL) : compacting ? 'Compacting context…' : tools.length > 0 ? 'Working…'
     : reasoningStreaming || providerWaiting ? 'Thinking…' : liveness.phase === 'stalled' ? 'Waiting…' : 'Generating…'
 
   return (

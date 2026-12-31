@@ -11,7 +11,9 @@ type EventObserver = (type: string, payload: Record<string, unknown>) => void
 
 const connections = new WindowConnections<DaemonRpc>()
 const profileWindows = new Map<number, () => DaemonRpc>()
-const results = new Map<number, (method: string, result: Record<string, unknown>) => void>()
+type ResultObserver = (method: string, result: Record<string, unknown>) => void
+type BeginFactoryMutation = (action: unknown) => (() => void) | undefined
+const results = new Map<number, { observe: ResultObserver; beginFactory: BeginFactoryMutation | undefined }>()
 const batchers = new Map<number, { readonly batcher: DaemonEventBatcher; readonly cleanup: () => void }>()
 const superagentTargets = new Map<number, WebContents>()
 const superagentObservers = new Map<number, EventObserver>()
@@ -73,8 +75,9 @@ export function detachDaemon(id: number): void {
 /** Calls and events stay inside the workspace window that owns the connection. */
 export function registerDaemonBridge(
   target: WebContents, daemon?: DaemonRpc, observer?: EventObserver,
-  resultObserver?: (method: string, result: Record<string, unknown>) => void,
+  resultObserver?: ResultObserver,
   localSettings?: () => DaemonRpc,
+  beginFactory?: BeginFactoryMutation,
 ): void {
   if (!registered) {
     registered = true
@@ -82,6 +85,8 @@ export function registerDaemonBridge(
       const name = isAllowedRendererDaemonMethod(method) ? method : ''
       if (!name) throw new TypeError(`invalid rpc method: ${String(method).slice(0, 32)}`)
       assertParamsObject(params)
+      if (name.startsWith('factory.') && event.senderFrame !== event.sender.mainFrame) throw new Error('Darius Immortals requires the main Desktop window.')
+      if (name === 'mcp.connectors' && event.senderFrame !== event.sender.mainFrame) throw new Error('Plugin connections require the main Desktop window.')
       if (name === 'mcp.google' && event.senderFrame !== event.sender.mainFrame) throw new Error('Google settings require the main Desktop window.')
       if (name.startsWith('personalization.') && event.senderFrame !== event.sender.mainFrame) throw new Error('Personalization requires the main Desktop window.')
       if (name.startsWith('personalization.') && (params as Record<string, unknown> | null)?.global === true) {
@@ -96,17 +101,20 @@ export function registerDaemonBridge(
         const p = params as Record<string, unknown> | undefined
         return current.restartRuntime(p?.allow_legacy === true, p?.force === true).then(r => { flush(); return r }, e => { flush(); throw e })
       }
-      return current.call(name, (params ?? {}) as Record<string, unknown>).then(r => {
+      const args = (params ?? {}) as Record<string, unknown>
+      const release = name === 'factory.run' ? results.get(event.sender.id)?.beginFactory?.(args.action) : undefined
+      const call = current.call(name, args).then(r => {
         flush()
-        if (connections.get(event.sender.id) === current) results.get(event.sender.id)?.(name, r)
+        if (connections.get(event.sender.id) === current) results.get(event.sender.id)?.observe(name, r)
         return r
       }, e => { flush(); throw e })
+      return release ? call.finally(release) : call
     })
   }
   detachDaemon(target.id)
   if (localSettings) profileWindows.set(target.id, localSettings)
   if (!daemon) return
-  if (resultObserver) results.set(target.id, resultObserver)
+  if (resultObserver) results.set(target.id, { observe: resultObserver, beginFactory })
   const batcher = new DaemonEventBatcher({
     sendSingle(type, payload) { if (!target.isDestroyed()) target.send('daemon:event', { type, payload }) },
     sendBatch(frames) { if (!target.isDestroyed()) target.send(DAEMON_EVENT_BATCH_CHANNEL, frames) },

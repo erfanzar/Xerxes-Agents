@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { extname, join, resolve, sep } from 'node:path'
 
 import { DEFAULT_MAX_OUTPUT_TOKENS } from '../llms/outputTokens.js'
-import { DEFAULT_TEMPERATURE, DEFAULT_TOP_K } from '../llms/samplingDefaults.js'
+import { DEFAULT_TEMPERATURE, DEFAULT_TOP_K, DEFAULT_TOP_P } from '../llms/samplingDefaults.js'
 import { ConfigurationError } from './errors.js'
 import { errorMessage, isPlainRecord } from './parse.js'
 import { xerxesSubdirFor } from './paths.js'
@@ -140,7 +140,7 @@ export class SecurityConfig {
   toJSON(): SecurityConfigData { return serializeFields<SecurityConfigData>(this, SECURITY_SPECS) }
 }
 
-const LLM_BASE_SPECS = { provider: enm(LLMProvider, 'openai'), model: str('gpt-4'), apiKey: optStr(true), apiKeyEnvVar: str('OPENAI_API_KEY'), baseUrl: optStr(), temperature: num(DEFAULT_TEMPERATURE, 0, 2), maxTokens: num(DEFAULT_MAX_OUTPUT_TOKENS, 1, 1_000_000, true), topP: num(0.95, 0, 1), topK: num(DEFAULT_TOP_K, 0, 100, true), frequencyPenalty: num(0, -2, 2), presencePenalty: num(0, -2, 2), repetitionPenalty: num(1, 0.1, 2), timeout: num(60, 1, 600), maxRetries: num(3, 0, 10, true), enableStreaming: bool(true), enableCaching: bool(false) }
+const LLM_BASE_SPECS = { provider: enm(LLMProvider, 'openai'), model: str('gpt-4'), apiKey: optStr(true), apiKeyEnvVar: str('OPENAI_API_KEY'), baseUrl: optStr(), temperature: num(DEFAULT_TEMPERATURE, 0, 2), maxTokens: num(DEFAULT_MAX_OUTPUT_TOKENS, 1, 1_000_000, true), topP: num(DEFAULT_TOP_P, 0, 1), topK: num(DEFAULT_TOP_K, 0, 100, true), frequencyPenalty: num(0, -2, 2), presencePenalty: num(0, -2, 2), repetitionPenalty: num(1, 0.1, 2), timeout: num(60, 1, 600), maxRetries: num(3, 0, 10, true), enableStreaming: bool(true), enableCaching: bool(false) }
 export class LLMConfig {
   readonly provider!: LLMProvider; readonly model!: string; readonly apiKey!: string | undefined; readonly apiKeyEnvVar!: string
   readonly baseUrl!: string | undefined; readonly temperature!: number; readonly maxTokens!: number; readonly topP!: number
@@ -170,7 +170,7 @@ const OBSERVABILITY_SPECS = {
   enableTracing: bool(false), enableMetrics: bool(true), enableProfiling: bool(false),
   traceEndpoint: optStr(), metricsEndpoint: optStr(), serviceName: str('xerxes'),
   // Keep in sync with xerxes/package.json "version"; bundled runtime cannot read package.json at load time.
-  serviceVersion: str('0.10.8'), enableRequestLogging: bool(true), enableResponseLogging: bool(false), enableFunctionLogging: bool(true),
+  serviceVersion: str('1.0.0'), enableRequestLogging: bool(true), enableResponseLogging: bool(false), enableFunctionLogging: bool(true),
 }
 export class ObservabilityConfig {
   readonly enableTracing!: boolean; readonly enableMetrics!: boolean; readonly enableProfiling!: boolean

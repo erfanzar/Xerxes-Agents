@@ -1,5 +1,6 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
+import { LEGACY_RETRY_LABEL } from '../../client/retryProgress.js'
 import { compactObj, isPlainObject } from '../../client/wireSchema.js'
 import {
   REASONING_PULSE_MS, STREAM_BATCH_MS, STREAM_IDLE_BATCH_MS, STREAM_SCROLL_BATCH_MS, STREAM_TYPING_BATCH_MS
@@ -193,8 +194,8 @@ class TurnController {
     this.activeTools = []; this.streamTimer = clear(this.streamTimer); this.toolProgressTimer = clear(this.toolProgressTimer)
     this.bufRef = ''; this.resetLiveReasoningFilter()
     this.liveCompletedTools = []; this.pendingSegmentTools = []; this.segmentMessages = []; this.hasTransientTrail = false
-    patchTurnState({ streamPendingTools: [], streamSegments: [], streaming: '', subagents: [], tools: [], turnTrail: [] })
-    patchUiState({ busy: false })
+    patchTurnState({ networkRetrying: false, retryProgress: null, providerWaiting: false, streamPendingTools: [], streamSegments: [], streaming: '', subagents: [], tools: [], turnTrail: [] })
+    patchUiState({ busy: false, ...(getUiState().status === LEGACY_RETRY_LABEL ? { status: 'ready' } : {}) })
     resetFlowOverlays()
   }
 
@@ -340,6 +341,8 @@ class TurnController {
   }
 
   recordMessageComplete(payload: { interrupted?: boolean; rendered?: string; reasoning?: string; text?: string }) {
+    // A draft still waiting for a retry was never confirmed by the provider.
+    if (payload.interrupted && getTurnState().retryProgress) this.bufRef = ''
     this.closeReasoningSegment()
     if (this.interrupted && (payload.interrupted === true || String(payload.text ?? '').trim() === '[interrupted]')) {
       const segments = this.segmentMessages, partial = this.bufRef.trimStart(), tools = this.pendingSegmentTools
@@ -611,9 +614,9 @@ class TurnController {
     this.resetLiveReasoningFilter(); this.liveCompletedTools = []; this.clearToolTracking(); this.interrupted = false
     const key = getUiState().notice?.key
     if (key === 'credits.usage' || key === 'credits.grant_spent') this.clearNotice(key)
-    patchUiState({ busy: true })
+    patchUiState({ busy: true, ...(getUiState().status === LEGACY_RETRY_LABEL ? { status: 'running…' } : {}) })
     patchTurnState({
-      activity: [], networkRetrying: false, outcome: '', providerPromptTokens: 0,
+      activity: [], networkRetrying: false, retryProgress: null, outcome: '', providerPromptTokens: 0,
       providerStarted: false, providerWaiting: false, subagents: [], toolTokens: 0, tools: [], turnTrail: []
     })
   }

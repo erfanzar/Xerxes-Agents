@@ -112,6 +112,16 @@ test('streaming posts to the ADC endpoint with a bearer token and maps the SSE c
   expect(deltas).toHaveLength(6)
 }, 'xerxes-vertex-'))
 
+test('Vertex never releases a pending call after EOF or retries a blocked prompt as an empty reply', async () => {
+  for (const [payload, name] of [
+    [{ candidates: [{ content: { parts: [{ functionCall: { name: 'deploy', args: {} } }] } }] }, 'StreamTruncatedError'],
+    [{ promptFeedback: { blockReason: 'SAFETY' } }, 'ProviderError'],
+  ] as const) {
+    const client = new GoogleVertexClient({ apiKey: 'fixture', env: {}, fetchImplementation: async () => sseStream(payload) })
+    await expect(client.stream(HI).next()).rejects.toMatchObject({ name })
+  }
+})
+
 test('express api keys use the publisher endpoint with an api-key header', async () => {
   clearVertexTokenCache()
   const requests: { url: string; init?: RequestInit }[] = []

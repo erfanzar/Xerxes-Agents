@@ -88,6 +88,15 @@ export function canManageMcpName(manager: MCPManager, path: string, name: string
   return !create || !source?.allowWorkspace || !loadMcpConfig(source.projectPath, 'workspace/.mcp.json', true, false).servers.some(s => s.name === name)
 }
 
+// The gallery merges manual names case-insensitively. Apply the same rule to
+// live and newly added project registrations without altering manual MCP semantics.
+export function canUseHostedMcpName(manager: MCPManager, path: string, id: string): boolean {
+  const source = sources.get(manager)
+  if (source && source.path !== path) return false
+  if (manager.listConfiguredServers().some(name => name.toLowerCase() === id)) return false
+  return !source?.allowWorkspace || !loadMcpConfig(source.projectPath, 'workspace/.mcp.json', true, false).servers.some(s => s.name.toLowerCase() === id)
+}
+
 // Transport exceptions may contain arbitrary text (including launch arguments).
 export function maskedMcpStatus(status: MCPServerStatus | undefined) {
   if (!status) return null

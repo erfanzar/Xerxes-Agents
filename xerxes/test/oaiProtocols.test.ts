@@ -24,7 +24,7 @@ test('OpenAI chat requests normalize defaults, preserve extensions, and become p
       { role: 'system', content: 'Be concise.' },
       { role: 'assistant', content: '', tool_calls: [{ id: 'call-legacy', type: 'function', function: { name: 'ReadFile', arguments: { path: 'README.md' } } }] },
     ],
-    maxTokens: 64, temperature: 0.2, topK: 64, topP: 0.8, stop: ['END'],
+    maxTokens: 64, temperature: 0.2, topK: 20, topP: 0.8, stop: ['END'],
     tools: [{ type: 'function', function: { name: 'ReadFile', description: '', parameters: { type: 'object', properties: { path: { type: 'string' } } } } }],
     toolChoice: 'any',
   })

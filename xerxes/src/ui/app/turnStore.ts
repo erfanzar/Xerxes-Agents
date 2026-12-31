@@ -3,12 +3,13 @@
 import { atom, computed } from 'nanostores'
 import { useSyncExternalStore } from 'react'
 
+import type { RetryProgress } from '../../client/retryProgress.js'
 import type { ActiveTool, ActivityItem, Msg, SubagentProgress, TodoItem } from '../types.js'
 
 import { $uiState } from './uiStore.js'
 
 const buildTurnState = (): TurnState => ({
-  activity: [], compacting: false, networkRetrying: false, outcome: '',
+  activity: [], compacting: false, networkRetrying: false, retryProgress: null, outcome: '',
   providerPromptTokens: 0, providerStarted: false, providerWaiting: false,
   reasoning: '', reasoningActive: false, reasoningStreaming: false, reasoningTokens: 0,
   streamPendingTools: [], streamSegments: [], streaming: '', subagents: [],
@@ -112,7 +113,7 @@ const stampTurnDelta = (previous: TurnState, updated: TurnState) => {
 }
 
 export interface TurnState {
-  activity: ActivityItem[]; compacting: boolean; networkRetrying: boolean; outcome: string
+  activity: ActivityItem[]; compacting: boolean; networkRetrying: boolean; retryProgress: RetryProgress | null; outcome: string
   providerPromptTokens: number; providerStarted: boolean; providerWaiting: boolean
   reasoning: string; reasoningActive: boolean; reasoningStreaming: boolean; reasoningTokens: number
   streamPendingTools: string[]; streamSegments: Msg[]; streaming: string; subagents: SubagentProgress[]

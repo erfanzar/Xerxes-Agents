@@ -232,14 +232,20 @@ describe('Fix 7: Stale filesExpanded & railTabs pruning across context changes',
 })
 
 describe('Fix 8: ThreadDetailsCard overlap math, agent gating & T3Icon standardization', () => {
-  test('a restored active chat has a direct details toggle beside Views, independent of the inspector', () => {
+  test('a restored active chat has a direct details toggle beside the view links once the work sheet is closed', () => {
     const snap = makeSnapshot({ turnActive: true, blocks: [{ kind: 'user', text: 'Continue', id: 1 }] })
+    // A wide window opens the work sheet beside an active thread, so the floating card stays away.
+    stampStyle('vibes')
+    holder.window = { innerWidth: 1440, localStorage: { getItem: () => null } }
+    const wide = render(createElement(Shell, { snap }))
+    expectMarkupContainsAll(wide, ['data-desk-bar="true"', 'class="desktop-rail', '>Changes<', 'aria-label="Resize conversation"'])
+    expect(wide).not.toContain('data-thread-details-')
     for (const style of ['vibes', 'neo']) {
       stampStyle(style)
-      for (const [innerWidth, visible] of [[1440, false], [1800, true]] as const) {
+      for (const [innerWidth, visible] of [[700, false], [820, false]] as const) {
         holder.window = { innerWidth, localStorage: { getItem: (key: string) => key === 'xerxes.desktop.layout.v1' ? '{"sidebarWidth":316}' : null } }
         const html = render(createElement(Shell, { snap }))
-        expectMarkupContainsAll(html, ['aria-label="Toggle thread details"', `data-thread-details-toggle="true" aria-pressed="${visible}"`, 'aria-label="Views"'])
+        expectMarkupContainsAll(html, ['aria-label="Toggle thread details"', `data-thread-details-toggle="true" aria-pressed="${visible}"`, 'aria-label="Open a view"'])
         expect(html.includes('data-thread-details-mode="inline"')).toBe(visible)
         expect(html).not.toContain('data-right-panel-launcher="true"')
       }
@@ -319,14 +325,14 @@ describe('Fix 10: ActionDialog, OutputViewer, FindBar, AppUpdatePrompt, SessionM
     expectMarkupContainsAll(appSrc.slice(appSrc.indexOf('function SessionMenu('), appSrc.indexOf('// ── Statusline')), ['confirmingDelete, menu?.pending, menu?.error', 'new ResizeObserver(place)'])
   })
 
-  test('Brand cohesion: sidebar wordmark is Xerxes Agents and micro brand icons render crisp vector glyphs instead of smudged PNGs', () => {
+  test('Brand cohesion: the thread list has a plain title and micro brand icons render crisp vector glyphs instead of smudged PNGs', () => {
     const sidebarHtml = render(createElement(T3Sidebar, {
       snap: makeSnapshot(), page: null, sections: [], allRows: [], filter: '', setFilter: noop, inbox: parseThreadInboxState(null),
       undo: null, onUndo: noop, onDismissUndo: noop, onSetViewMode: noop, onToggleProjectScope: noop, onClearProjectScope: noop,
       onTogglePin: noop, onSnooze: noop, onToggleShelf: noop, canGoBack: false, canGoForward: false, onGoBack: noop, onGoForward: noop, onOpen: noop,
       sidebarToggle: createElement('button', { type: 'button' }, 'Toggle'), runtimeStatus: createElement('span', null, 'Connected'),
     }))
-    expect(sidebarHtml).toContain('<span class="t3-wordmark__brand">Xerxes</span><span class="t3-wordmark__sub">Agents</span>')
+    expect(sidebarHtml).toContain('<h2 class="t3-side__title">Threads</h2>')
     expect(sidebarHtml).not.toContain('Xerxes Code')
     expect(RASTER_BRAND_MIN_SIZE).toBe(0)
     const microIcon = render(createElement(RuntimeBrandIcon, { provider: 'xerxes', size: 13 }))

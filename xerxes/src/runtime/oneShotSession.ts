@@ -5,8 +5,8 @@ import { join, resolve } from 'node:path'
 
 import { ValidationError } from '../core/errors.js'
 import { isRecord } from '../core/parse.js'
-import type { HookRunner } from '../extensions/hooks.js'
-import { workspaceShellHooks } from '../extensions/workspaceHooks.js'
+import { autoHookOptions } from '../extensions/autoHooks.js'
+import { workspaceShellHooks, type WorkspaceHookRunners } from '../extensions/workspaceHooks.js'
 import { DaemonTranscriptStore, type DaemonTranscript, type RawMessage } from '../session/daemonTranscript.js'
 import type { AgentState } from '../streaming/events.js'
 import type { ChatMessage } from '../types/messages.js'
@@ -16,11 +16,12 @@ type Environment = Readonly<Record<string, string | undefined>>
 
 export function userHookRunnerForCwd(options: {
   readonly home: string; readonly environment?: Environment; readonly reportError?: (message: string) => void
-}): (cwd: string) => HookRunner {
-  const optIn = (options.environment ?? process.env).XERXES_ALLOW_WORKSPACE_CONFIG ?? ''
+}): WorkspaceHookRunners {
+  const environment = options.environment ?? process.env, optIn = environment.XERXES_ALLOW_WORKSPACE_CONFIG ?? '', auto = autoHookOptions(options.home, environment)
   return workspaceShellHooks({
     home: options.home, allowWorkspace: optIn === '1' || /^(true|yes|on)$/i.test(optIn),
     reportError: options.reportError ?? (err => console.error(`hooks: ${err}`)),
+    ...(auto ? { auto } : {}),
   })
 }
 

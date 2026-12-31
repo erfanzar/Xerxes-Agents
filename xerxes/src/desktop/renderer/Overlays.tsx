@@ -18,6 +18,7 @@ import { BUILT_IN_PALETTE_NAME, DEFAULT_PALETTE_NAME, PALETTES, loadPalette, pal
 import { SettingsActionRow, SettingsRow, SettingsSection, SettingsSwitchRow, readStorage, writeStorage } from './panelPrimitives.js'
 import { isMacPlatform } from './runModeView.js'
 import { canRemoveProviderProfile, providerRowState, store, type Snapshot } from './store.js'
+import { saveSidebarAutoHide, useSidebarAutoHideChoice } from './sidebarAutoHide.js'
 import { setSidebarViewMode, useThreadInbox, type SidebarViewMode } from './threadInbox.js'
 import { AgentIntelligenceCard } from './AgentIntelligenceCard.js'
 import { ChannelsCard } from './ChannelsPanel.js'
@@ -38,6 +39,7 @@ import { ScrollableCombobox } from './ScrollableCombobox.js'
 import { T3Icon, type T3IconName } from './T3Icons.js'
 import { TerminalsCard } from './TerminalsPanel.js'
 import { USAGE_GROUP_LABEL, usageGroupOf, type UsageGroupKind } from './UsagePanel.js'
+import { SamplingSetting } from './SamplingSetting.js'
 import { VoiceSettings } from './VoiceSettings.js'
 import { ChipChoice, moveCardRadio } from './XChoice.js'
 import type { CachedModel, ModelChoice, PermissionMode, ProviderRow, SettingsTab } from './types.js'
@@ -113,12 +115,12 @@ const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; icon: T3Ico
 
 const SETTINGS_TERMS: Record<SettingsTab, string> = {
   personalization: 'personal memory memories profile preferences background experience workflow communication recall saved remember forget corrections suggest new suggestions learning notes project global import export json chatgpt user.md claude code codex scan review add edit replace accept dismiss category scope sources filter refresh download used recently chat search this mac paste answer copy prompt preview',
-  general: 'appearance theme dark light system style vibes neo palette color colour interface text size zoom ui scale background image blur opacity sidebar layout inbox projects session list density compact comfortable terminal font glyph notifications sound alerts send test launch at login startup stream thinking reasoning plan this task behavior safety memory guard limit command gb auto-compact compaction threshold context tokens setup checklist workspace daemon reconnect creator presets display about version license trademark legal affiliation disclaimer',
+  general: 'appearance theme dark light system style vibes neo palette color colour interface text size zoom ui scale background image blur opacity sidebar threads panel auto-hide autohide hide idle inactivity minute layout inbox projects session list density compact comfortable terminal font glyph notifications sound alerts send test launch at login startup stream thinking reasoning plan this task behavior safety memory guard limit command gb auto-compact compaction threshold context tokens setup checklist workspace daemon reconnect creator presets display about version license trademark legal affiliation disclaimer',
   permissions: 'approval shortcuts ask allow once session safety sandbox tools policy access permission mode accept all auto manual plan first read-only deny required confirmation',
   terminals: 'shell profile font session commands running output inspect retained history refresh interrupt stop process send input terminal id exit code hide ctrl+c kill details pid',
-  voice: 'start live conversation call speaking speech dictation transcription language provider microphone input shortcut dictionary apple parakeet offline local model download fillers female male speaker voices background wake artemis xerxes hey hands-free corrections words spelling',
+  voice: 'start live conversation call speaking speech dictation transcription language provider microphone input shortcut dictionary apple parakeet built-in asr automatic english persian offline local model download fillers female male speaker voices background wake artemis xerxes hey hands-free corrections words spelling',
   macos: 'microphone recording dictation accessibility automation privacy screen full disk access app management system settings startup reminder remind request open refresh re-check relaunch restart',
-  models: 'api key base url endpoint responses customized input context maximum output tokens limits login sign in account provider discovery discovered fetch models profile add edit remove activate current model new tasks private hybrid cloud local download start worker lead remote forwarding relay via mac ssh claude codex gemini antigravity share local providers access duration primary profile subscription length cap revoke sync all credential source google cloud adc model id label restart',
+  models: 'sampling temperature top_p top p top_k top k min_p min p randomness api key base url endpoint responses customized input context maximum output tokens limits login sign in account provider discovery discovered fetch models profile add edit remove activate current model new tasks private hybrid cloud local download start worker lead remote forwarding relay via mac ssh claude codex gemini antigravity share local providers access duration primary profile subscription length cap revoke sync all credential source google cloud adc model id label restart',
   intelligence: 'reasoning effort thinking tiers memory context compaction default for new agents light balanced smart provider profile model id workflow steps task own reset clear save revert',
   agents: 'preset instructions copy default use here built-in custom project creator mode draft create duplicate identifier display name system prompt subagents tools composition view edit delete open folder',
   channels: 'telegram discord slack whatsapp email signal messaging gateways adapter enable disable connect refresh credentials receive send messages through',
@@ -597,7 +599,7 @@ function DisplayFields(): ReactElement {
   const readDensity = (): SessionDensity => typeof document === 'undefined' ? 'comfortable' : vscode ? (normalizeVscodeSessionDensity(rootAttr('data-session-density', 'sessionDensity')) ?? 'comfortable') : loadSessionDensity()
   const readTerminalFont = (): string => typeof document === 'undefined' ? '' : vscode ? (rootAttr('data-terminal-font-choice', 'terminalFontChoice') ?? '') : (loadTerminalFont() ?? '')
   const [scale, setScale] = useState(readScale), [density, setDensity] = useState<SessionDensity>(readDensity), [font, setFont] = useState(readTerminalFont), [fontError, setFontError] = useState('')
-  const { state: inboxState } = useThreadInbox()
+  const { state: inboxState } = useThreadInbox(), autoHide = useSidebarAutoHideChoice()
   useRootObserver(['data-ui-scale', 'data-session-density', 'data-terminal-font-choice'], () => { setScale(readScale()); setDensity(readDensity()); setFont(readTerminalFont()) }, vscode)
   const syncVscode = (attr: string | null, val: string | null, patch: Parameters<NonNullable<NonNullable<typeof window.xerxes>['setAppearance']>>[0]): void => {
     if (!vscode) return
@@ -614,6 +616,9 @@ function DisplayFields(): ReactElement {
       <ControlRow id="sidebar-layout" label="Sidebar layout" note={vscode ? 'Projects groups tasks by folder. Inbox groups the task switcher into Active and Settled shelves.' : 'Group threads by machine and project, or use Inbox to see recent activity across projects.'}>
         <ChipChoice variant="segments" ariaLabelledBy="sidebar-layout" label="Sidebar layout" value={inboxState.viewMode} onChange={(m: SidebarViewMode) => { setSidebarViewMode(m); syncVscode('data-sidebar-layout', m, { sidebarLayout: m }) }} options={[{ value: 'folders', label: 'Projects' }, { value: 'inbox', label: 'Inbox' }]} />
       </ControlRow>
+      {!vscode && <ControlRow label="Hide the threads panel when idle" note="Closes the panel after a minute without use. It stays open while a search or menu in it is open.">
+        <Switch checked={autoHide} label="Hide the threads panel when idle" onClick={() => saveSidebarAutoHide(!autoHide)} />
+      </ControlRow>}
       <ControlRow id="ui-scale" label="UI scale" note={vscode ? `Scales the Xerxes panel independently of VS Code's window zoom. Current: ${scale}%.` : `Zoom with ${modKey} and + or −. Reset with ${modKey} and 0.`}>
         <ChipChoice variant="segments" ariaLabelledBy="ui-scale" label="UI scale" value={scale} onChange={(v: VscodeUiScale) => { applyUiScale(v, !vscode); syncVscode('data-ui-scale', String(v), { uiScale: v }); setScale(v) }} options={UI_SCALES.map(value => ({ value, label: value + '%' }))} />
       </ControlRow>
@@ -914,6 +919,7 @@ function ModelsCard({ snap }: { snap: Snapshot }): ReactElement {
         {snap.models.length === 0 && <SettingsRow title="No models discovered yet" subtitle="Fetching asks the active provider which models it serves." />}
       </div>
       <div className="settings-actions"><button type="button" className="btn" onClick={() => store.loadModels(true)}><Icon name="retry" size={13} /> Fetch models</button></div>
+      <SamplingSetting key={snap.sessionKey} snap={snap} />
     </>
   )
 }
@@ -929,6 +935,7 @@ export function ProviderForm({ snap, editing, onCancel }: { snap: Snapshot; edit
   useEffect(() => { formRef.current?.scrollIntoView({ block: 'start' }); formRef.current?.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled)')?.focus({ preventScroll: true }) }, [])
   useEffect(() => { if (error) formRef.current?.querySelector('[role="alert"]')?.scrollIntoView({ block: 'nearest' }) }, [error])
 
+  const external = [snap.acpBinding, snap.savedAcpBinding].find(b => b && b.transport !== 'native')?.name
   const types = snap.providerTypes, known = types.find(t => t.name === provider), baseUrlRequired = !known?.baseUrl
   const profileModels: readonly CachedModel[] = editing ? (snap.providerModels[editing.name] ?? []).map(e => typeof e === 'string' ? { id: e, overridden: false } : e) : []
   const modelIds = useMemo(() => profileModels.map(e => e.id), [profileModels])
@@ -999,7 +1006,7 @@ export function ProviderForm({ snap, editing, onCancel }: { snap: Snapshot; edit
         <button type="submit" className="btn btn--solid" disabled={busy || !valid}>{busy ? 'Saving…' : 'Save & activate'}</button>
         <button type="button" className="btn" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
-      <p className="row__s">Saving writes the profile, makes it the active provider, and points this session at its model, matching <code>/provider</code>.</p>
+      <p className="row__s">{external ? `Saving makes this the active provider for new chats. This chat stays on ${external}.` : <>Saving writes the profile, makes it the active provider, and points this session at its model, matching <code>/provider</code>.</>}</p>
     </form>
   )
 }
@@ -1051,7 +1058,7 @@ function CachedModelEditor({ profileName, model, selected, onSelect }: { profile
 
 const PERMISSION_MODES: ReadonlyArray<{ id: PermissionMode; label: string; note: string }> = [
   { id: 'accept-all', label: 'Accept all', note: 'Skip ordinary tool approvals. Plan first and required confirmations still apply. Use only in a workspace you trust.' },
-  { id: 'auto', label: 'Auto', note: 'Safe reads run; writes and commands ask first.' },
+  { id: 'auto', label: 'Auto', note: 'Commands run in a sandbox and new files are written without asking. Changes to your existing files ask first.' },
   { id: 'manual', label: 'Manual', note: 'Every tool call asks first.' },
   { id: 'plan', label: 'Plan', note: 'Read-only. Changes are refused.' },
 ]

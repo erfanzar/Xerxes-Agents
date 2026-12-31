@@ -1,5 +1,6 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
+import { LEGACY_RETRY_LABEL } from '../../client/retryProgress.js'
 import { compactObj, str, trimStr } from '../../client/wireSchema.js'
 import { turnOutcomeReason } from '../../types/turnOutcome.js'
 import { STARTUP_IMAGE, STARTUP_QUERY } from '../config/env.js'
@@ -264,11 +265,19 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     'message.start': () => { agentsNudgedThisTurn = false; swarmNudgedThisTurn = false; turnController.startMessage() },
     'status.update': ev => {
       const p = ev.payload
-      if (p?.kind === 'network_retry') { patchTurnState({ networkRetrying: true }); setStatus('Retrying connection…'); return }
+      if (p?.kind === 'network_retry') {
+        // Native retries suppress repeated text on the wire. The next delta
+        // can be just the suffix, or absent if the whole answer was replayed.
+        if (p.retryProgress && !getUiState().busy) return
+        if (!p.retryProgress) setStatus(LEGACY_RETRY_LABEL)
+        patchTurnState({ networkRetrying: true, retryProgress: p.retryProgress ?? null })
+        return
+      }
       if (p?.kind === 'provider_wait' || p?.kind === 'provider_ready') {
         patchTurnState(p.kind === 'provider_wait'
           ? { providerStarted: true, providerWaiting: true, providerPromptTokens: p.prompt_tokens ?? 0 }
-          : { networkRetrying: false, providerWaiting: false })
+          : { networkRetrying: false, retryProgress: null, providerWaiting: false })
+        if (p.kind === 'provider_ready' && getUiState().status === LEGACY_RETRY_LABEL) setStatus(getUiState().busy ? 'running…' : 'ready')
         return
       }
       if (!p?.text) return

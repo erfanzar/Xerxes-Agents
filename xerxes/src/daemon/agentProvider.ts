@@ -7,6 +7,7 @@ import { resolvedProfileContextLimit, resolvedProfileMaxOutputTokens, type Profi
 import type { createLlmClient, LlmClient } from '../llms/client.js'
 import { wireCapability } from '../llms/modelsDev.js'
 import { getProviderConfig, resolveProvider } from '../llms/providerRegistry.js'
+import { requestSampling, routeSampling } from '../llms/samplingDefaults.js'
 import { unavailableAgentProfile } from '../runtime/modelInventory.js'
 import type { NativeSubagentHostOptions } from './subagentHost.js'
 
@@ -44,6 +45,7 @@ export function agentProviderResolver(profiles: AgentProfiles, createClient?: ty
       llm: createClient ? createClient(model, { api_key: profile.api_key, base_url: profile.base_url, provider: profile.provider }, profileSessionOptions(profile)) : lazyClient(model, profile),
       contextLimit: c => resolvedProfileContextLimit(profile, c),
       maxOutputTokens: c => resolvedProfileMaxOutputTokens(profile, c),
+      ...requestSampling(routeSampling(model, { provider: profile.provider, baseUrl: profile.base_url }, profile.sampling ?? {})),
     }
   }
 }

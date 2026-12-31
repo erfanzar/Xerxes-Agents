@@ -84,8 +84,6 @@
 :root[data-style='neo'][data-host='vscode']:not(#neo) .atelier.xv .composer__toolbar{margin-top:0;min-height:30px;padding:0 2px;border:0;background:transparent}
 :root[data-style='neo'][data-host='vscode']:not(#neo) .atelier.xv .composer__toolbar .cchip{height:26px;padding:0 8px;font:400 var(--ui-font)/1 var(--mono)}
 :root[data-style='neo']:not(#neo) .atelier .welcome{background-image:linear-gradient(var(--neo-grid) 1px,transparent 1px),linear-gradient(90deg,var(--neo-grid) 1px,transparent 1px);background-size:32px 32px;background-position:center center}
-:root[data-style='neo']:not(#neo) .atelier .t3-wordmark__brand{font-size:var(--ui-font);letter-spacing:-.03em}
-:root[data-style='neo']:not(#neo) .atelier .t3-wordmark__sub{font-size:var(--ui-small);letter-spacing:-.02em}
 :root[data-style='neo']:not(#neo) .atelier .welcome h1.welcome__wordmark,:root[data-style='neo']:not(#neo) .atelier .sidebar-wordmark{font-family:var(--mono);font-weight:800;letter-spacing:-.06em;line-height:.94}
 :root[data-style='neo']:not(#neo) .atelier .welcome h1.welcome__wordmark::after{content:'_';color:var(--x-accent)}
 :root[data-style='neo']:not([data-host='vscode']):not(#neo) .atelier .palette-preview--builtin{--pv-bg:#08090d;--pv-side:#06070b;--pv-fg:#e4e8f7;--pv-muted:#7a82a6;--pv-primary:#60a5fa;--pv-border:#c0caf517}

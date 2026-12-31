@@ -24,6 +24,8 @@ export interface ZstdTranscriptHeader {
   readonly message_count: number
   readonly context_controls?: unknown
   readonly metadata: Readonly<Record<string, unknown>>
+  /** Byte length of each zstd frame that follows; absent in files written as one frame. */
+  readonly frames?: readonly number[]
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -36,25 +38,213 @@ export function isZstdFramedBytes(bytes: Uint8Array): boolean {
   return magic === ZSTD_FRAME_MAGIC || (magic >= 0x184d2a50 && magic <= 0x184d2a5f)
 }
 
+/** Longest stretch of serialization allowed between two turns of the event loop. */
+const ENCODE_SLICE_MS = 5
+/** Text per zstd frame. A chat is written and read one frame at a time, so this bounds the working memory. */
+const FRAME_BYTES = 2 * 1024 * 1024
+/**
+ * A chat this long leaves more garbage per save or load than the chat itself, and the collector lets
+ * several rounds pile up. A full pass costs a few milliseconds next to the hundreds spent here; the
+ * asynchronous hint (`gc(false)`) made no measurable difference.
+ */
+const LARGE_TRANSCRIPT_BYTES = 32 * 1024 * 1024
+const collectAfterLarge = (bytes: number): void => { if (bytes >= LARGE_TRANSCRIPT_BYTES) Bun.gc(true) }
+const yieldToEventLoop = (): Promise<void> => new Promise(resume => { setImmediate(resume) })
+const asBuffer = (bytes: Uint8Array): Buffer => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+
+/**
+ * The record as JSON with every message on a line of its own, in pieces that end between messages.
+ * JSON escapes newlines inside strings, so a raw one only ever separates messages. Every piece is
+ * a view of one reused buffer: finish with it before asking for the next.
+ */
+function* transcriptPieces(record: Record<string, unknown>): Generator<Buffer | undefined> {
+  const deduplicated = deduplicateTranscriptRecord(record)
+  const messages: readonly unknown[] | undefined = Array.isArray(deduplicated.messages) ? deduplicated.messages.slice() : undefined
+  let buffer = Buffer.allocUnsafeSlow(64 * 1024), used = 0, first = true
+  const write = (text: string): void => {
+    // UTF-8 needs at most three bytes per UTF-16 unit.
+    if (used + text.length * 3 > buffer.byteLength) {
+      const needed = used + Buffer.byteLength(text, 'utf8')
+      if (needed > buffer.byteLength) { const grown = Buffer.allocUnsafeSlow(Math.max(needed, buffer.byteLength * 2)); buffer.copy(grown, 0, 0, used); buffer = grown }
+    }
+    used += buffer.write(text, used, 'utf8')
+  }
+  write('{')
+  for (const [key, value] of Object.entries(deduplicated)) {
+    const rows = key === 'messages' ? messages : undefined, whole = rows ? '[' : JSON.stringify(value)
+    if (whole === undefined) continue
+    write(`${first ? '' : ','}${JSON.stringify(key)}:`); write(whole)
+    first = false
+    if (!rows) continue
+    for (let i = 0; i < rows.length; i += 1) {
+      write('\n'); write(JSON.stringify(rows[i]) ?? 'null')
+      if (i + 1 < rows.length) write(',')
+      if (used >= FRAME_BYTES) { yield buffer.subarray(0, used); used = 0 } else yield undefined
+    }
+    write('\n]')
+  }
+  write('}')
+  yield buffer.subarray(0, used)
+}
+
+/**
+ * Same bytes as `encodeZstdTranscript`, without holding the event loop: a long
+ * chat takes hundreds of milliseconds to serialize and compress, and terminal
+ * echo waits for the same thread. Messages are serialized in short slices from
+ * a snapshot of the list, and compression runs on Bun's thread pool.
+ */
+export async function encodeZstdTranscriptInSlices(record: Record<string, unknown>, header: ZstdTranscriptHeader, level = 3): Promise<Uint8Array> {
+  const frames: Uint8Array[] = []
+  let until = performance.now() + ENCODE_SLICE_MS, bytes = 0
+  for (const piece of transcriptPieces(record)) {
+    if (piece !== undefined) { bytes += piece.byteLength; frames.push(await Bun.zstdCompress(piece, { level })) }
+    else if (performance.now() < until) continue
+    else await yieldToEventLoop()
+    until = performance.now() + ENCODE_SLICE_MS
+  }
+  collectAfterLarge(bytes)
+  return frameTranscript(header, frames)
+}
+
 export function encodeZstdTranscript(record: Record<string, unknown>, header: ZstdTranscriptHeader, level = 3): Uint8Array {
-  const headerBytes = Buffer.from(JSON.stringify(header), 'utf8')
-  const compressed = Bun.zstdCompressSync(Buffer.from(JSON.stringify(deduplicateTranscriptRecord(record)), 'utf8'), { level })
-  const out = Buffer.allocUnsafe(8 + headerBytes.byteLength + compressed.byteLength)
-  out.writeUInt32LE(ZSTD_SKIPPABLE_MAGIC, 0)
-  out.writeUInt32LE(headerBytes.byteLength, 4)
-  headerBytes.copy(out, 8)
-  Buffer.from(compressed.buffer, compressed.byteOffset, compressed.byteLength).copy(out, 8 + headerBytes.byteLength)
-  return out
+  const frames: Uint8Array[] = []
+  for (const piece of transcriptPieces(record)) if (piece !== undefined) frames.push(Bun.zstdCompressSync(piece, { level }))
+  return frameTranscript(header, frames)
+}
+
+function frameTranscript(header: ZstdTranscriptHeader, frames: readonly Uint8Array[]): Uint8Array {
+  const headerBytes = Buffer.from(JSON.stringify({ ...header, frames: frames.map(f => f.byteLength) }), 'utf8'), prefix = Buffer.allocUnsafe(8)
+  prefix.writeUInt32LE(ZSTD_SKIPPABLE_MAGIC, 0)
+  prefix.writeUInt32LE(headerBytes.byteLength, 4)
+  return Buffer.concat([prefix, headerBytes, ...frames])
 }
 
 export function decodeMaybeZstdUtf8(bytes: Uint8Array): string {
   return isZstdFramedBytes(bytes)
-    ? Buffer.from(Bun.zstdDecompressSync(bytes)).toString('utf8')
-    : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')
+    ? asBuffer(Bun.zstdDecompressSync(bytes)).toString('utf8')
+    : asBuffer(bytes).toString('utf8')
+}
+
+const QUOTE = 0x22, COMMA = 0x2c, COLON = 0x3a, BACKSLASH = 0x5c, NEWLINE = 0x0a
+
+/** Index of the quote that closes the JSON string opened at `open`. */
+function stringEnd(json: Buffer, open: number): number {
+  for (let at = json.indexOf(QUOTE, open + 1); at >= 0; at = json.indexOf(QUOTE, at + 1)) {
+    let slashes = 0
+    while (json[at - 1 - slashes] === BACKSLASH) slashes += 1
+    if (slashes % 2 === 0) return at
+  }
+  throw new SyntaxError('Unterminated string in transcript JSON')
+}
+
+const isSpace = (byte: number | undefined): boolean => byte === 0x20 || byte === NEWLINE || byte === 0x0d || byte === 0x09
+const opens = (byte: number): boolean => byte === 0x7b || byte === 0x5b
+const closes = (byte: number): boolean => byte === 0x7d || byte === 0x5d
+
+/** Where the elements of the record's own `messages` array start, just past its bracket. */
+function messagesStart(json: Buffer): number | undefined {
+  for (let at = 0, depth = 0; at < json.byteLength; at += 1) {
+    const byte = json[at]!
+    if (byte === QUOTE) {
+      const end = stringEnd(json, at), isKey = depth === 1 && json.toString('latin1', at + 1, end) === 'messages'
+      at = end
+      if (!isKey) continue
+      let next = end + 1
+      while (isSpace(json[next])) next += 1
+      if (json[next] !== COLON) continue
+      next += 1
+      while (isSpace(json[next])) next += 1
+      return json[next] === 0x5b ? next + 1 : undefined
+    }
+    if (opens(byte)) depth += 1
+    else if (closes(byte)) depth -= 1
+  }
+  return undefined
+}
+
+/**
+ * JSON.parse for `{ …, "messages": [ … ], … }` that decodes one message at a time.
+ * A single string for the whole chat doubles in size as soon as one character
+ * needs 16 bits, and so does every string parsed out of it.
+ */
+export function parseTranscriptJson(json: Buffer): unknown {
+  const start = messagesStart(json)
+  if (start === undefined) return JSON.parse(json.toString('utf8'))
+  const messages: unknown[] = []
+  let from = start, end = -1
+  for (let at = start, depth = 0; at < json.byteLength; at += 1) {
+    const byte = json[at]!
+    if (byte === QUOTE) at = stringEnd(json, at)
+    else if (opens(byte)) depth += 1
+    else if (depth > 0) { if (closes(byte)) depth -= 1 }
+    else if (byte === COMMA) { messages.push(JSON.parse(json.toString('utf8', from, at))); from = at + 1 }
+    else if (closes(byte)) { end = at; break }
+  }
+  if (end < 0) throw new SyntaxError('Unterminated messages in transcript JSON')
+  const last = json.toString('utf8', from, end)
+  if (messages.length > 0 || last.trim()) messages.push(JSON.parse(last))
+  return withMessages(JSON.parse(json.toString('utf8', 0, start) + json.toString('utf8', end)), messages)
+}
+
+function withMessages(record: unknown, messages: unknown[]): unknown {
+  // A later duplicate key wins in JSON.parse; keep that result.
+  if (isRecord(record) && Array.isArray(record.messages) && record.messages.length === 0) record.messages = messages
+  return record
+}
+
+/** The frames listed by the header, or undefined for a file written as one frame. */
+function transcriptFrames(bytes: Uint8Array): readonly Uint8Array[] | undefined {
+  const file = asBuffer(bytes)
+  if (file.byteLength < 8 || file.readUInt32LE(0) !== ZSTD_SKIPPABLE_MAGIC) return undefined
+  let at = 8 + file.readUInt32LE(4), header: unknown
+  try { header = JSON.parse(file.toString('utf8', 8, at)) } catch { return undefined }
+  if (!isRecord(header) || !Array.isArray(header.frames) || header.frames.length === 0) return undefined
+  const frames: Uint8Array[] = []
+  for (const size of header.frames as unknown[]) {
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 || at + size > file.byteLength) return undefined
+    frames.push(file.subarray(at, at + size)); at += size
+  }
+  return at === file.byteLength ? frames : undefined
+}
+
+/** Collects a framed record line by line: everything before the messages, the messages, everything after. */
+class TranscriptLines {
+  private readonly messages: unknown[] = []
+  private readonly outer: string[] = []
+  add(text: Buffer): void {
+    for (let from = 0; from < text.byteLength;) {
+      const nl = text.indexOf(NEWLINE, from), end = nl < 0 ? text.byteLength : nl
+      const isMessage = this.outer.length === 1 && text[from] !== 0x5d
+      if (end > from) {
+        if (isMessage) this.messages.push(JSON.parse(text.toString('utf8', from, text[end - 1] === COMMA ? end - 1 : end)))
+        else this.outer.push(text.toString('utf8', from, end))
+      }
+      from = end + 1
+    }
+  }
+  record(): unknown { return withMessages(JSON.parse(this.outer.join('')), this.messages) }
+}
+
+/** `decodeTranscriptBuffer` with decompression off the main thread. */
+export async function decodeTranscriptBufferAsync(bytes: Uint8Array): Promise<unknown> {
+  if (!isZstdFramedBytes(bytes)) return decodeTranscriptBuffer(bytes)
+  const frames = transcriptFrames(bytes)
+  if (!frames) return rehydrateTranscriptRecord(parseTranscriptJson(asBuffer(await Bun.zstdDecompress(bytes))))
+  const lines = new TranscriptLines()
+  let size = 0
+  for (const frame of frames) { const text = asBuffer(await Bun.zstdDecompress(frame)); size += text.byteLength; lines.add(text) }
+  const record = rehydrateTranscriptRecord(lines.record())
+  collectAfterLarge(size)
+  return record
 }
 
 export function decodeTranscriptBuffer(bytes: Uint8Array): unknown {
-  return rehydrateTranscriptRecord(JSON.parse(decodeMaybeZstdUtf8(bytes)))
+  if (!isZstdFramedBytes(bytes)) return rehydrateTranscriptRecord(parseTranscriptJson(asBuffer(bytes)))
+  const frames = transcriptFrames(bytes)
+  if (!frames) return rehydrateTranscriptRecord(parseTranscriptJson(asBuffer(Bun.zstdDecompressSync(bytes))))
+  const lines = new TranscriptLines()
+  for (const frame of frames) lines.add(asBuffer(Bun.zstdDecompressSync(frame)))
+  return rehydrateTranscriptRecord(lines.record())
 }
 
 export async function readZstdSkippableHeader(path: string): Promise<ZstdTranscriptHeader | undefined> {

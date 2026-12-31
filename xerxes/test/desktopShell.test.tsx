@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createElement, type ReactElement } from 'react'
@@ -75,6 +75,20 @@ test('the shell renders the right state in every connectivity mode', () => {
     const html = render(snap)
     for (const needle of needles) expect({ label, needle, found: html.includes(needle) }).toEqual({ label, needle, found: true })
   }
+})
+
+test('active-turn chrome shows a safe retry reason, attempt, and remaining delay', () => {
+  const now = spyOn(Date, 'now').mockReturnValue(10_000)
+  try {
+    const snap = snapshot({ turnActive: true, networkRetrying: true, retryProgress: { reason: 'Empty reply', attempt: 3, delayMs: 4_000, receivedAt: 10_000 } })
+    expect(render(snap)).toContain('streamstatus__phrase">Empty reply · retry 3 in 4s<')
+    now.mockReturnValue(12_001)
+    expect(render(snap)).toContain('streamstatus__phrase">Empty reply · retry 3 in 2s<')
+    now.mockReturnValue(20_000)
+    expect(render(snap)).toContain('streamstatus__phrase">Empty reply · retry 3<')
+    expect(render({ ...snap, retryProgress: null })).toContain('streamstatus__phrase">Retrying connection…<')
+    expect(render({ ...snap, turnActive: false })).not.toContain('Empty reply')
+  } finally { now.mockRestore() }
 })
 
 test('a runtime newer than the app offers an app update, not a restart that cannot work', async () => {
@@ -341,9 +355,9 @@ test('the workspace menu lists known folders current-first with an add row', () 
       { id: 's2', key: 'k2', title: 'b', cwd: '/repo', status: 'idle', turns: 2, messages: 4, age: '1h', untitled: false, current: true, kind: 'main' },
     ],
   }))
-  expectMarkupContainsAll(html, ['wsmenu', 'Switch workspace', 'Search workspaces', 'Recent workspaces', 'New workspace…'])
+  expectMarkupContainsAll(html, ['wsmenu', 'Switch workspace', 'Search workspaces', 'New workspace…'])
   const menu = html.slice(html.indexOf('<div class="wsmenu"'))
-  expectMarkupContainsAll(menu, ['<div class="wsrow is-cur" aria-current="true">', '<span class="kbd" aria-hidden="true"><svg'])
+  expectMarkupContainsAll(menu, ['<div class="wsrow is-cur" aria-current="true" title="/repo">', '<span class="kbd" aria-hidden="true"><svg'])
   expect(menu.indexOf('/repo')).toBeLessThan(menu.indexOf('Switch to /other'))
 })
 
@@ -452,7 +466,7 @@ test('streamThinking off hides live thinking blocks but keeps the tool runs', ()
 
 test('specialized creation is removed from primary session navigation', () => {
   const html = render(snapshot({ currentAgentPreset: 'creator' }))
-  expectMarkupContainsAll(html, ['Creator mode', 'Skills &amp; tools', 'Scheduled jobs'])
+  expectMarkupContainsAll(html, ['Creator mode', 'Plugins', 'Scheduled jobs'])
   expect(html).not.toContain('Start a fresh DSH-style Creator mode session')
 })
 
@@ -602,12 +616,15 @@ test('the renderer actually starts the store in production', async () => {
   expect(await read('renderer/App.tsx')).toContain('store.start()')
 })
 
-test('settings notices preserve the welcome screen while errors and real conversation replace it', () => {
+test('settings notices stay above the blank Code composer while errors replace the home screen', () => {
   const notice = { kind: 'notice' as const, id: 901, error: false, text: 'Thinking: medium.' }
-  expectMarkupContainsAll(render(snapshot({ blocks: [notice] })), ['welcome__wordmark', 'Thinking: medium.', 'welcome-notices'])
+  const home = render(snapshot({ blocks: [notice] }))
+  expectMarkupContainsAll(home, ['data-code-home="true"', 'Thinking: medium.', 'welcome-notices', 'aria-live="polite"'])
+  expect(home.indexOf('Thinking: medium.')).toBeLessThan(home.indexOf('composer__input'))
+  expect(home).not.toContain('welcome__wordmark')
   const error = render(snapshot({ blocks: [{ ...notice, error: true, text: 'Provider failed' }] }))
   expectMarkupContainsAll(error, ['Provider failed', 'tool-timeline__inline-error'])
-  expectNone(error, ['welcome__wordmark', 'Runtime error', 'tool-timeline__pill--failed'])
+  expectNone(error, ['data-code-home', 'welcome__wordmark', 'Runtime error', 'tool-timeline__pill--failed'])
 })
 
 test('skills and agents are durable pages, task context is nonmodal', () => {
@@ -615,7 +632,7 @@ test('skills and agents are durable pages, task context is nonmodal', () => {
   for (const panel of ['agents', 'extensions'] as const) {
     const html = htmlOf(createElement(DesktopPage, { panel, snap }))
     expect(html).not.toContain('aria-modal')
-    expect(html).toContain(panel === 'agents' ? 'Draft agent' : 'Search skills and tools')
+    expect(html).toContain(panel === 'agents' ? 'Draft agent' : 'Search plugins')
   }
   for (const panel of ['files', 'review', 'activity'] as const) {
     const html = htmlOf(createElement(DesktopRail, { panel, snap, close() {}, activityDetails: null }))
@@ -635,11 +652,11 @@ test('unsaved Files edits survive the rail closing, switching tab or changing ch
   expect(unsavedFile('/work/drafts', './src/notes.md')).toBeUndefined()
 })
 
-test('Scheduled jobs is a full page like Agents, Skills & tools and Artifacts, never a modal sheet', () => {
+test('Scheduled jobs is a full page like Agents, Plugins and Artifacts, never a modal sheet', () => {
   const snap = snapshot()
-  for (const [panel, label] of [['schedules', 'Scheduled jobs'], ['artifacts', 'Artifacts'], ['agents', 'Agents'], ['extensions', 'Skills &amp; tools']] as const) {
+  for (const [panel, label] of [['schedules', 'Scheduled jobs'], ['artifacts', 'Artifacts'], ['agents', 'Agents'], ['extensions', 'Plugins']] as const) {
     const html = htmlOf(createElement(DesktopPage, { panel, snap }))
-    expectMarkupContainsAll(html, [`aria-label="${label}"`, 'class="desktop-page__note"'])
+    expectMarkupContainsAll(html, [`aria-label="${label}"`, 'id="workspace-page-description"', panel === 'extensions' ? 'class="plugins-library"' : 'class="desktop-page__note"'])
     expectNone(html, ['desktop-page__bar', 'aria-modal'])
   }
 })
@@ -664,14 +681,26 @@ test('navigation remains available while a turn starts, streams, fails, or compl
   }
 })
 
-test('welcome asks one question, then shows where the task runs under the composer', () => {
-  const html = render(snapshot({ cwd: '/workspace/EasyDeL' }))
-  expect(html).toMatch(/<h1 class="welcome__wordmark">What should we work on in <button [^>]*data-workspace-trigger[^>]*>EasyDeL<\/button>\?<\/h1>/)
-  expect(render(snapshot({ cwd: '' }))).toContain('<h1 class="welcome__wordmark">What are we working on?</h1>')
-  expectNone(html, ['welcome__signature', 'aria-label="Task starters"'])
-  expectMarkupContainsAll(html, ['aria-label="Where this task runs"', 'class="rail-add__trigger"', 'aria-label="Close Activity"', 'aria-label="Toggle sidebar"', 'aria-hidden="true"'])
-  expect(html.indexOf('welcome__wordmark')).toBeLessThan(html.indexOf('chat__composer-host'))
-  expect(html.indexOf('chat__composer-host')).toBeLessThan(html.indexOf('aria-label="Where this task runs"'))
+test('blank native Code starts with a single composer and one workspace and branch line below it', () => {
+  const html = render(snapshot({ cwd: '/workspace/EasyDeL', branch: 'main' }))
+  expectNone(html, ['welcome__wordmark', 'welcome__project', 'welcome__signature', 'aria-label="Task starters"', 'repobar__where', 'factory-mode-trigger'])
+  expectMarkupContainsAll(html, ['data-code-home="true"', 'aria-label="Where this task runs"', 'class="rail-add__trigger"', 'aria-label="Close Activity"', 'aria-label="Toggle sidebar"', 'aria-hidden="true"'])
+  expect(html.match(/class="composer__input"/g)).toHaveLength(1)
+  expect(html.match(/aria-label="Switch branch, current branch main"/g)).toHaveLength(1)
+  expect(html.indexOf('composer__toolbar')).toBeLessThan(html.indexOf('aria-label="Where this task runs"'))
+  expectMarkupContainsAll(html.slice(html.indexOf('aria-label="Where this task runs"')), ['EasyDeL', 'Switch branch, current branch main'])
+  const noProject = render(snapshot({ cwd: '' }))
+  expect(noProject).toContain('Choose workspace')
+  expect(noProject).not.toContain('welcome__wordmark')
+})
+
+test('external ACP threads retain the existing welcome, including when saved but disconnected', () => {
+  const acpBinding = { session_id: 's', agent_id: 'codex', name: 'Codex', provider: 'codex', transport: 'acp', cwd: '/repo', connected: true } as const
+  for (const binding of [{ acpBinding }, { savedAcpBinding: { ...acpBinding, connected: false } }]) {
+    const html = render(snapshot(binding))
+    expectMarkupContainsAll(html, ['welcome__wordmark', 'What should we work on in', 'welcome__project'])
+    expectNone(html, ['data-code-home', 'factory-mode-trigger'])
+  }
 })
 
 test('saved work with an empty transcript offers continuation instead of a new-task welcome', () => {

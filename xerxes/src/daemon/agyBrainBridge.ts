@@ -7,18 +7,19 @@
  * Never writes, renames, or deletes anything inside an Antigravity brain directory.
  */
 
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync, watch, type FSWatcher, type Stats } from 'node:fs'
+import { closeSync, constants, existsSync, openSync, readdirSync, readSync, statSync, watch, type FSWatcher, type Stats } from 'node:fs'
 import { open, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 
 import { splitCommandString } from '../acp/externalAgents.js'
+import { describedTimerSeconds } from '../client/firedTimers.js'
 import { expandHome } from '../core/atomicFs.js'
 import { ValidationError } from '../core/errors.js'
 import { sniffImageMediaType } from '../core/multimodal.js'
 import { finiteNumber, isRecord, optionalString } from '../core/parse.js'
 import type { JsonRpcPayload } from '../protocol/jsonRpc.js'
-import { MAX_ARTIFACT_CONTENT_BYTES, MAX_ARTIFACT_TITLE_CHARS, summaryOf, type Artifact, type ArtifactKind, type ArtifactSummary } from '../session/artifacts.js'
+import { MAX_ARTIFACT_CONTENT_BYTES, MAX_ARTIFACT_TITLE_CHARS, type Artifact, type ArtifactKind, type ArtifactSummary } from '../session/artifacts.js'
 import {
   COORDINATOR_NAME, MAIN_CHANNEL, SWARM_OPEN_BOARD_MARKDOWN,
   type SwarmBoardMessage, type SwarmBoardMessageKind, type SwarmChannelSummary, type SwarmInspectMessage,
@@ -33,6 +34,10 @@ const EXTERNAL_SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const AGY_ARTIFACT_FILENAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,200}\.(?:md|markdown|html|htm|png|jpe?g|gif|webp|svg)$/i
 const AGY_IMAGE_ARTIFACT_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg)$/i
 const MAX_AGY_IMAGE_ARTIFACT_BYTES = 4 * 1024 * 1024
+// Self-contained charts include scripts and inline images. Leave room for the
+// JSON-RPC envelope within the 16 MiB socket frame, even after JSON escaping.
+const MAX_AGY_HTML_BYTES = 12 * 1024 * 1024, MAX_AGY_ENCODED_HTML_BYTES = 15 * 1024 * 1024
+const HTML_TITLE_PREFIX_BYTES = 16 * 1024
 const AGY_SVG_ROOT_RE = /<svg[\s>]/i
 const AGY_TASK_LOG_FILENAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.log$/
 const AGY_ARTIFACT_PREFIX = 'agy:'
@@ -687,6 +692,41 @@ function artifactKindFromFilename(filename: string): ArtifactKind {
   return ext === '.html' || ext === '.htm' ? 'html' : AGY_IMAGE_ARTIFACT_EXT_RE.test(ext) ? 'image' : 'markdown'
 }
 
+/** Resolve the bound session itself, not another brain reached via a directory link. */
+async function artifactDirectory(location: AgyBrainLocation): Promise<string | undefined> {
+  try {
+    const root = await realpath(location.brainRoot), dir = await realpath(location.sessionDir)
+    if (isSafeId(location.externalSessionId) && dir === join(root, location.externalSessionId)) return dir
+  } catch { /* the session may not have written any artifacts yet */ }
+  return undefined
+}
+
+// Read the checked descriptor, never a link or an unbounded, still-growing file.
+async function artifactFile(path: string, limit: number, prefix = limit): Promise<{ st: Stats; bytes?: Buffer } | undefined> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined)
+  if (!file) return undefined
+  try {
+    const st = await file.stat()
+    if (!st.isFile() || st.nlink !== 1 || await realpath(path) !== path) return undefined
+    if (st.size > limit) return { st }
+    const bytes = Buffer.alloc(Math.min(st.size, prefix))
+    for (let offset = 0; offset < bytes.length;) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset)
+      if (!bytesRead) return undefined
+      offset += bytesRead
+    }
+    const end = await file.stat()
+    return end.size === st.size && end.mtimeMs === st.mtimeMs ? { st, bytes } : undefined
+  } catch { return undefined } finally { await file.close() }
+}
+
+async function artifactMetadata(path: string): Promise<Record<string, unknown> | undefined> {
+  const bytes = (await artifactFile(`${path}.metadata.json`, MAX_JSON_SYNC_BYTES))?.bytes
+  if (!bytes) return undefined
+  try { const parsed: unknown = JSON.parse(bytes.toString('utf8')); return isRecord(parsed) ? parsed : undefined }
+  catch { return undefined }
+}
+
 const normalizeIsoTimestamp = (value: unknown, fallback: string): string => {
   if (typeof value === 'string' && value.trim()) { const ms = Date.parse(value); if (Number.isFinite(ms)) return new Date(ms).toISOString() }
   return fallback
@@ -996,27 +1036,38 @@ export class AgyBrainBridge {
 
   async listArtifacts(sessionId: string, location: AgyBrainLocation, persistedPinnedIds?: readonly string[]): Promise<readonly ArtifactSummary[]> {
     this.ensurePinnedLoaded(sessionId, persistedPinnedIds)
+    const dir = await artifactDirectory(location)
+    if (!dir) return []
     let entries: string[]
-    try { entries = await readdir(location.sessionDir) } catch { return [] }
+    try { entries = await readdir(dir) } catch { return [] }
     const summaries: ArtifactSummary[] = []
-    for (const f of entries) { if (isValidAgyArtifactFilename(f)) { const a = await this.readArtifactByFilename(sessionId, location, f); if (a) summaries.push(summaryOf(a)) } }
+    for (const f of entries) {
+      if (!isValidAgyArtifactFilename(f)) continue
+      const row = await this.projectArtifact(sessionId, dir, f, 'list')
+      if (row) summaries.push(row.summary)
+    }
     return summaries.sort(compareArtifactSummaries)
   }
 
   async readArtifact(sessionId: string, location: AgyBrainLocation, id: string, persistedPinnedIds?: readonly string[]): Promise<Artifact | undefined> {
     this.ensurePinnedLoaded(sessionId, persistedPinnedIds)
     const f = parseAgyArtifactFilename(id)
-    return f ? this.readArtifactByFilename(sessionId, location, f) : undefined
+    const dir = f && await artifactDirectory(location)
+    const doc = f && dir ? await this.projectArtifact(sessionId, dir, f, 'read') : undefined
+    if (doc?.content === undefined) return undefined
+    const { size: _size, ...metadata } = doc.summary
+    return { ...metadata, content: doc.content }
   }
 
   async pinArtifact(sessionId: string, location: AgyBrainLocation, id: string, pinned: boolean, persistedPinnedIds?: readonly string[]): Promise<ArtifactSummary | undefined> {
     this.ensurePinnedLoaded(sessionId, persistedPinnedIds)
-    const f = parseAgyArtifactFilename(id), existing = f ? await this.readArtifactByFilename(sessionId, location, f) : undefined
+    const f = parseAgyArtifactFilename(id), dir = f && await artifactDirectory(location)
+    const existing = f && dir ? (await this.projectArtifact(sessionId, dir, f, 'pin'))?.summary : undefined
     if (!existing) return undefined
     let set = this.pinnedArtifactsBySession.get(sessionId)
     if (!set) { set = new Set(); this.pinnedArtifactsBySession.set(sessionId, set) }
     if (pinned) set.add(existing.id); else set.delete(existing.id)
-    return { ...summaryOf(existing), pinned }
+    return { ...existing, pinned }
   }
 
   // ── Background Tasks, Schedules & Live Logs ──────────────────────────────
@@ -1233,23 +1284,26 @@ export class AgyBrainBridge {
 
   // ── Internal Read-Only Helpers ────────────────────────────────────────────
 
-  private async readArtifactByFilename(sessionId: string, location: AgyBrainLocation, filename: string): Promise<Artifact | undefined> {
-    const filePath = resolve(location.sessionDir, filename)
-    if (dirname(filePath) !== resolve(location.sessionDir)) return undefined
-    let realSessionDir: string, realFilePath: string, st: Stats
-    try {
-      realSessionDir = await realpath(location.sessionDir); realFilePath = await realpath(filePath)
-      if (dirname(realFilePath) !== realSessionDir) return undefined
-      st = await stat(realFilePath)
-    } catch { return undefined }
-    const kind = artifactKindFromFilename(filename)
+  private async projectArtifact(sessionId: string, dir: string, filename: string, mode: 'list' | 'read' | 'pin'): Promise<{ summary: ArtifactSummary; content?: string } | undefined> {
+    const filePath = join(dir, filename), kind = artifactKindFromFilename(filename)
+    const limit = kind === 'html' ? MAX_AGY_HTML_BYTES : kind === 'image' ? MAX_AGY_IMAGE_ARTIFACT_BYTES : MAX_ARTIFACT_CONTENT_BYTES
+    // The panel polls the list. Only a read needs the entire interactive document.
+    const headerOnly = kind === 'html' && mode !== 'read'
+    const file = await artifactFile(filePath, limit, headerOnly ? HTML_TITLE_PREFIX_BYTES : limit)
+    if (!file) return undefined
+    const { st, bytes } = file
+    if (kind === 'html' && st.size === 0) {
+      if (mode === 'list') return undefined
+      throw new Error('This Antigravity document is empty. Retry when it finishes saving.')
+    }
+    if (!bytes) {
+      if (mode === 'list') return undefined
+      throw new Error(`This Antigravity artifact exceeds the ${limit / 1024 / 1024} MiB preview limit. Reduce the file size and retry.`)
+    }
     let content: string
     if (kind === 'image') {
-      if (!AGY_IMAGE_ARTIFACT_EXT_RE.test(realFilePath) || !st.isFile() || st.size === 0 || st.size > MAX_AGY_IMAGE_ARTIFACT_BYTES) return undefined
-      let bytes: Buffer
-      try { bytes = await readFile(realFilePath) } catch { return undefined }
-      if (bytes.length === 0 || bytes.length > MAX_AGY_IMAGE_ARTIFACT_BYTES) return undefined
-      if (extname(realFilePath).toLowerCase() === '.svg') {
+      if (bytes.length === 0) return undefined
+      if (extname(filename).toLowerCase() === '.svg') {
         try { if (!AGY_SVG_ROOT_RE.test(new TextDecoder('utf-8', { fatal: true }).decode(bytes))) return undefined } catch { return undefined }
         content = `data:image/svg+xml;base64,${bytes.toString('base64')}`
       } else {
@@ -1258,17 +1312,20 @@ export class AgyBrainBridge {
         content = `data:${sniffed};base64,${bytes.toString('base64')}`
       }
     } else {
-      if (!st.isFile() || st.size > MAX_ARTIFACT_CONTENT_BYTES) return undefined
-      try { content = await readFile(realFilePath, 'utf8') } catch { return undefined }
+      content = bytes.toString('utf8')
+      if (kind === 'html' && mode === 'read' && bytes.length > MAX_ARTIFACT_CONTENT_BYTES && Buffer.byteLength(JSON.stringify(content)) > MAX_AGY_ENCODED_HTML_BYTES) {
+        throw new Error('This Antigravity preview exceeds 15 MiB when encoded for transfer. Reduce the HTML size and retry.')
+      }
     }
-    const meta = await readJsonFileSafe(`${filePath}.metadata.json`), id = `${AGY_ARTIFACT_PREFIX}${filename}`, metaTitle = optionalString(meta?.title)
-    return {
-      id, kind, content, title: metaTitle ? metaTitle.slice(0, MAX_ARTIFACT_TITLE_CHARS) : humanizeArtifactTitle(filename, content, kind),
+    const meta = await artifactMetadata(filePath), id = `${AGY_ARTIFACT_PREFIX}${filename}`, metaTitle = optionalString(meta?.title)
+    const summary: ArtifactSummary = {
+      id, kind, size: headerOnly ? st.size : Buffer.byteLength(content), title: metaTitle ? metaTitle.slice(0, MAX_ARTIFACT_TITLE_CHARS) : humanizeArtifactTitle(filename, content, kind),
       created_at: (st.birthtimeMs > 0 ? st.birthtime : st.mtime).toISOString(),
       updated_at: normalizeIsoTimestamp(meta?.updatedAt, st.mtime.toISOString()),
       pinned: this.pinnedArtifactsBySession.get(sessionId)?.has(id) === true,
       version: this.artifactVersions.get(`${sessionId}:${id}`) ?? 1,
     }
+    return mode === 'read' ? { summary, content } : { summary }
   }
 
   private async readSwarmDiskState(sessionId: string, location: AgyBrainLocation, modelDisplayMap?: ReadonlyMap<string, string>): Promise<ParsedSwarmDiskState> {
@@ -1510,6 +1567,19 @@ export const parseAgyExitCodeFromText = (text: string): number | null => {
   return Number.isFinite(code) ? code : null
 }
 
+/** transcript.jsonl stores every argument as JSON text: "90" for 90, and quotes inside the quotes for a string. */
+function decodedAgyArgs(args: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(args).map(([key, value]) => {
+    if (typeof value !== 'string' || !/^\s*(?:"[^]*|-?\d+(?:\.\d+)?|true|false)\s*$/.test(value)) return [key, value]
+    // Long values are cut mid-string and end in a note about it. Drop the note and close the quote again.
+    const cut = value.replace(/\n?<truncated \d+ bytes>\s*$/, '')
+    for (const text of [value, `${cut}"`, `${cut.replace(/\\(?:u[\da-f]{0,3})?$/i, '')}"`]) {
+      try { return [key, JSON.parse(text) as unknown] } catch { /* not JSON text as written */ }
+    }
+    return [key, value]
+  }))
+}
+
 function projectAgyBackgroundTasksFromSteps(
   steps: readonly ParsedTranscriptStep[], location: AgyBrainLocation,
   taskFileStats: ReadonlyMap<string, FileStatInfo>, cwd: string,
@@ -1523,7 +1593,7 @@ function projectAgyBackgroundTasksFromSteps(
     const stepMs = parseIsoEpochMs(step.createdAt)
     if (step.type === 'PLANNER_RESPONSE' && step.toolCalls.length > 0) {
       for (const tc of step.toolCalls) {
-        const norm = normTool(tc.name), args = isRecord(tc.args) ? tc.args : {}
+        const norm = normTool(tc.name), args = isRecord(tc.args) ? decodedAgyArgs(tc.args) : {}
         if (norm === 'manage_task') {
           const action = (optionalString(args.Action) ?? optionalString(args.action) ?? '').toLowerCase()
           const targetId = optionalString(args.TaskId) ?? optionalString(args.task_id) ?? ''
@@ -1543,18 +1613,22 @@ function projectAgyBackgroundTasksFromSteps(
         if (pendingCalls.length > 0 && /Command exited with code/i.test(step.content)) pendingCalls.shift()
         continue
       }
-      const callIdx = pendingCalls.findIndex(i =>
-        i.name === 'schedule' ? /schedule|timer|cron/i.test(step.content) || Boolean(i.args.DurationSeconds ?? i.args.CronExpression) : i.name === 'run_command' || i.name === 'run_workflow',
+      // The confirmation names what it started. A command still waiting for its own must not take a timer's.
+      const isTimer = /Task Description:\s*"?(?:Timer|Cron)\b|Scheduled (?:timer|cron)/i.test(step.content)
+      const byKind = isTimer || /Task Description:/i.test(step.content) ? pendingCalls.findIndex(i => (i.name === 'schedule') === isTimer) : -1
+      const callIdx = byKind >= 0 ? byKind : pendingCalls.findIndex(i =>
+        i.name === 'schedule' ? /schedule|timer|cron/i.test(step.content) || Boolean(i.args.DurationSeconds ?? i.args.CronExpression) : !isTimer,
       )
       const matched = callIdx >= 0 ? pendingCalls.splice(callIdx, 1)[0] : undefined
       const rawTaskId = taskId ?? `step-${step.stepIndex}`, startedAt = matched?.createdAt ?? stepMs ?? Date.now()
       const args = matched?.args ?? {}, statusUpper = step.status.toUpperCase()
       const isDaemon = args.IsDaemon === true || args.is_daemon === true
 
-      if (matched?.name === 'schedule' || /\b(?:DurationSeconds|CronExpression|timer|cron)\b/i.test(step.content)) {
-        const durSec = finiteNumber(args.DurationSeconds ?? args.duration_seconds)
+      if (matched ? matched.name === 'schedule' : isTimer || /\b(?:DurationSeconds|CronExpression|timer|cron)\b/i.test(step.content)) {
+        const described = /Task Description:\s*(.+)/i.exec(step.content)?.[1]?.trim()
+        const durSec = finiteNumber(args.DurationSeconds ?? args.duration_seconds) ?? describedTimerSeconds(described)
         const cronExpr = optionalString(args.CronExpression ?? args.cron_expression)
-        const prompt = optionalString(args.Prompt ?? args.prompt) ?? /Task Description:\s*(.+)/i.exec(step.content)?.[1]?.trim() ?? 'Scheduled task'
+        const prompt = optionalString(args.Prompt ?? args.prompt) ?? described?.replace(/^Timer:[^,]*,\s*Prompt:\s*/i, '') ?? 'Scheduled task'
         byRawId.set(rawTaskId, {
           id: `${AGY_TASK_ID_PREFIX}${rawTaskId}`, rawTaskId, kind: 'schedule', title: prompt.slice(0, 2000),
           label: cronExpr ? `Cron · ${cronExpr}` : durSec !== undefined ? `Timer · in ${durSec}s` : 'Schedule',

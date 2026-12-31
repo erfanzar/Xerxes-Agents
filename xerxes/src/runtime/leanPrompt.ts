@@ -51,7 +51,9 @@ const WEEKDAY_FMT = new Intl.DateTimeFormat('en-US', { weekday: 'long' })
 export interface PromptProfileRoute { readonly contextLimit?: number; readonly model?: string }
 export interface LeanToolOptions { readonly protected?: boolean; readonly includeSweTools?: boolean; readonly extra?: readonly string[]; readonly userRequest?: string }
 export interface LeanSystemPromptInput {
-  readonly cwd: string; readonly model: string; readonly date: string; readonly toolNames: readonly string[]
+  readonly cwd: string; readonly model: string; readonly toolNames: readonly string[]
+  /** Only for callers that cannot put the date in the first user message (see context/sessionStart.ts), which keeps this prompt identical between days. */
+  readonly date?: string
   readonly projectInstructions?: string | undefined; readonly commandSandbox?: boolean; readonly localOnly?: boolean
   /** Tools this agent may load with ToolSearchTool; rendered as a grouped catalog when ToolSearchTool is in toolNames. */
   readonly loadableToolNames?: readonly string[]
@@ -134,7 +136,7 @@ export function buildLeanSystemPrompt(input: LeanSystemPromptInput): string {
   const has = (name: string) => input.toolNames.includes(name)
   const lines: string[] = [
     "You are Xerxes, an assistant for code and data work on the user's computer.",
-    `Model: ${input.model}. Date: ${input.date}. Working directory: ${input.cwd}`,
+    `Model: ${input.model}.${input.date ? ` Date: ${input.date}.` : ''} Working directory: ${input.cwd}`,
     '', 'Rules:',
     '- Read a file before you edit it. Minimize changes.',
     '- Inputs are read-only unless told otherwise. Write to a new file.',

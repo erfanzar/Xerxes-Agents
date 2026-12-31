@@ -4,6 +4,7 @@
 import type { JsonObject, ToolCall } from '../types/toolCalls.js'
 import type { TokenUsage } from '../llms/client.js'
 import type { ChatMessage } from '../types/messages.js'
+import type { RetryCause } from '../client/retryProgress.js'
 
 export interface AgentState {
   apiCallsComplete: boolean
@@ -61,7 +62,7 @@ export type StreamEvent =
   | { readonly type: 'compaction'; readonly active: boolean; readonly compacted?: boolean; readonly tokensBefore?: number; readonly tokensAfter?: number }
   | { readonly text: string; readonly type: 'text' }
   | { readonly text: string; readonly type: 'thinking' }
-  | { readonly attempt: number; readonly cause?: 'reply_budget'; readonly delay: number; readonly error: string; readonly final: boolean; readonly maxAttempts: number; readonly type: 'provider_retry' }
+  | { readonly attempt: number; readonly cause?: 'reply_budget' | RetryCause; readonly delay: number; readonly error: string; readonly final: boolean; readonly maxAttempts: number; readonly type: 'provider_retry' }
   | { readonly call: ToolCall; readonly reasoning?: string; readonly type: 'tool_start' }
   | { readonly request: PermissionRequest; readonly type: 'permission_request' }
   | { readonly result: ToolResult; readonly reasoning?: string; readonly type: 'tool_end' }

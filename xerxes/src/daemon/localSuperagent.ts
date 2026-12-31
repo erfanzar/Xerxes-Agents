@@ -377,7 +377,7 @@ export class LocalSuperagent {
     this.taskPollMs = host.taskPollMs !== undefined && Number.isFinite(host.taskPollMs) && host.taskPollMs >= 20 ? Math.trunc(host.taskPollMs) : DEFAULT_TASK_POLL_MS
     if (host.databasePath !== ':memory:') mkdirSync(dirname(host.databasePath), { recursive: true })
     this.db = new Database(host.databasePath, { create: true, strict: true })
-    this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000; PRAGMA busy_timeout=5000;')
+    this.db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;')
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS local_superagent_config (id INTEGER PRIMARY KEY CHECK (id = 1), profile TEXT NOT NULL, model TEXT NOT NULL, effort TEXT, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS local_superagent_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, workspace_id TEXT, session_id TEXT, request_hash TEXT NOT NULL, decision TEXT NOT NULL, outcome TEXT NOT NULL);

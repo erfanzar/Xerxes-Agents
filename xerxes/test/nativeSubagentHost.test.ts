@@ -16,6 +16,7 @@ import { InMemoryDaemonRuntime, type DaemonEvent, type DaemonSession } from '../
 import { DaemonTranscriptStore } from '../src/session/daemonTranscript.js'
 import { interruptedToolResult } from '../src/session/resumeRepair.js'
 import { AgentTurnRunner, formatSubagentResults } from '../src/daemon/turnRunner.js'
+import { stripTurnContext } from '../src/context/assembly.js'
 import { estimateContextTokens } from '../src/context/windowUsage.js'
 import { ToolRegistry } from '../src/executors/toolRegistry.js'
 import { RunHistory } from '../src/runtime/runHistory.js'
@@ -560,7 +561,7 @@ class ConcurrentChildClient implements LlmClient {
     try {
       await Promise.race([this.bothStarted.promise, Bun.sleep(500).then(() => { throw new Error('second subagent did not start concurrently') })])
       const prompt = request.messages.findLast(message => message.role === 'user')?.content
-      const text = typeof prompt === 'string' ? prompt : '(missing prompt)'; yield { thinking: `checking ${text}` }; await Bun.sleep(2)
+      const text = typeof prompt === 'string' ? stripTurnContext(prompt) : '(missing prompt)'; yield { thinking: `checking ${text}` }; await Bun.sleep(2)
       yield { content: `finished:${text}`, usage: { inputTokens: 11, outputTokens: 7, reasoningTokens: 3 } }
     } finally {
       this.active -= 1
@@ -593,7 +594,7 @@ class ReloadGenerationChildClient implements LlmClient {
   }
   release(): void { this.released.resolve() }
   async *stream(request: CompletionRequest): AsyncGenerator<LlmDelta> {
-    const prompt = request.messages.findLast(message => message.role === 'user')?.content; const text = typeof prompt === 'string' ? prompt : '(missing prompt)'
+    const prompt = request.messages.findLast(message => message.role === 'user')?.content; const text = typeof prompt === 'string' ? stripTurnContext(prompt) : '(missing prompt)'
     this.models.push(request.model); this.prompts.push(text); this.started.resolve(); await this.released.promise
     yield { content: `${this.label}:${request.model}:${text}` }
   }
@@ -1095,7 +1096,7 @@ class PersistedHistoryChildClient implements LlmClient {
     this.requests.push(request)
     if (this.requests.length === 1) { this.firstStarted.resolve(); await this.releaseFirst.promise }
     const latestUser = request.messages.findLast(message => message.role === 'user')?.content
-    yield { content: `answer:${typeof latestUser === 'string' ? latestUser : '(missing)'}`, usage: { inputTokens: 17, outputTokens: 5 } }
+    yield { content: `answer:${typeof latestUser === 'string' ? stripTurnContext(latestUser) : '(missing)'}`, usage: { inputTokens: 17, outputTokens: 5 } }
   }
 }
 
@@ -1222,7 +1223,7 @@ test('native subagent conversations persist as resumable histories and retain qu
     const queued = await host.managerPort.sendInput(spawned.id, { message: 'now inspect the second area' }); expect(queued.queueSize).toBe(1)
     client.releaseFirst.resolve(); const settled = await host.managerPort.wait([spawned.id], 5_000); expect(settled.pending).toHaveLength(0)
     expect(settled.completed[0]).toMatchObject({ historySessionId: spawned.historySessionId, status: 'completed' }); expect(client.requests).toHaveLength(2)
-    expect(client.requests[1]?.messages.filter(message => message.role !== 'system').map(message => [message.role, message.content])).toEqual([
+    expect(client.requests[1]?.messages.filter(message => message.role !== 'system').map(message => [message.role, stripTurnContext(String(message.content))])).toEqual([
       ['user', 'inspect the first area'], ['assistant', 'answer:inspect the first area'], ['user', 'now inspect the second area']
     ])
     const historySessionId = spawned.historySessionId; if (!historySessionId) throw new Error('expected a persisted child history id')
@@ -1231,7 +1232,7 @@ test('native subagent conversations persist as resumable histories and retain qu
       agentId: 'coder', cwd: process.cwd(), key: historySessionId, sessionId: historySessionId, totalApiCalls: 2, totalInputTokens: 34, totalOutputTokens: 10,
       turnCount: 2
     })
-    expect(transcript?.messages.filter(message => message.role !== 'system').map(message => [message.role, message.content])).toEqual([
+    expect(transcript?.messages.filter(message => message.role !== 'system').map(message => [message.role, stripTurnContext(String(message.content))])).toEqual([
       ['user', 'inspect the first area'], ['assistant', 'answer:inspect the first area'], ['user', 'now inspect the second area'],
       ['assistant', 'answer:now inspect the second area']
     ])
@@ -1278,7 +1279,7 @@ test('cancelled native subagent runs atomically retain their attempted conversat
     if (!historySessionId) throw new Error('expected a persisted child history id')
     const transcript = await transcripts.load(historySessionId, { currentProjectDirectory: process.cwd() })
     expect(transcript?.metadata).toMatchObject({ session_kind: 'subagent', status: 'cancelled', parent_session_id: 'decafbad', subagent_id: spawned.id })
-    expect(transcript?.messages.some(message => (message.role === 'user' && message.content === 'inspect until cancelled'))).toBe(true)
+    expect(transcript?.messages.some(message => (message.role === 'user' && stripTurnContext(String(message.content)) === 'inspect until cancelled'))).toBe(true)
   } finally {
     await host.manager.shutdown(); await rm(directory, { force: true, recursive: true })
   }
@@ -1342,7 +1343,7 @@ test('background agents keep the parent turn live and deliver one joined result 
     expect(joinedContext).toContain('alpha final report'); expect(joinedContext).toContain('Beta review'); expect(joinedContext).toContain('beta final report')
     expect(events.filter(event => event.type === 'turn_end')).toHaveLength(1)
     expect(events.filter(event => event.type === 'text_part').map(event => event.payload.text)).toEqual([
-      'The delegated reviews are still running.', 'Integrated alpha and beta reports.'
+      'The delegated reviews are still running.', '\n\n', 'Integrated alpha and beta reports.'
     ])
     expect(runtime.sessionStatus('joined-background')).toMatchObject({ activeTurnId: '', status: 'idle', turnCount: 1 })
   } finally {
@@ -1488,7 +1489,7 @@ class DepthTrackingChildClient implements LlmClient {
     return entry
   }
   async *stream(request: CompletionRequest): AsyncGenerator<LlmDelta> {
-    const prompt = request.messages.findLast(message => message.role === 'user')?.content; const text = typeof prompt === 'string' ? prompt : '(missing prompt)'
+    const prompt = request.messages.findLast(message => message.role === 'user')?.content; const text = typeof prompt === 'string' ? stripTurnContext(prompt) : '(missing prompt)'
     this.resolvers(text).resolve(); await this.release.promise; yield { content: `done:${text}` }
   }
 }

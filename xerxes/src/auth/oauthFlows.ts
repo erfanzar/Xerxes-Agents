@@ -92,14 +92,6 @@ export async function pollDeviceCodeFlow<T>(options: DeviceCodePollOptions<T>): 
   throw new Error(slowDowns > 0 ? SLOW_DOWN_TIMEOUT_MESSAGE : TIMEOUT_MESSAGE)
 }
 
-const escapeHtml = (v: string): string => v.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
-
-export function oauthCallbackHtml(outcome: 'success' | 'error', message: string, details?: string): string {
-  const heading = outcome === 'success' ? 'Signed in to Xerxes' : 'Sign-in failed'
-  return `<!doctype html><meta charset="utf-8"><title>${escapeHtml(heading)}</title><body style="font:16px system-ui;padding:3rem;text-align:center"><h1>${escapeHtml(heading)}</h1><p>${escapeHtml(message)}</p>${details ? `<pre style="white-space:pre-wrap;word-break:break-word">${escapeHtml(details)}</pre>` : ''}</body>`
-}
-
-export const htmlResponse = (html: string, status = 200): Response => new Response(html, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
 export async function readJsonObject(response: Response): Promise<Record<string, unknown> | undefined> { try { return asRecord(await response.json()) } catch { return undefined } }
 export const stringField = (rec: Record<string, unknown> | undefined, k: string): string | undefined => { const v = rec?.[k]; return typeof v === 'string' && v ? v : undefined }
 export const positiveNumberField = (rec: Record<string, unknown> | undefined, k: string): number | undefined => { const v = finiteNumber(rec?.[k]); return v !== undefined && v > 0 ? v : undefined }
@@ -123,6 +115,24 @@ export async function postFormRequest(
   finally { deadline?.dispose() }
 }
 
+type BrowserReturn = { kind: 'invalid'; status: 400 | 404 } | { kind: 'denied' | 'failed' } | { kind: 'code'; code: string }
+
+// Only an unambiguous return for this login can claim the listener. OpenRouter uses a
+// fresh random callback path instead of a state parameter. Never propagate error text.
+export function parseBrowserReturn(request: Request, path: string, expectedState: string | null): BrowserReturn {
+  const { pathname, searchParams: params } = new URL(request.url)
+  if (pathname !== path) return { kind: 'invalid', status: 404 }
+  const invalid = { kind: 'invalid', status: 400 } as const
+  if (request.method !== 'GET') return invalid
+  if (expectedState !== null && (params.getAll('state').length !== 1 || !constantTimeEquals(params.get('state') ?? '', expectedState))) return invalid
+  const codes = params.getAll('code'), errors = params.getAll('error')
+  if (errors.length) {
+    if (codes.length || errors.length !== 1 || !errors[0]) return invalid
+    return { kind: errors[0] === 'access_denied' ? 'denied' : 'failed' }
+  }
+  return codes.length === 1 && codes[0] ? { kind: 'code', code: codes[0] } : invalid
+}
+
 export interface LoopbackCallbackOptions<T> {
   readonly hostname?: string
   readonly port: number
@@ -132,7 +142,7 @@ export interface LoopbackCallbackOptions<T> {
   readonly onTimeout: () => Error
   readonly onAbort: () => Error
   readonly onBound?: (port: number) => void
-  readonly fetch: (request: Request, finish: (value: T | undefined, error?: Error) => void) => Response | Promise<Response>
+  readonly fetch: (request: Request, finish: (value: T | undefined, error?: Error) => void, signInPage: typeof import('./signInPage.js').signInPage) => Response | Promise<Response>
 }
 
 /** Loopback-only `Bun.serve` lifecycle with timeout, abort handling, and single-settlement cleanup. */
@@ -159,7 +169,16 @@ export function runLoopbackCallback<T>(options: LoopbackCallbackOptions<T>): {
   const server = Bun.serve({
     hostname: options.hostname ?? '127.0.0.1',
     port: options.port,
-    fetch: req => options.fetch(req, finish),
+    development: false,
+    async fetch(req) {
+      // The daemon synchronously loads providers even when nobody is signing in. Bun's
+      // logo macro must stay out of that require() graph; load it only on a browser return.
+      const { signInPage } = await import('./signInPage.js')
+      const page = await options.fetch(req, finish, signInPage)
+      // A retry listens on the same fixed port. On Bun 1.3.12 a kept-alive connection would still reach this listener.
+      page.headers.set('Connection', 'close')
+      return page
+    },
   })
   const port = Number(server.url.port) || options.port
   timer = setTimeout(() => finish(undefined, options.onTimeout()), options.timeoutMs)

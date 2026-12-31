@@ -617,6 +617,8 @@ export class GatewayClient extends EventEmitter {
     sock.setEncoding('utf8')
     sock.on('data', (chunk: string) => this.onData(chunk))
     sock.on('error', err => this.emitClient('gateway.error', { message: String((err as Error).message ?? err) }))
+    // The daemon never half-closes a live connection. Bun 1.3.12 would otherwise wait forever to send what a lost daemon can't read.
+    sock.on('end', () => sock.destroy())
     sock.on('close', () => {
       const active = this.socket === sock
       if (!active) return

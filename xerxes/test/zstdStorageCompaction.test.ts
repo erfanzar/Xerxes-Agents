@@ -10,9 +10,93 @@ import { join } from 'node:path'
 import { ArchiveHistory } from '../src/daemon/archiveHistory.js'
 import { runStorageHygiene } from '../src/daemon/storageHygiene.js'
 import { DaemonTranscriptStore, normalizeDaemonTranscript } from '../src/session/daemonTranscript.js'
-import { readZstdSkippableHeader } from '../src/session/zstdTranscriptCodec.js'
+import { decodeTranscriptBuffer, decodeTranscriptBufferAsync, encodeZstdTranscript, encodeZstdTranscriptInSlices, readZstdSkippableHeader } from '../src/session/zstdTranscriptCodec.js'
 
 describe('Zstd-3 transcript storage, journal reclamation, and hygiene', () => {
+  test('encoding in slices writes the same bytes without holding the event loop', async () => {
+    const header = { v: 1, session_id: 'a1b2c3d4e5f6', key: 'k', agent_id: 'default', cwd: '/', workspace: '/', updated_at: '', generation: 1, event_log_offset: 0, turn_count: 1, message_count: 2, metadata: {} }
+    const messages: unknown[] = Array.from({ length: 6_000 }, (_, i) => ({ role: i % 2 ? 'tool' : 'user', tool_call_id: `c${i}`, content: `é${i} "quoted" `.repeat(60) }))
+    const execution = { tool_call_id: 'c1', result: (messages[1] as { content: string }).content }
+    for (const record of [
+      { format: 'x', skipped: undefined, metadata: { a: [1, null] }, messages, tool_executions: [execution], thinking_content: [] },
+      { messages: [], after: 'x' }, { messages: [undefined, 1] }, { format: 'no messages' },
+    ]) {
+      const slices = await encodeZstdTranscriptInSlices(record, header)
+      expect(Buffer.from(slices).equals(Buffer.from(encodeZstdTranscript(record, header)))).toBe(true)
+      expect(await decodeTranscriptBufferAsync(slices)).toEqual(decodeTranscriptBuffer(slices))
+    }
+    let turns = 0
+    const timer = setInterval(() => { turns += 1 }, 0), pending = encodeZstdTranscriptInSlices({ messages }, header)
+    messages.push('added while saving')
+    const saved = decodeTranscriptBuffer(await pending) as { messages: unknown[] }
+    clearInterval(timer)
+    expect(saved.messages).toHaveLength(6_000)
+    expect(turns).toBeGreaterThan(0)
+  })
+
+  test('a long chat is written in frames that single-stream readers and the old one-frame format both understand', async () => {
+    const header = { v: 1, session_id: 'a1b2c3d4e5f6', key: 'k', agent_id: 'default', cwd: '/', workspace: '/', updated_at: '', generation: 1, event_log_offset: 0, turn_count: 1, message_count: 1, metadata: {} }
+    const content = ['plain ', '€ \u2028 😀 ', '"],"messages":[{ \\" ', 'line\nbreak \\\\ '].map(t => t.repeat(4_000))
+    const messages = Array.from({ length: 300 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `${i} ${content[i % 4]}` }))
+    const record = { metadata: { messages: ['not the chat', '\\'], title: 'messages' }, messages, turn_count: 3, after: { messages: [1] } }
+    const bytes = await encodeZstdTranscriptInSlices(record, header), dir = mkdtempSync(join(tmpdir(), 'xerxes-zstd-frames-'))
+    try {
+      await writeFile(join(dir, 'chat.json.zst'), bytes)
+      const frames = (await readZstdSkippableHeader(join(dir, 'chat.json.zst')))?.frames ?? []
+      expect(frames.length).toBeGreaterThan(2)
+      expect(frames.reduce((sum, n) => sum + n, 0)).toBeLessThan(bytes.byteLength)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+    expect(await decodeTranscriptBufferAsync(bytes)).toEqual(record)
+    expect(decodeTranscriptBuffer(bytes)).toEqual(record)
+    expect(JSON.parse(Buffer.from(Bun.zstdDecompressSync(bytes)).toString('utf8'))).toEqual(record)
+    for (const text of [JSON.stringify(record), JSON.stringify(record, null, 2)]) {
+      expect(await decodeTranscriptBufferAsync(Bun.zstdCompressSync(Buffer.from(text)))).toEqual(record)
+      expect(decodeTranscriptBuffer(Buffer.from(text))).toEqual(record)
+    }
+    expect(() => decodeTranscriptBuffer(bytes.subarray(0, bytes.byteLength - 40))).toThrow()
+  })
+
+  test('transcript JSON is accepted and rejected exactly like JSON.parse', () => {
+    const outcome = (read: () => unknown): string => { try { return JSON.stringify(read()) } catch { return 'rejected' } }
+    for (const text of [
+      '{"messages":[]}', '{"messages":[ ]}', '{"messages":[1,2]}', '{"messages":[1,]}', '{"messages":[,1]}', '{"messages":[1 2]}', '{"messages":[1}',
+      '{"messages":[{"a":[1,{"b":"]"}]}],"x":1}', '{"messages":[1],"messages":[2]}', '{"messages":null}', '{"messages":{"a":1}}', '{"a":{"messages":[1]}}',
+      '{"a":"messages","messages":["\\\\"]}', '{"messages":[1]', '{"messages":["a]}', '{"messages":[1]} x', '[]', '1', '', '{"mess\\u0061ges":[1]}',
+    ]) expect([text, outcome(() => decodeTranscriptBuffer(Buffer.from(text)))]).toEqual([text, outcome(() => JSON.parse(text))])
+  })
+
+  test('older history stays reachable when a chat archives again after its archive was compressed', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'xerxes-archive-parts-')), sessions = join(home, 'sessions')
+    try {
+      await mkdir(sessions, { recursive: true })
+      const path = join(sessions, 'a1b2c3d4e5f6.precompact.jsonl'), turn = (n: number) => [{ role: 'user', content: `ask ${n}` }, { role: 'assistant', content: `answer ${n} `.repeat(900) }]
+      const line = (n: number) => `${JSON.stringify({ archived_at: `2026-10-0${n}T00:00:00.000Z`, messages: turn(n) })}\n`
+      const all = [...turn(1), ...turn(2), ...turn(3)]
+      await writeFile(path, line(1))
+      expect((await runStorageHygiene({ homeDir: home })).precompactCompressed).toBe(1)
+      await writeFile(path, line(2) + line(3))
+      expect((await new ArchiveHistory().archived(path))?.messages).toEqual(all)
+      const plain = await readFile(path)
+      expect((await runStorageHygiene({ homeDir: home })).precompactCompressed).toBe(1)
+      expect(await stat(path).catch(() => null)).toBeNull()
+      expect((await new ArchiveHistory().archived(path))?.messages).toEqual(all)
+      // A pass that stopped before removing the plain file leaves both; nothing shows twice, even after the next pass.
+      await writeFile(path, plain)
+      expect((await new ArchiveHistory().archived(path))?.messages).toEqual(all)
+      await runStorageHygiene({ homeDir: home })
+      expect((await new ArchiveHistory().archived(path))?.messages).toEqual(all)
+      const whole = await readFile(`${path}.zst`), warnings: string[] = []
+      await writeFile(`${path}.zst`, whole.subarray(0, 60))
+      await expect(new ArchiveHistory().archived(path)).rejects.toThrow('damaged')
+      await writeFile(`${path}.zst`, Buffer.concat([whole.subarray(0, 40), Buffer.alloc(whole.byteLength - 40, 7)]))
+      await expect(new ArchiveHistory().archived(path)).rejects.toThrow()
+      const cut = Buffer.from(line(1) + line(2)), half = Bun.zstdCompressSync(cut.subarray(0, line(1).length + 50))
+      await writeFile(`${path}.zst`, half)
+      expect((await new ArchiveHistory(w => { warnings.push(w) }).archived(path))?.messages).toEqual(turn(1))
+      expect(warnings.join()).toContain('skipped 1 unreadable record')
+    } finally { rmSync(home, { recursive: true, force: true }) }
+  })
+
   test('writes Zstd-3 framed .json.zst with O(1) skippable header, lossless dedup, and 5x+ shrinkage', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'xerxes-zstd-store-'))
     try {

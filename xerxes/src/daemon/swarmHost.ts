@@ -10,6 +10,7 @@ import { profileQuota, type ProfileQuota } from '../auth/profileUsage.js'
 import type { UsageProfile } from '../auth/usage.js'
 import type { ProfileStore, ProviderProfile } from '../bridge/profiles.js'
 import { ToolRegistry, type ToolExecutor } from '../executors/toolRegistry.js'
+import type { HookRunner } from '../extensions/hooks.js'
 import type { SkillRegistry } from '../extensions/skills.js'
 import { createLlmClient, type LlmClient } from '../llms/client.js'
 import type { LspManager } from '../lsp/manager.js'
@@ -207,6 +208,7 @@ export interface DaemonSwarmHostOptions {
   readonly ptySessions?: PtySessionManager | (() => PtySessionManager | undefined); readonly terminalRegistry?: TerminalRegistry
   readonly terminalMonitors?: TerminalMonitors; readonly lspManager?: LspManager | ((cwd: string) => LspManager | undefined)
   readonly mcpManager?: MCPManager | ((cwd: string) => MCPManager | undefined)
+  readonly hookRunnerFor?: (cwd: string) => HookRunner
   readonly permissionBroker?: PermissionBroker; readonly permissionMode?: PermissionMode | ((session: DaemonSession | undefined) => PermissionMode)
   readonly sessionLookup?: (sessionId: string) => DaemonSession | undefined
   readonly onCoordinatorModelSwitch?: (sessionId: string, model: SwarmModelInfo) => Promise<void> | void
@@ -497,7 +499,7 @@ export class DaemonSwarmHost {
           await this.options.configureWorkerTools?.({ registry, member, workspacePath, sessionId })
         },
         permissionMode,
-        turnDependencies: { permissionBroker: this.buildWorkerPermissionBroker(permissionMode) },
+        turnDependencies: { permissionBroker: this.buildWorkerPermissionBroker(permissionMode), ...(this.options.hookRunnerFor ? { hookRunner: this.options.hookRunnerFor(input.workspacePath) } : {}) },
         onStreamEvent: (memberName, event) => {
           (getManager() ?? this.managers.get(sessionId))?.recordWorkerStreamEvent(memberName, event)
           this.options.onWorkerStreamEvent?.(sessionId, memberName, event)

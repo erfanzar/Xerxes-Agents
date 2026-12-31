@@ -1,7 +1,28 @@
 ---
 name: Xerxes Desktop
-description: Compact developer-agent workspace following the approved coded future preview.
+description: Review desk. The conversation and the work it produces, side by side.
 colors:
+  # Review desk (current). Source: the 'xerxes' palette in xerxes/src/desktop/renderer/palettes.ts
+  desk-ground-light: "#fcfcfc"
+  desk-sheet-light: "#ffffff"
+  desk-well-light: "#ffffff"
+  desk-line-light: "#e4e4e7"
+  desk-ink-light: "#18181b"
+  desk-meta-light: "#66666f"
+  desk-accent-light: "#1b4ed8"
+  desk-working-light: "#1b4ed8"
+  desk-failed-light: "#c4262c"
+  desk-ground: "#000000"
+  desk-sheet: "#111111"
+  desk-well: "#111111"
+  desk-line: "#242424"
+  desk-ink: "#f5f5f5"
+  desk-meta: "#8d8d8d"
+  desk-accent: "#346bf1"
+  desk-accent-text: "#6b93f5"
+  desk-working: "#6b93f5"
+  desk-failed: "#fc6a71"
+  # Base tokens (the Obsidian option)
   x-screen: "#11131a"
   x-chrome: "#171a24"
   x-selected: "#2a2f40"
@@ -49,6 +70,7 @@ rounded:
   r-sm: "4px"
   r-md: "6px"
   r-lg: "8px"
+  desk-sheet: "12px"
   overlay: "16px"
   composer: "14px"
 spacing:
@@ -82,7 +104,33 @@ components:
 
 # Design System: Xerxes Desktop
 
-## Overview
+## Review desk (current)
+
+Approved December 2026. Where this section and the older notes below disagree, this section wins.
+
+**Idea.** People come here to steer agents and check what they did. The conversation and the evidence share the window, so checking work never costs a trip.
+
+**Layout**
+- Top bar, 52px: serif XERXES wordmark, All threads, thread tabs, destinations, search, settings, New. Destinations collapse into one menu below 1280px.
+- Conversation on the ground, 48.5% of the window by default (never under 448px until dragged, minimum 360px). One work sheet fills the rest (minimum 600px, the width its six tabs need). When both cannot fit, one shows at a time.
+- Anything above the message field (to-dos, goal, attachments) joins it: one box, one outline, one focus colour. Only the outer corners are round.
+- Darius shows the job's state as its heading, one row of controls and five stages. The sheet beside it carries cost and the event list.
+- Six fixed views in the sheet: Changes, Files, Terminal, Browser, Agents, Activity. Everything else opens from More as a closable tab.
+- Destination pages are one full-width sheet with a single title.
+
+**Surfaces.** Ground, sheet, well: three levels and no more. Lists are ruled rows. A bordered card is reserved for something that needs an answer or stands alone inside the conversation.
+
+**Colour carries state.** The theme's accent (cobalt in Xerxes) is the primary action and the current place. Working uses the theme's working colour. Amber is waiting for you. Red is failed. Status is always written in words as well.
+
+**Speed.** Never let a `:has()` watch the conversation, a page body or every child of a region: each streamed word then restyles all of it. Set a data attribute in React. `desktopStyleCost.test.ts` guards this. The visible terminal draws on the GPU, so block letters and boxes fill their cells.
+
+**Type.** System sans, 13px for controls, 16px semibold for the thread title, 19px semibold for page titles. The serif appears only in the wordmark. Mono is for code.
+
+**Shape.** 12px sheets and request cards, small radius for controls. No pills, gradients, glows, drawn borders or side stripes.
+
+**Where it lives.** Shell rules are in `desk.css` (after `vibes.css`, before `neo.css`); colours are palette tokens only, so every theme and the Neo style work. `paletteTokens` moves a theme's muted text toward its foreground until it reads at 4.5:1 on that theme's own surfaces, and code on tinted diff rows leans toward the text colour. The sheet header holds one Git action at a time; the message form shows its own button only when the sheet is too narrow for the header one. Shared parts: `DeskBar`, `ActionMenu`, `WorkViewLinks`. Split and tab order rules: `deskTabs.ts`.
+
+## Overview (earlier direction)
 
 **Creative North Star: "The task-centered Xerxes workspace"**
 
@@ -100,6 +148,8 @@ The user approved the coded preview at ../xerxes-future-preview/index.html. This
 Implementation uses existing runtime components and shared tokens in atelier.css. The sidebar includes a small serif wordmark while the large welcome wordmark remains. Conversation and composer share an 870px maximum width; prose retains a narrower reading measure. Goal, current task, and queued messages occupy the top of the composer dock with separators, outside the scrolling transcript. File and diff workspaces retain their wider dedicated layout. User-resized sidebar and inspector widths persist.
 
 The toolbar is 48px high. The conversation header uses the same 48px height. Reading text is 14px with 1.85 line height. The composer dock has a 14px radius, bounded multiline input, and a compact control row. Menus retain viewport clamping and keyboard navigation. Light mode, reduced transparency, increased contrast, and reduced motion retain their existing fallbacks.
+
+Motion shows where the selection went, what just opened and what is still running. One highlight slides between tabs, panels enter from their own edge, and a small ring turns on each running thread. Both styles share these cues in `desk.css`; Neo is quicker and never springs. Exits are immediate, except that the threads panel slides out when it closes by itself. Entrances and that exit take 350ms or less, and reduced motion makes every change instant.
 
 The CSS token definitions are authoritative; frontmatter records the main design tokens. Native inspection and current validation are recorded in ../xerxes-desktop-verification/approved/.
 

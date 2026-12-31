@@ -18,13 +18,7 @@ export const isFlagLikeToken = (word: string): boolean => /^-{1,2}[A-Za-z]/.test
 export const readStandardInput = async (): Promise<string> => (await new Response(Bun.stdin.stream()).text()).trim()
 export const stringSetting = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
 
-export function samplingParams(conn: { readonly temperature?: number; readonly topK?: number; readonly topP?: number }) {
-  return {
-    ...(conn.temperature === undefined ? {} : { temperature: conn.temperature }),
-    ...(conn.topK === undefined ? {} : { topK: conn.topK }),
-    ...(conn.topP === undefined ? {} : { topP: conn.topP }),
-  }
-}
+export { samplingParams } from '../llms/samplingDefaults.js'
 
 export function reportCommandUsageError(error: Error, helpCommand: string): never {
   const writer = new CliWriter({

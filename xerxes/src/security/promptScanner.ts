@@ -32,7 +32,7 @@ export const CREDENTIAL_REDACTION_RULES: readonly RedactionRule[] = Object.freez
   ['slack_token', /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g, REDACTED],
   ['google_api_key', /\bAIza[0-9A-Za-z_-]{35}\b/g, REDACTED],
   ['jwt_token', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, REDACTED],
-  ['bearer_token', /(\bbearer\s+)([A-Za-z0-9._~+/-]{16,}={0,2})/gi, `$1${REDACTED}`],
+  ['bearer_token', /(\bbearer\s+)([A-Za-z0-9._~+/:-]{16,}={0,2})/gi, `$1${REDACTED}`],
   ['credential_field', /((?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)["']?\s*[:=]\s*["']?)(?!process\.env|os\.environ|import\.meta)([A-Za-z0-9._~+/-]{16,}={0,2})/gi, `$1${REDACTED}`],
 ] as const).map(([name, pattern, replacement]) => Object.freeze({ name, pattern, replacement })))
 

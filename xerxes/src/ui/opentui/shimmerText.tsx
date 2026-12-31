@@ -40,7 +40,11 @@ export function shimmerMotionReduced(env: Readonly<Record<string, string | undef
 
 /** Subscribe to the shared lockstep shimmer clock while `active` is true. */
 export function useShimmerTick(active: boolean): number {
-  const running = active && !shimmerMotionReduced()
+  return useSharedProgressTick(active && !shimmerMotionReduced())
+}
+
+/** A functional countdown still needs the shared clock when animation is disabled. */
+export function useSharedProgressTick(running: boolean): number {
   const [tick, setTick] = useState(() => (running ? sharedTick : 0))
   useEffect(() => {
     if (!running) return

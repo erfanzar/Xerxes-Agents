@@ -9,6 +9,7 @@ import { isMissingFileError } from '../core/atomicFs.js'
 import { ValidationError } from '../core/errors.js'
 import { errorMessage, isRecord } from '../core/parse.js'
 import { ToolRegistry, type ToolExecutionContext } from '../executors/toolRegistry.js'
+import { touchesSkillHooks } from '../extensions/autoHooks.js'
 import { lintHarness, renderLintReport, type HarnessLintFinding } from '../extensions/harnessLint.js'
 import { isStrictDescendant, parseSkillMarkdown, type Skill, type SkillRegistry } from '../extensions/skills.js'
 import type { SearchHit, SearchOptions } from '../session/search.js'
@@ -116,6 +117,7 @@ export class SkillBundleStore implements SkillManagementStore {
       return result
     }
     if (request.action !== 'create' && request.action !== 'update') return { ok: false, error: `unknown action ${JSON.stringify(request.action)}` }
+    if (touchesSkillHooks(dirname(path), Object.keys(request.files ?? {}))) return { ok: false, name: request.name, error: 'Skills with hooks can only be installed or changed by the user, because hooks run by themselves.' }
     const content = skillMarkdown(request)
     const findings = lintHarness([{ path, content, bundleFiles: Object.keys(request.files ?? {}), includeInstalledFiles: true }])
     const files: Array<{ path: string; content: string }> = []

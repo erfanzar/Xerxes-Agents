@@ -8,7 +8,7 @@ import { OUTPUT_TOKEN_LIMIT, OutputTokenLimitError } from '../llms/outputTokenLi
 import { classifyError, ErrorKind } from '../runtime/errorClassifier.js'
 
 export interface RelayPeer { readonly destination: string; readonly workspace: string }
-export type LocalProviderDefaults = Readonly<Pick<CompletionRequest, 'maxTokens' | 'temperature' | 'topK' | 'topP' | 'serviceTier' | 'thinking'>>
+export type LocalProviderDefaults = Readonly<Pick<CompletionRequest, 'maxTokens' | 'temperature' | 'topK' | 'topP' | 'minP' | 'serviceTier' | 'thinking'>>
 interface LocalProviderRoute { readonly client: LlmClient; readonly routeIdentity: string; readonly defaults?: LocalProviderDefaults }
 
 export interface LocalProviderGrant {
@@ -137,7 +137,7 @@ export class LocalProviderRelay {
         ...request, sessionId, model: grant.policy.model,
         ...(maxTokens === undefined ? {} : { maxTokens }),
         ...(grant.policy.maxOutputTokens === null ? {} : { [OUTPUT_TOKEN_LIMIT]: grant.policy.maxOutputTokens }),
-        ...opt('temperature'), ...opt('topK'), ...opt('topP'), ...opt('serviceTier'), ...opt('thinking'),
+        ...opt('temperature'), ...opt('topK'), ...opt('topP'), ...opt('minP'), ...opt('serviceTier'), ...opt('thinking'),
       }, controller.signal)
       for await (const delta of stream) { this.assertAvailable(grant); controller.signal.throwIfAborted(); yield delta }
       this.assertAvailable(grant)

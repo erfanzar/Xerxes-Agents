@@ -7,6 +7,7 @@ import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import { AcpStdioClient } from '../src/acp/client.js'
+import { isRecord } from '../src/core/parse.js'
 import {
   DaemonAcpBridgeHost,
   makeAntigravityUpdateFocus,
@@ -30,6 +31,7 @@ import {
 import { InMemoryDaemonRuntime } from '../src/daemon/runtime.js'
 import { DaemonServer, type DaemonServerOptions } from '../src/daemon/server.js'
 import { readRemoteChatImage } from '../src/desktop/main/chatMedia.js'
+import { DaemonRpc } from '../src/desktop/main/daemon.js'
 import type { JsonRpcPayload } from '../src/protocol/jsonRpc.js'
 import type { SwarmLifecycleEvent } from '../src/swarm/types.js'
 import {
@@ -38,7 +40,7 @@ import {
   extractAcpPromptText,
   type InMemoryAcpHarness,
 } from './support/acpHarness.js'
-import { eventFrame, InMemoryDaemonClient } from './support/daemonHarness.js'
+import { eventFrame, InMemoryDaemonClient, withSocketDaemon } from './support/daemonHarness.js'
 import { waitUntil, withEnv, withTempDir } from './support/tempWorkspace.js'
 
 const encoder = new TextEncoder()
@@ -924,6 +926,95 @@ describe('DaemonServer — Antigravity Swarm, Artifacts, Subagents, Offline Read
 
       await client.call('session.open', { session_key: 'native-only', project_dir: workspace })
       await expect(client.call('workspace.filePreview', { session_key: 'native-only', path: planPath })).rejects.toThrow('File preview is limited to the selected workspace')
+    })
+  })
+
+  test('Desktop reads a multi-MiB self-contained Antigravity chart over the external socket without truncation', async () => {
+    await withBrainEnv(async ({ home }) => withSocketDaemon(async ({ client, runtime, socketPath, dir }) => {
+      const sessionKey = 'chart-owner', externalId = 'chart-brain', filename = 'metrics_3d_interactive.html'
+      await client.init(sessionKey)
+      const session = runtime.sessionStatus(sessionKey)!
+      session.metadata.acp_binding = {
+        session_id: session.id, agent_id: 'antigravity', name: 'Antigravity', provider: 'antigravity',
+        transport: 'acp', cwd: dir, external_session_id: externalId, connected: false,
+      }
+      const path = join(home, '.gemini', 'antigravity-cli', 'brain', externalId, filename)
+      const params = { session_key: sessionKey, id: `agy:${filename}` }
+      const desktop = new DaemonRpc({ socketPath, projectDir: dir })
+      try {
+        const read = () => desktop.call('artifacts.read', params)
+        expect((await read()).error).toContain('not available')
+        await wFile(path, '')
+        expect((await read()).error).toContain('empty')
+        const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+        const content = `<!doctype html><title>Results &amp; plots — 3D</title>${`<img src="data:image/png;base64,${png}">`.repeat(6)}<script>const plot="${'x'.repeat(5 * 1024 * 1024)}"</script><p>End ✓</p>`
+        await wFile(path, content)
+        const reply = await read()
+        expect(reply.error).toBeUndefined()
+        if (!isRecord(reply.artifact)) throw new Error('Chart not returned')
+        expect(reply.artifact.content === content).toBe(true)
+        const summary = { id: params.id, kind: 'html', title: 'Results & plots — 3D', size: Buffer.byteLength(content) }
+        expect(reply.artifact).toMatchObject(summary)
+        const list = await desktop.call('artifacts.list', { session_key: sessionKey })
+        expect(list.artifacts).toMatchObject([summary])
+        expect(JSON.stringify(list).length).toBeLessThan(1024)
+        expect(await desktop.call('artifacts.pin', { ...params, pinned: true })).toMatchObject({ ok: true, artifact: { ...summary, pinned: true } })
+        expect(await desktop.call('artifacts.update', { ...params, content: 'changed' })).toMatchObject({ ok: false })
+        await client.init('other')
+        const unbound = await desktop.call('artifacts.read', { ...params, session_key: 'other' })
+        expect(unbound.ok).toBe(false)
+        expect(unbound.error).toContain('Antigravity session')
+        expect((await readFile(path, 'utf8')) === content).toBe(true)
+      } finally { desktop.dispose() }
+    }, { serverOptions: { agyBrainHomeDir: home } }))
+  })
+
+  test('Antigravity HTML reports preview and escaped wire limits instead of missing files; other documents stay bounded', async () => {
+    const extId = 'chart-limits'
+    await withAgyDaemon({ extId, seed: true, onFrame: () => {} }, async ({ client, runtime, seeded, workspace }) => {
+      await client.init('reports')
+      const session = runtime.sessionStatus('reports')!
+      session.metadata.acp_binding = {
+        session_id: session.id, agent_id: 'antigravity', name: 'Antigravity', provider: 'antigravity',
+        transport: 'acp', cwd: workspace, external_session_id: extId, connected: false,
+      }
+      const read = (file: string) => client.call('artifacts.read', { session_key: 'reports', id: `agy:${file}` })
+      const mib = 1024 * 1024
+      await wFile(join(seeded!.sessionDir, 'huge.htm'), 'x'.repeat(12 * mib + 1))
+      await wFile(join(seeded!.sessionDir, 'escaped.html'), '\\'.repeat(8 * mib))
+      await wFile(join(seeded!.sessionDir, 'huge.md'), 'x'.repeat(2 * mib + 1))
+      expect((await read('huge.htm')).error).toContain('12 MiB')
+      expect((await read('escaped.html')).error).toContain('encoded')
+      expect((await read('huge.md')).ok).toBe(false)
+      expect((await read('absent.html')).error).not.toContain('MiB')
+      expect((await read('interactive_chart.html')).ok).toBe(true)
+      const list = await client.call('artifacts.list', { session_key: 'reports' })
+      expect(list.ok).toBe(true)
+      expect(JSON.stringify(list)).toContain('agy:interactive_chart.html')
+      expect(JSON.stringify(list)).not.toContain('agy:huge.')
+    })
+  })
+
+  test('a large HTML preview cannot follow a link to a different brain or a non-artifact file', async () => {
+    await withBrainEnv(async ({ home }) => {
+      const root = join(home, '.gemini', 'antigravity-cli', 'brain')
+      await wFile(join(root, 'sibling', 'private.html'), '<p>Private</p>')
+      await wFile(join(root, 'owner', 'notes.txt'), 'not an artifact')
+      await symlink(join(root, 'sibling'), join(root, 'alias'))
+      await symlink(join(root, 'sibling', 'private.html'), join(root, 'owner', 'outside.html'))
+      await symlink(join(root, 'owner', 'notes.txt'), join(root, 'owner', 'alias.html'))
+      await wJson(join(root, 'sibling', 'meta.json'), { title: 'Private metadata' })
+      await wFile(join(root, 'owner', 'public.html'), '<title>Public</title>')
+      await symlink(join(root, 'sibling', 'meta.json'), join(root, 'owner', 'public.html.metadata.json'))
+      const bridge = new AgyBrainBridge({ homeDir: home })
+      try {
+        for (const [externalSessionId, id] of [['owner', 'agy:outside.html'], ['owner', 'agy:alias.html'], ['alias', 'agy:private.html']] as const) {
+          const loc = bridge.resolveLocation({ externalSessionId })!
+          expect(await bridge.readArtifact('test', loc, id)).toBeUndefined()
+          const listed = await bridge.listArtifacts('test', loc)
+          expect(listed.map(item => item.title)).toEqual(externalSessionId === 'owner' ? ['Public'] : [])
+        }
+      } finally { bridge.dispose() }
     })
   })
 

@@ -225,7 +225,11 @@ export async function applyWorkspacePatch(options: { git: WorkspaceGit; destinat
       const actual = await capture(original.destination, original.paths)
       if (JSON.stringify(actual.map(f => f.state)) !== JSON.stringify(expected.map(f => f.state))) throw new Error('Destination differs from the prepared result')
       if (await git(['rev-parse', 'HEAD'], original.destination) !== original.head) throw new Error('Destination HEAD changed during integration')
-      for (const file of actual) { const p = await safePath(original.destination, file.state.path); if (file.state.kind === 'file') { const h = await open(p, constants.O_RDONLY | constants.O_NOFOLLOW); try { await h.sync() } finally { await h.close() } }; await syncDir(dirname(p)) }
+      for (const file of actual) { const p = await safePath(original.destination, file.state.path); if (file.state.kind === 'file') { const h = await open(p, constants.O_RDONLY | constants.O_NOFOLLOW); try { await h.sync() } finally { await h.close() } }
+        // Git removes a folder along with its last file.
+        let folder = dirname(p)
+        while (folder !== original.destination && !await lstat(folder).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error })) folder = dirname(folder)
+        await syncDir(folder) }
       await writeRecord(directory, { ...record, status: 'applied' })
       return { id, status: 'applied', destination: original.destination, backupPath: directory }
     } catch (failure) {

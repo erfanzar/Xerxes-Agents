@@ -3,6 +3,7 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 
+import { signInPage } from '../auth/signInPage.js'
 import { isRecord } from '../core/parse.js'
 import { buildAuthorizeUrl, exchangeCode, generatePkcePair, OAuthToken, refreshToken, type OAuthConfig, type OAuthFetch } from './oauth.js'
 
@@ -59,20 +60,17 @@ async function authorize(ports: Ports, config: OAuthConfig): Promise<OAuthToken>
     hostname: '127.0.0.1', port: 0, development: false,
     fetch(request) {
       const url = new URL(request.url), q = url.searchParams
-      const reply = (text: string, status = 200) => new Response(text, { status, headers: {
-        'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
-        'Content-Security-Policy': "default-src 'none'",
-      } })
       if (consumed || request.method !== 'GET' || url.pathname !== '/callback' || request.headers.get('host') !== `127.0.0.1:${server.port}` ||
-          q.getAll('state').length !== 1 || q.get('state') !== state) return reply('Invalid Google sign-in request.', 400)
+          q.getAll('state').length !== 1 || q.get('state') !== state) return signInPage('Google', 'invalid', 400)
       consumed = true
       const code = q.get('code')
       if (q.has('error') || !code || q.getAll('code').length !== 1) {
-        result.reject(new AccountError('Google sign-in was cancelled or denied. Sign in again.'))
-        return reply('Google sign-in was not completed. Return to Xerxes.', 400)
+        const denied = !q.has('code') && q.getAll('error').length === 1 && q.get('error') === 'access_denied'
+        result.reject(new AccountError(denied ? 'Google access was denied. Sign in again.' : 'Google sign-in could not be verified. Sign in again.'))
+        return signInPage('Google', denied ? 'denied' : 'invalid', 400)
       }
       result.resolve(code)
-      return reply('Return to Xerxes to check your sign-in. You can close this tab.')
+      return signInPage('Google', 'received')
     },
   })
   const redirectUri = `http://127.0.0.1:${server.port}/callback`

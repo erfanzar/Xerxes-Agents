@@ -3,6 +3,7 @@
 
 import { isRecord } from '../core/parse.js'
 import { completeLlm, type LlmClient } from '../llms/client.js'
+import { stripTurnContext } from '../context/assembly.js'
 import { messageText, type ChatMessage } from '../types/messages.js'
 import type { ToolCall } from '../types/toolCalls.js'
 
@@ -104,7 +105,8 @@ export function buildReviewTranscript(messages: readonly ChatMessage[]): string 
   for (const m of messages) {
     if (m.role === 'system') continue
     if (m.role === 'user') {
-      const text = messageText(m).trim()
+      // The user did not write the harness block, and it must not use up the room for what they did write.
+      const text = stripTurnContext(messageText(m)).trim()
       if (!text) continue
       const trusted = m.origin === undefined && m.xerxes_compaction_summary !== true
       entries.push(trusted ? `<user>${clip(text, 2_000)}</user>` : `<untrusted source="harness">${clip(text, 1_200)}</untrusted>`)

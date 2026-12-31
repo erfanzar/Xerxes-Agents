@@ -305,6 +305,26 @@ test('the strict linter reads a skill from disk and accepts contained resources'
   expect(missing.diagnoses[0]?.name).toBe('document-unreadable')
 }))
 
+test('global skills from other installers are found, one folder deep and after the ones made for Xerxes', () => withTempDir(async root => {
+  const cwd = join(root, 'workspace'), userSkillsDirectory = join(root, 'xerxes-skills'), shared = join(root, '.claude', 'skills')
+  await mkdir(cwd, { recursive: true })
+  await writeSkill(shared, 'shared-design', '---\nname: shared-design\ndescription: Design\n---\nRead reference/colors.md.')
+  await writeSkill(shared, 'both', '---\nname: both\ndescription: Other\n---\nOther.')
+  await writeSkill(join(shared, 'synced', 'abc'), 'private', '---\nname: private\ndescription: Private\n---\nPrivate.')
+  await writeSkill(join(root, '.agents', 'skills'), 'agents-skill', '---\nname: agents-skill\ndescription: Agents\n---\nAgents.')
+  await writeSkill(userSkillsDirectory, 'both', '---\nname: both\ndescription: Mine\n---\nMine.')
+  const registry = new SkillRegistry({ workspaceTrust: { isTrusted: () => false } })
+  await registry.refresh(...defaultSkillDiscoveryRoots({ cwd, userSkillsDirectory, homeDirectory: root }))
+  expect(registry.get('shared-design')?.sourcePath).toStartWith(shared)
+  expect(registry.get('agents-skill')).toBeDefined()
+  expect(registry.get('private')).toBeUndefined()
+  expect(registry.get('both')?.metadata.description).toBe('Mine')
+  const own = process.env.XERXES_HOME
+  process.env.XERXES_HOME = root
+  try { expect(defaultSkillDiscoveryDirectories({ cwd, userSkillsDirectory }).filter(path => path.includes('.claude'))).toEqual([]) }
+  finally { if (own === undefined) delete process.env.XERXES_HOME; else process.env.XERXES_HOME = own }
+}))
+
 test('skill discovery roots dedup symlinked directories by realpath', () => withTempDir(async root => {
   const cwd = join(root, 'workspace')
   const real = join(cwd, 'skills')

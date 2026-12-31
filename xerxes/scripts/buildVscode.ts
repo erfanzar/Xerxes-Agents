@@ -27,7 +27,7 @@ const SHEETS: ReadonlyArray<readonly [string, string]> = [
   ['schedules', 'Scheduled Jobs'], ['outputs', 'Outputs'], ['snapshots', 'Snapshots'], ['background', 'Background'],
 ]
 const COLOR_THEMES = [
-  'xerxes', 'obsidian', 'paseo', 'zinc', 'rose', 'grove', 'ocean', 'copper', 'iris', 'claude', 'nous', 'github',
+  'xerxes', 'obsidian', 'bottle', 'paseo', 'zinc', 'rose', 'grove', 'ocean', 'copper', 'iris', 'claude', 'nous', 'github',
   'catppuccin', 'everforest', 'solarized', 'nous-alt', 'midnight', 'ember', 'mono', 'slate', 'cyberpunk',
   'toxic-forest', 'electric-night', 'afterglow', 'mahogany',
 ]

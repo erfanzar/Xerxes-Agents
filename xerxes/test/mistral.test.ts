@@ -3,8 +3,8 @@
 
 import { afterEach, expect, test } from 'bun:test'
 
-import { ProviderError } from '../src/core/errors.js'
-import type { CompletionRequest } from '../src/llms/client.js'
+import { ProviderError, StreamTruncatedError } from '../src/core/errors.js'
+import type { CompletionRequest, LlmDelta } from '../src/llms/client.js'
 import { MistralClient, createMistralToolCallIdNormalizer, mistralMessages, mistralPayload } from '../src/llms/mistral.js'
 import { clearReportedCapabilities, reportModelCapability } from '../src/llms/modelsDev.js'
 import { detectProvider } from '../src/llms/providerRegistry.js'
@@ -113,6 +113,17 @@ test('streaming assembles content, thinking, tool calls, usage, and finish reaso
     { usage: { inputTokens: 60, outputTokens: 10, cacheReadTokens: 40 } },
     { finishReason: 'tool_calls' },
   ])
+})
+
+test.each(['missing body', 'early EOF'])('Mistral treats %s as an interruption and never releases unconfirmed calls', async stage => {
+  const client = new MistralClient({ apiKey: 'k', fetchImplementation: async () => stage === 'missing body'
+    ? new Response(null, { status: 204 }) : sseResp([
+      'data: {"choices":[{"delta":{"content":"Working"}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"id":"abc123456","function":{"name":"deploy","arguments":"{}"}}]}}]}\n\n',
+    ]) })
+  const deltas: LlmDelta[] = []
+  await expect((async () => { for await (const d of client.stream(HI)) deltas.push(d) })()).rejects.toBeInstanceOf(StreamTruncatedError)
+  expect(deltas).toEqual(stage === 'missing body' ? [] : [{ content: 'Working' }])
 })
 
 test('non-ok responses surface the Mistral error body with status', async () => {

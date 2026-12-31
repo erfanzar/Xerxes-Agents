@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { firedTimerEnd } from "../client/firedTimers.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -33,6 +34,8 @@ import type { ProviderName, PROVIDERS } from "../llms/providerRegistry.js";
 import type { ReasoningLevelSet } from "../llms/reasoningLevels.js";
 import type { LoadedWindows, ProbeLoadedWindowsInput } from "../local/loadedWindow.js";
 import type { MCPManager } from "../mcp/manager.js";
+import type { HostedConnectors } from "../mcp/connectors.js";
+import type { FactoryPipeline } from './factoryPipeline.js';
 import type { McpSettingsStore } from "../mcp/settingsStore.js";
 import type { AgentMemory } from "../memory/agentMemory.js";
 import type { BrowserManager } from "../operators/browser.js";
@@ -54,7 +57,7 @@ import type { TerminalRegistry } from "../runtime/terminalRegistry.js";
 import type { VerifiedHubContext, HubIdentityVerifier } from "../security/hubIdentityVerifier.js";
 import type { ArtifactStore } from "../session/artifacts.js";
 import type { SnapshotManager } from "../session/snapshots.js";
-import type { TranscriptSearchIndex } from "../session/transcriptSearch.js";
+import type { TranscriptSearchHit, TranscriptSearchIndex, TranscriptSearchStats } from "../session/transcriptSearch.js";
 import type { PermissionMode } from "../streaming/permissions.js";
 import type { SteerInput } from "../streaming/steer.js";
 import type { SwarmCoordinatorWakeEvent, SwarmLifecycleEvent } from "../swarm/index.js";
@@ -119,12 +122,14 @@ import type { TitleClientFactory } from "./titleGenerator.js";
 import type { DaemonServerHost } from "./serverHost.js";
 import type { DaemonTransportConnection } from "./transport.js";
 import type { TransportEventJournalOptions, TransportEventJournal } from "./transportEventJournal.js";
+import { isFolder, movedPath } from "./projectMove.js";
 import type { TurnReflectionInput } from "./turnRunner.js";
 import type { DaemonWebSocketGatewayOptions, DaemonWebSocketGateway } from "./websocketGateway.js";
 import type { WorkspaceResources } from "./workspaceResources.js";
 import type { LearningServices } from "./xerxesCommand.js";
 import { WorkflowTrace, type WorkflowDraft } from "../runtime/workflowLearning.js";
 import { readTurnOutcome } from "../types/turnOutcome.js";
+import { localOnlyActive } from "../runtime/localOnly.js";
 
 const lazyMod = <T>(load: () => T): (() => T) => { let mod: T | undefined; return () => (mod ??= load()); };
 const mHarnessMode = lazyMod(() => require("./harnessMode.js") as typeof import("./harnessMode.js"));
@@ -214,7 +219,6 @@ const AUTO_COMPACT_DISABLED_WARNING_FRACTION = 0.9;
 const TURN_DRAIN_TIMEOUT_MS = 2_000;
 const TITLE_RETRY_TURN_WINDOW = 3;
 const DEFAULT_SNAPSHOT_RETENTION = 200;
-const SEARCH_HYDRATION_SESSION_LIMIT = 200;
 const SEARCH_RESULT_LIMIT = 20;
 const DEFAULT_EVENT_JOURNAL_MAX_BYTES = 8 * 1024 * 1024;
 const DEFAULT_EVENT_JOURNAL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -242,6 +246,20 @@ export const CONCURRENT_DISPATCH_METHODS: ReadonlySet<string> = new Set([
   "provider.relay.next", "hub.models.catalog", "hub.models.options", "hub.model.complete",
   "lessons.shared.list", "lessons.shared.apply",
 ]);
+
+/**
+ * Requests about a terminal that is already open. They keep their own order but
+ * wait for nothing else on the connection, so a slow request never holds up
+ * typing. Opening one and `terminal.run` stay in the main queue: they start in
+ * the session's folder, which an earlier request may still be changing.
+ */
+export const TERMINAL_LANE_METHODS: ReadonlySet<string> = new Set([
+  "terminal.attach", "terminal.control", "terminal.detach", "terminal.inspect", "terminal.list", "terminal.output", "terminal.resize",
+]);
+
+function factoryWorkspaceAction(action: unknown): boolean {
+  return action === 'board' || action === 'insights' || action === 'preference';
+}
 
 const HUB_SESSIONLESS_METHODS: ReadonlySet<string> = new Set([
   "permission_response", "question_response", "plan_response", "superagent.observe", "runtime.status", "session.active_list",
@@ -381,6 +399,7 @@ export interface DaemonServerOptions {
   readonly mcpManager?: MCPManager;
   readonly mcpSettingsStore?: McpSettingsStore;
   readonly googleSettings?: (params: JsonRpcPayload) => Promise<JsonRpcPayload>;
+  readonly connectors?: HostedConnectors;
   readonly mcpManagers?: () => ReadonlySet<MCPManager>;
   readonly memoryFactory?: (session: DaemonSession | undefined) => AgentMemory;
   readonly onRestart?: () => void | Promise<void>;
@@ -438,6 +457,7 @@ interface Connection extends DaemonTransportConnection {
   outputQueueHead: number;
   outputBlocked: boolean;
   queue: Promise<void>;
+  terminalQueue?: Promise<void>;
   mediaAdmissions?: Map<string, Promise<void>>;
   readonly socket: Socket;
 }
@@ -462,7 +482,10 @@ export class DaemonServer {
   private readonly questionReviewClients = new WeakSet<DaemonTransportConnection>();
   private readonly sessionTurnOwners = new WeakSet<DaemonTransportConnection>();
   private readonly sessionTurnOrigins = new WeakMap<DaemonTransportConnection, DaemonTransportConnection>();
+  // Session fan-out may outlive its initiating socket. This marker suppresses workflow
+  // capture only; private tools require the live, turn-scoped check below.
   private readonly privateTurnOwners = new WeakSet<DaemonTransportConnection>();
+  private readonly privateTurnAccess = new WeakMap<DaemonSession, () => boolean>();
   private readonly sessionObservers = new Set<DaemonTransportConnection>();
   private readonly eventJournal: TransportEventJournal;
   private readonly eventSubscriptions: EventSubscriptions;
@@ -487,6 +510,11 @@ export class DaemonServer {
   private readonly connections = new Set<Connection>();
   private readonly personalization: DaemonServerOptions["personalization"];
   private readonly personalGrants = new WeakMap<DaemonTransportConnection, { socket: Connection; sessionId: string; project: string }>();
+  private factoryPipeline?: FactoryPipeline;
+  // Never enqueue a Factory prompt for normal session replay or lease promotion.
+  private readonly factoryInteractions = new Map<string, {
+    owner: DaemonTransportConnection; sessionId: string; eligible: () => boolean; type: 'approval_request' | 'question_request';
+  }>();
   private rawConnectionsCache: readonly Connection[] = [];
   private readonly cronArchiveDirectory: string;
   private readonly legacyScheduleDirectory: string;
@@ -514,6 +542,7 @@ export class DaemonServer {
   private get mcpManager(): MCPManager | undefined { return this.workspaceContext.getStore()?.mcpManager ?? this.default_mcpManager; }
   private readonly mcpSettingsStore: McpSettingsStore | undefined;
   private readonly googleSettings: ((params: JsonRpcPayload) => Promise<JsonRpcPayload>) | undefined;
+  private readonly connectors: HostedConnectors | undefined;
   private readonly mcpManagers: DaemonServerOptions["mcpManagers"];
   private readonly lspSettingsUpdates = new Map<DaemonTransportConnection, AbortController>();
   private readonly codeCompletions = new Map<DaemonTransportConnection, AbortController>();
@@ -573,6 +602,8 @@ export class DaemonServer {
   private readonly sessionArchiveDirectoryConfigured: boolean;
   private readonly skillDirectories: readonly string[] | undefined;
   private readonly workspaceCatalog = new Map<string, WorkspaceResources>();
+  /** Set while a `slash` call with `quiet` runs. Its reply is shown by the app page that asked, not in the chat. */
+  private readonly quietSlash = new AsyncLocalStorage<boolean>();
   private readonly workspaceContext = new AsyncLocalStorage<WorkspaceResources>();
   private readonly workspaceResources: DaemonServerOptions["workspaceResources"];
   private readonly peekWorkspaceResources: DaemonServerOptions["peekWorkspaceResources"];
@@ -663,7 +694,6 @@ export class DaemonServer {
   private readonly steerContinuations = new Map<string, Promise<void>>();
   private readonly hubContexts = new AsyncLocalStorage<VerifiedHubContext>();
   private readonly sessionLifetimeSignals = new Map<string, AbortController>();
-  private transcriptSearchHydration: Promise<void> | undefined;
   private readonly toolCatalog: DaemonToolCatalogPort | undefined;
   private readonly turnOwners = new Map<string, DaemonTransportConnection>();
   private readonly connectionLeases: ConnectionLeases;
@@ -802,10 +832,9 @@ export class DaemonServer {
       for (const model of Object.keys(profile.model_capabilities ?? {})) {
         const reasoning = mBridgeProfiles().reportedModelReasoning(profile, model), cost = mBridgeProfiles().reportedModelCost(profile, model);
         if (reasoning || cost) mLlmsModelsDev().reportModelCapability(profile.provider, model, { ...(reasoning ? { reasoning } : {}), ...(cost ? { cost } : {}) });
-        const imageInput = profile.model_capabilities?.[model]?.image_input;
-        if (imageInput !== undefined) mLlmsModelsDev().reportImageInput(profile.base_url, model, imageInput);
       }
     }
+    mBridgeProfiles().reportStoredServerFlags(this.profileStore.list());
     this.providerModelDiscovery = options.providerModelDiscovery ?? {
       discover: async (input) => {
         if (input.provider === "claude-code") {
@@ -824,6 +853,7 @@ export class DaemonServer {
     this.default_mcpManager = options.mcpManager;
     this.mcpSettingsStore = options.mcpSettingsStore;
     this.googleSettings = options.googleSettings;
+    this.connectors = options.connectors;
     this.mcpManagers = options.mcpManagers;
     this.customMemoryFactory = options.memoryFactory;
     this.onRestart = options.onRestart;
@@ -1310,7 +1340,7 @@ export class DaemonServer {
 
   private isSessionBusyOrPinnedForEviction(session: DaemonSession, checkAttachedConnections = true): boolean {
     if (
-      session.activeTurnId || session.status !== "idle" || this.turnOwners.has(session.sessionKey)
+      session.activeTurnId || session.status !== "idle" || this.turnOwners.has(session.sessionKey) || this.factoryPipeline?.busy(session.id)
       || this.sessionOperations.has(session.sessionKey) || Boolean(this._acpBridgeHost?.hasActiveBridge(session.id))
       || this.hasActiveAcpOrSwarmWork(session) || mD_collaboration().hasQueuedSteers(session.metadata)
     ) return true;
@@ -1473,10 +1503,12 @@ export class DaemonServer {
     this.stopIdleLifecycleTimer();
     this.unsubscribeRunHistory?.();
     try {
+      await this.factoryPipeline?.close();
       for (const w of this.acpOutOfTurnWakeups.values()) { if (w.settleTimer !== undefined) { clearTimeout(w.settleTimer); w.settleTimer = undefined; } }
       this.acpOutOfTurnWakeups.clear();
       this._agyBrainBridge?.dispose();
       if (this._acpBridgeHost) await this._acpBridgeHost.disposeAll();
+      await this.connectors?.close();
       await this.swarmHost?.close();
       await (await import("../streaming/codexWebSocket.js")).closeCodexWebSocketSessions();
       await this.runtime.shutdown?.();
@@ -1511,6 +1543,9 @@ export class DaemonServer {
     socket.on("data", (chunk) => this.receive(connection, chunk));
     socket.on("drain", () => this.flushSocketOutput(connection));
     socket.on("error", () => socket.destroy());
+    // Bun 1.3.12 never closes a socket whose peer vanished while output was unsent. `pending` means the connection is already
+    // gone; a peer that only finished sending is not pending, and still gets its reply.
+    socket.on("end", () => setImmediate(() => { if (socket.pending && !socket.destroyed) socket.destroy(); }));
     socket.on("close", () => {
       connection.outputQueue.length = 0;
       connection.outputQueueHead = 0;
@@ -1655,6 +1690,7 @@ export class DaemonServer {
         };
         if (stopAfter) void stopAfter.then(handle);
         else if (readySnapshot) void handle();
+        else if (preParsed && this.takesTerminalLane(preParsed)) connection.terminalQueue = (connection.terminalQueue ?? Promise.resolve()).then(handle, handle);
         else connection.queue = connection.queue.then(handle, handle);
       }
       newline = buf.indexOf("\n", pos);
@@ -1665,6 +1701,12 @@ export class DaemonServer {
       console.error("Xerxes daemon dropping client: request exceeds the socket frame limit");
       connection.socket.destroy();
     }
+  }
+
+  /** Only for a session this daemon already holds: otherwise the request may depend on one still queued. */
+  private takesTerminalLane({ method, params }: JsonRpcRequest): boolean {
+    return TERMINAL_LANE_METHODS.has(method) && !Object.hasOwn(params, 'hub_auth')
+      && typeof params.session_key === 'string' && this.runtime.sessionStatus(params.session_key) !== undefined;
   }
 
   broadcast(type: string, payload: JsonRpcPayload): void {
@@ -1952,12 +1994,13 @@ export class DaemonServer {
       const mcpRequest = request.method === 'mcp.status' || request.method === 'mcp.settings.get' || request.method === 'mcp.settings.save'
         || (request.method === 'slash' && /^\s*\/reload-mcp(?:\s|$)/i.test(optionalString(request.params.command) ?? ''));
       // Private profile operations never start workspace connectors or agents.
-      const resources = request.method.startsWith('personalization.') || request.method === 'mcp.google' ? undefined : mcpRequest
+      const accountRequest = request.method === 'mcp.google' || request.method === 'mcp.connectors' || request.method.startsWith('factory.');
+      const resources = request.method.startsWith('personalization.') || accountRequest ? undefined : mcpRequest
         ? this.peekWorkspaceResources?.(cwd) ?? this.workspaceCatalog.get(mD_paths().resolveProjectDirectory(cwd))
         : await this.workspaceResources?.(cwd);
       if (resources) this.workspaceCatalog.set(mD_paths().resolveProjectDirectory(cwd), resources);
       // Subscriptions and observations belong to a physical lane, never a restorable turn lease.
-      const physicalRead = request.method.startsWith('events.') || request.method === 'superagent.observe' || request.method === 'mcp.google';
+      const physicalRead = request.method.startsWith('events.') || request.method === 'superagent.observe' || accountRequest;
       const dispatchConnection = physicalRead ? responseConnection : connection;
       // A request carrying hub_auth is verified and authorized BEFORE anything runs; a failure
       // is a JSON-RPC error and never degrades to an anonymous local human.
@@ -1982,6 +2025,20 @@ export class DaemonServer {
         if (initialized?.id === result.session_id && initialized.cwd === project) {
           this.personalGrants.set(connection, { socket: responseConnection as Connection, sessionId: initialized.id, project });
           result = { ...result, personalization_supported: this.personalEligible(connection, initialized) };
+          const trusted = this.privateDesktopAccess(connection, initialized);
+          if (trusted && this.runtime.runFactoryWorker) {
+            result = { ...result, factory_supported: true };
+            if (initialized.extra.factory_v1 !== undefined) {
+              const pipeline = await this.factory();
+              if (trusted()) {
+                try { result.factory_run = pipeline.snapshot(initialized); }
+                catch { result.factory_run = { invalid: true }; }
+              }
+            }
+          }
+          if (trusted) void this.connectors?.restore(responseConnection, trusted).catch(() => {
+            console.warn('Could not restore hosted plugins. Check plugin settings in Desktop.');
+          });
         }
       }
       // A principal that may not answer interactions sees that something waits, never its arguments.
@@ -1990,6 +2047,11 @@ export class DaemonServer {
         result = { ...result, pending_interactions: mD_collaboration().redactPendingFrames(result.pending_interactions as { type: string; payload: JsonRpcPayload }[], mD_collaboration().interactionVisibility(hub)) };
       }
       if (this.eventJournal.hasPending) await this.eventJournal.flush();
+      // A journal flush can outlive the exact Desktop grant used for this workspace action.
+      if (request.method === 'factory.run' && factoryWorkspaceAction(request.params.action) && result.ok === true
+        && (this.runtimeShutdown || !session || !personal || this.personalGrants.get(connection) !== personal || !this.personalEligible(connection, session))) {
+        result = { ok: false, error: 'Reopen this build to refresh.' };
+      }
       // Journaling ends in the same synchronous step as the reply: ending it
       // any earlier lets newer live frames overtake the reply, and the client
       // would then replay the older journal on top of them.
@@ -2090,6 +2152,7 @@ export class DaemonServer {
     ["session.usage", (s, c, p) => s.rpcSessionUsage(c, p)],
     ["session.title", (s, c, p) => s.setSessionTitle(c, s.runtime.sessionStatus(sessionKey(c, p)), optionalString(p.title) ?? optionalString(p.value) ?? "", false)],
     ["changes.undo", (s, c, p) => s.undoChanges(s.runtime.sessionStatus(sessionKey(c, p)), optionalString(p.path) ?? "")],
+    ["workspace.relocate", (s, _c, p) => s.rpcWorkspaceRelocate(p)],
     ["workspace.worktree", (s, c, p) => optionalString(p.action) === "create" ? s.createWorktree(s.runtime.sessionStatus(sessionKey(c, p)), optionalString(p.name) ?? "") : { ok: false, error: "unsupported workspace.worktree action" }],
     ["swarm.status", (s, c, p, m) => s.handleSwarmRpc(c, m, p)],
     ["swarm.board", (s, c, p, m) => s.handleSwarmRpc(c, m, p)],
@@ -2145,6 +2208,26 @@ export class DaemonServer {
     }],
     ["mcp.settings.get", (s, c, p, m) => s.rpcMcpSettings(c, m, p)],
     ["mcp.settings.save", (s, c, p, m) => s.rpcMcpSettings(c, m, p)],
+    ["factory.run", (s, c, p) => s.rpcFactory(c, p)],
+    ["factory.names", async (s, c, p) => {
+      const eligible = (): boolean => !s.runtimeShutdown && !s.hubContexts.getStore() && [...s.connections].some(socket => socket === c) && !s.localSuperagentConnections.has(c);
+      if (!eligible() || !s.personalization?.authenticate(p.proof, '\0factory.names')) return { ok: false, error: 'Job names are only for the local Xerxes Desktop app.' };
+      const { factoryNames } = await import('./factoryBoard.js');
+      await s.bindFactoryVisibility();
+      const names = await factoryNames(s.runtime);
+      return eligible() ? { ok: true, names } : { ok: false, error: 'Reopen Xerxes to refresh.' };
+    }],
+    ["mcp.connectors", (s, c, p) => {
+      const owner = s.connectionLeases.owner(c);
+      const session = s.runtime.sessionStatus(owner.activeSessionKey);
+      const trusted = session && s.privateDesktopAccess(owner, session);
+      if (!s.connectors || !session || s.personalGrants.get(owner)?.socket !== c || !trusted
+        || (p.session_key !== undefined && p.session_key !== session.sessionKey) || !s.personalization?.authenticate(p.proof, '\0mcp.connectors')) {
+        return { ok: false, error: 'Manage connections in a private local Xerxes Desktop chat.' };
+      }
+      const { proof: _proof, session_key: _key, ...params } = p;
+      return s.connectors.settings(params, c, trusted);
+    }],
     ["mcp.google", (s, c, p) => {
       if (!s.googleSettings || s.hubContexts.getStore() || ![...s.connections].some(socket => socket === c) || s.localSuperagentConnections.has(c)
         || !s.personalization?.authenticate(p.proof, '\0mcp.google')) return { ok: false, error: 'Google sign-in requires a local macOS Desktop workspace.' };
@@ -2241,12 +2324,12 @@ export class DaemonServer {
     ["subagent.interrupt", (s, c, p) => s.rpcSubagentInterrupt(c, p)],
     ["turn.steer", (s, c, p) => s.rpcTurnSteer(c, p)],
     ["steer", (s, c, p) => s.rpcTurnSteer(c, p)],
-    ["slash", (s, c, p) => s.handleSlash(c, optionalString(p.command) ?? "", optionalString(p.session_key))],
+    ["slash", (s, c, p) => { const run = () => s.handleSlash(c, optionalString(p.command) ?? "", optionalString(p.session_key)); return p.quiet === true ? s.quietSlash.run(true, run) : run(); }],
     ["commands.catalog", (s) => s.commandCatalog()],
     ["complete", (s, c, p) => s.complete(c, p)],
     ["set_plan_mode", (s, c, p) => { const en = booleanValue(p.enabled, booleanValue(p.plan_mode, false)); return s.setMode(c, optionalString(p.mode) ?? (en ? "plan" : "code"), en, sessionKey(c, p)); }],
     ["set_mode", (s, c, p) => s.setMode(c, optionalString(p.mode) ?? "code", undefined, sessionKey(c, p))],
-    ["set_model", (s, c, p) => { const m = optionalString(p.model); return m ? s.setModel(c, m, sessionKey(c, p), optionalString(p.provider_profile), p.host_credentials === true, p.session_only === true) : { ok: false, error: "model id is required" }; }],
+    ["set_model", (s, c, p) => { const m = optionalString(p.model); return m ? s.setModel(c, m, sessionKey(c, p), optionalString(p.provider_profile), p.host_credentials === true, p.session_only === true, p.remember === true) : { ok: false, error: "model id is required" }; }],
     ["set_harness_mode", (s, c, p) => s.setHarnessMode(c, p)],
     ["set_reasoning", (s, c, p) => { const e = optionalString(p.reasoning_effort) ?? optionalString(p.effort); return e ? s.setReasoning(c, e, sessionKey(c, p)) : { ok: false, error: "reasoning effort is required" }; }],
     ["permission_response", (s, c, p) => s.permissionResponse(c, p)],
@@ -2308,7 +2391,7 @@ export class DaemonServer {
     const goalDispatches = new Set<Promise<unknown>>(this.goalWakeDispatches.values());
     const goalSessions = new Set(this.goalWakeDispatches.keys());
     const inUse = (s: DaemonSession): boolean => Boolean(
-      s.activeTurnId || s.status !== "idle" || this.sessionOperations.has(s.sessionKey) || this.turnOwners.has(s.sessionKey)
+      s.activeTurnId || s.status !== "idle" || this.sessionOperations.has(s.sessionKey) || this.turnOwners.has(s.sessionKey) || this.factoryPipeline?.busy(s.id)
       || this.steerContinuations.has(s.sessionKey) || this.hasActiveAcpOrSwarmWork(s)
       || (this.terminalRegistry?.list(s.id) ?? []).some(t => t.running && !(t.label === USER_SHELL_LABEL && this.ptySessions?.isAtPrompt(t.id)))
       || (this.monitors?.list(s.id) ?? []).some(m => m.state === "watching")
@@ -2689,10 +2772,8 @@ export class DaemonServer {
   private async rpcSessionSearch(params: JsonRpcPayload): Promise<JsonRpcPayload> {
     const query = optionalString(params.query) ?? optionalString(params.text) ?? "";
     if (!query.trim()) return { ok: false, error: "search query is required" };
-    await this.hydrateTranscriptSearch();
-    const sid = optionalString(params.session_id);
-    const results = this.transcriptSearch.search(query, { limit: integerOption(params.limit) ?? SEARCH_RESULT_LIMIT, ...(sid ? { sessionId: sid } : {}) });
-    return { ok: true, results: results.map(searchHitPayload), stats: searchStatsPayload(this.transcriptSearch.stats()) };
+    const { hits, stats } = await this.findInTranscripts(query, Math.max(1, integerOption(params.limit) ?? SEARCH_RESULT_LIMIT), optionalString(params.session_id));
+    return { ok: true, results: hits.map(searchHitPayload), stats: searchStatsPayload(stats) };
   }
 
   private async rpcSessionMostRecent(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
@@ -2707,7 +2788,7 @@ export class DaemonServer {
     const active = requested ? (this.sessionById(requested) ?? this.runtime.sessionStatus(requested)) : this.runtime.sessionStatus(sessionKey(connection, params));
     const sessionId = active?.id ?? requested;
     if (!sessionId) return { ok: false, error: "session id is required" };
-    if (active?.activeTurnId) return { ok: false, error: "cannot delete a session with an active turn" };
+    if (active?.activeTurnId || this.factoryPipeline?.busy(sessionId)) return { ok: false, error: "cannot delete a session with an active turn" };
     const hub = this.hubContexts.getStore();
     if (hub && !this.isHubOwnerHuman(hub) && active && this.isAntigravitySession(active)) return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
     const remove = this.runtime.deleteSavedSession;
@@ -2716,6 +2797,7 @@ export class DaemonServer {
       const deleted = await remove.call(this.runtime, sessionId);
       if (deleted) {
         this.forgetAcceptedSubmissions([sessionId, active?.sessionKey ?? ""]);
+        this.transcriptSearch.remove(sessionId);
         this.pendingSwarmCoordinatorWakes.delete(sessionId);
         this.monitors?.disposeOwner(sessionId);
         void this.swarmHost?.disposeSession(sessionId);
@@ -2727,6 +2809,37 @@ export class DaemonServer {
       }
       return deleted ? { ok: true, deleted: true, session_id: sessionId } : { ok: false, deleted: false, error: "saved session not found" };
     } catch (e) { return { ok: false, error: errorMessage(e) }; }
+  }
+
+  /** A renamed or moved project: its threads, notes and schedules follow it to the new folder. */
+  private async rpcWorkspaceRelocate(params: JsonRpcPayload): Promise<JsonRpcPayload> {
+    const rawFrom = optionalString(params.from), rawTo = optionalString(params.to);
+    if (!rawFrom || !rawTo || !isAbsolute(rawFrom) || !isAbsolute(rawTo)) return { ok: false, error: "Choose the project's new folder" };
+    const from = resolve(rawFrom);
+    if (existsSync(from)) return { ok: false, error: `${from} still exists, so its threads were left where they are` };
+    if (!isFolder(rawTo)) return { ok: false, error: `Not a folder: ${rawTo}` };
+    const to = mD_paths().resolveProjectDirectory(rawTo);
+    if (!this.runtime.moveProject) return { ok: false, error: "This runtime cannot move a project" };
+    const affected = this.runtime.listSessions().filter((s) => movedPath(s.cwd, from, to) !== undefined);
+    if (affected.some((s) => s.activeTurnId || this.turnOwners.has(s.sessionKey) || this.factoryPipeline?.busy(s.id) || this.runtime.hasRunningSubagents?.(s.id) || this.hasActiveAcpOrSwarmWork(s))) {
+      return { ok: false, error: "Work is still running in this project. Stop it, then try again" };
+    }
+    // An idle agent was started in the old folder. The next message starts it in the new one.
+    for (const s of affected) if (this.acpBridgeHost.hasActiveBridge(s.id)) await this.acpBridgeHost.disconnect(s.id);
+    const { moved, failed } = await this.runtime.moveProject(from, to);
+    const warnings: string[] = failed ? [`${failed} thread${failed === 1 ? "" : "s"} could not be moved`] : [];
+    try {
+      if (await (await import("../memory/agentMemory.js")).moveProjectMemory(from, to) === "kept") warnings.push("The new folder already has notes of its own, so the old folder's notes were not added to them");
+    }
+    catch (error) { warnings.push(`The project's notes could not be moved: ${errorMessage(error)}`); }
+    try {
+      for (const job of this.cronStore.listJobs()) {
+        const projectRoot = job.projectRoot && movedPath(job.projectRoot, from, to);
+        if (projectRoot) this.cronStore.update(job.id, { projectRoot });
+      }
+    } catch (error) { warnings.push(`The project's schedules could not be moved: ${errorMessage(error)}`); }
+    await this.releaseWorkspaceNow(from);
+    return { ok: true, from, to, moved, ...(warnings.length ? { warnings } : {}) };
   }
 
   private async rpcSnapshot(connection: DaemonTransportConnection, method: string, params: JsonRpcPayload): Promise<JsonRpcPayload> {
@@ -2874,12 +2987,8 @@ export class DaemonServer {
 
   isGoogleDesktopTurn(sessionId: string): boolean {
     if (this.hubContexts.getStore()) return false;
-    for (const [key, owner] of this.turnOwners) {
-      const session = this.runtime.sessionStatus(key);
-      if (session?.id === sessionId) return !!session.activeTurnId && !session.cancelRequested &&
-        (this.privateTurnOwners.has(owner) ? this.privateDesktopSession(session) : this.personalEligible(owner, session));
-    }
-    return false;
+    const session = this.sessionById(sessionId);
+    return !!session?.activeTurnId && !session.cancelRequested && this.privateTurnAccess.get(session)?.() === true;
   }
 
   private async rpcMcpSettings(connection: DaemonTransportConnection, method: string, params: JsonRpcPayload): Promise<JsonRpcPayload> {
@@ -3107,7 +3216,7 @@ export class DaemonServer {
       const rows = ws ? history.listWorkspace(workspace!, filters) : history.list(owner, filters);
       const upcoming = ws ? this.cronStore.listJobs().filter(j => !j.paused && j.projectRoot && mD_paths().resolveProjectDirectory(j.projectRoot) === mD_paths().resolveProjectDirectory(workspace!) && j.nextRunAt && Number.isFinite(Date.parse(j.nextRunAt))).sort((a, b) => Date.parse(a.nextRunAt!) - Date.parse(b.nextRunAt!) || a.id.localeCompare(b.id)) : [];
       const acpAttention = [...this.pendingAcpQuestions].filter(([, p]) => p.sessionId === owner).map(([id, p]) => ({ id, kind: "question" as const, title: p.title.slice(0, 240) }));
-      const attention = [...this.interactions.pendingAttention(owner), ...acpAttention];
+      const attention = [...this.interactions.pendingAttention(owner).filter(item => !this.factoryInteractions.has(item.id)), ...acpAttention];
       return {
         ok: true, attention_total: attention.length, attention: attention.slice(0, 3), has_more: rows.length > 100,
         runs: rows.slice(0, 100).map(({ output: _output, ...row }) => row),
@@ -3232,6 +3341,96 @@ export class DaemonServer {
     return { ...status, ok: true };
   }
 
+  private async factory(): Promise<FactoryPipeline> {
+    if (this.factoryPipeline) return this.factoryPipeline;
+    const { FactoryPipeline } = await import('./factoryPipeline.js');
+    return this.factoryPipeline ??= new FactoryPipeline(this.runtime);
+  }
+
+  private async bindFactoryVisibility(): Promise<void> {
+    const { bindFactoryVisibility } = await import('./factoryBoard.js');
+    bindFactoryVisibility(this.runtime, {
+      visible: id => !this._acpBridgeHost?.hasActiveBridge(id) && !this.swarmHost?.hasActiveSwarm(id),
+      busy: id => this.factoryPipeline?.busy(id) === true,
+    });
+  }
+
+  private async rpcFactory(socket: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
+    const owner = this.connectionLeases.owner(socket);
+    const session = this.runtime.sessionStatus(owner.activeSessionKey);
+    const trusted = session && this.privateDesktopAccess(owner, session);
+    if (!session || !trusted || this.personalGrants.get(owner)?.socket !== socket || session.sessionKey !== params.session_key
+        || session.id !== params.session_id || !this.personalization?.authenticate(params.proof, '\0factory.run')) {
+      return { ok: false, error: 'Open this build in a private local Xerxes Desktop window.' };
+    }
+    const eligible = () => !this.runtimeShutdown && trusted() && this.connectionLeases.owner(socket) === owner;
+    const { FACTORY_BOARD_LIMIT, factoryWorkspaceRows, privateFactoryThread } = await import('./factoryBoard.js');
+    await this.bindFactoryVisibility();
+    if (factoryWorkspaceAction(params.action)) {
+      const unavailable = { ok: false, error: 'Reopen this build to refresh.' };
+      const workspaceEligible = () => eligible() && privateFactoryThread(session.cwd, session.sessionKey, session.metadata);
+      if (!workspaceEligible() || !this.runtime.runFactoryWorker) return unavailable;
+      try {
+        const rows = await factoryWorkspaceRows(this.runtime, session.cwd);
+        if (!workspaceEligible()) return unavailable;
+        if (params.action === 'board') return { ok: true, board: rows.slice(0, FACTORY_BOARD_LIMIT), truncated: rows.length > FACTORY_BOARD_LIMIT };
+        // Preferences use a workspace revision and lock, not the current job's revision or pipeline.
+        const { factoryInsightAction } = await import('./factoryInsights.js');
+        const insights = await factoryInsightAction(session.cwd, rows, params, workspaceEligible);
+        return workspaceEligible() ? { ok: true, insights } : unavailable;
+      } catch {
+        return params.action === 'board' || !workspaceEligible() ? unavailable : { ok: false, error: 'Refresh insights before trying again.' };
+      }
+    }
+    const ids = new Set<string>();
+    const emit = (event: DaemonEvent) => {
+      if (!eligible()) return;
+      const { type } = event;
+      if (type !== 'approval_request' && type !== 'question_request') return;
+      const payload = { ...event.payload, session_id: session.id };
+      const id = optionalString(event.payload.request_id) ?? optionalString(event.payload.id);
+      if (!id) return;
+      ids.add(id);
+      this.factoryInteractions.set(id, { owner, sessionId: session.id, eligible, type });
+      this.connectionLeases.sendPrivate(owner, this.makeEventFrame(type, payload));
+    };
+    const bind = () => {
+      const release = this.interactions.bind(session.id, emit);
+      return () => {
+        release();
+        for (const id of ids) {
+          const frame = this.factoryInteractions.get(id);
+          this.factoryInteractions.delete(id);
+          if (!frame || !eligible()) continue;
+          const response = frame.type === 'approval_request'
+            ? this.makeEventFrame('approval_response', { session_id: session.id, request_id: id, response: 'reject' })
+            : this.makeEventFrame('question_response', { session_id: session.id, id, answers: {} });
+          this.connectionLeases.sendPrivate(owner, response);
+        }
+      };
+    };
+    try {
+      const pipeline = await this.factory();
+      const { proof: _proof, ...input } = params;
+      return await this.withSessionOperation(session.sessionKey, async () => {
+        if (this.turnOwners.has(session.sessionKey) || this.steerContinuations.has(session.sessionKey)) return { ok: false, error: 'Wait for the current turn to finish.' };
+        const run = await pipeline.handle(session, input, { eligible, bind, emit });
+        return eligible() ? { ok: true, run } : { ok: false, error: 'Reopen this build to refresh.' };
+      });
+    } catch (error) { return { ok: false, error: errorMessage(error) }; }
+  }
+
+  private privateDesktopAccess(connection: DaemonTransportConnection, session: DaemonSession): (() => boolean) | undefined {
+    const grant = this.personalGrants.get(connection);
+    if (!grant || !this.personalEligible(connection, session)) return undefined;
+    // Enabling a lease moves the original grant to its logical owner. Reconnecting
+    // or initializing another session must never revive an old operation.
+    return () => {
+      const owner = this.connectionLeases.owner(grant.socket);
+      return this.personalGrants.get(owner) === grant && this.personalEligible(owner, session);
+    };
+  }
+
   private personalEligible(connection: DaemonTransportConnection, session: DaemonSession): boolean {
     const grant = this.personalGrants.get(connection);
     if (!grant || grant.socket.socket.destroyed || !this.connections.has(grant.socket) || this.connectionLeases.owner(grant.socket) !== connection
@@ -3318,6 +3517,7 @@ export class DaemonServer {
   private async rpcTurnSubmit(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
     const rawText = typeof params.text === "string" ? params.text : typeof params.user_input === "string" ? params.user_input : "";
     const key = sessionKey(connection, params);
+    if (this.runtime.sessionStatus(key)?.extra.factory_v1 !== undefined) return { ok: false, error: 'Use the build conversation or open a new Harness thread.' };
     // Voice can only start a plain turn in this connection's already open
     // chat. Never rebind the connection or feed an interactive command.
     let voiceChat: { id: string; runtime: string } | undefined;
@@ -3807,7 +4007,7 @@ export class DaemonServer {
       [/^\/presets?\s+(\S*)$/, "/preset ", ["manage", "list", "use", "default", "copy", "remove", "creator"], "Agent compositions"],
       [/^\/config\s+(\S*)$/, "/config ", ["agents", "mcp", "lsp"], "Settings"],
       [/^\/plugins\s+secret\s+(\S*)$/, "/plugins secret ", ["list", "unset"], "Plugin secrets (names only)"],
-      [/^\/skills\s+(\S*)$/, "/skills ", ["list", "inspect", "diagnostics", "lint", "trust", "search", "browse", "install"], "Local skill discovery", true],
+      [/^\/skills\s+(\S*)$/, "/skills ", ["list", "inspect", "diagnostics", "lint", "trust", "search", "browse", "catalog", "add", "install"], "Local skill discovery", true],
     ];
     for (const [re, pfx, words, meta, lower] of staticSub) {
       const m = re.exec(text);
@@ -4270,7 +4470,7 @@ export class DaemonServer {
           return [...byDir.entries()].map(([dir, sessions]): LocalSuperagentWorkspaceInfo => ({
             id: this.localSuperagentWorkspaceId(dir), label: basename(dir) || 'local', projectDir: dir,
             sessions: sessions.map(s => {
-              const pending = this.interactions.pendingAttention(s.id);
+              const pending = this.interactions.pendingAttention(s.id).filter(item => !this.factoryInteractions.has(item.id));
               let activity: string | undefined = pending[0]?.title;
               if (!activity && (s.activeTurnId || s.status === 'working')) {
                 const last = s.toolExecutions.at(-1);
@@ -4297,7 +4497,7 @@ export class DaemonServer {
         hasPendingPermission: () => this.interactions.pendingPermissionIds().length > 0,
         pendingInteractions: (workspaceId, sessionId) => {
           const s = this.sessionById(sessionId);
-          if (!s || this.localSuperagentWorkspaceId(s.cwd) !== workspaceId || /^antigravity(?:\/|$)/i.test(s.model.trim()) || this.isAntigravitySession(s) || this.isExternalAcpSession(s)) return undefined;
+          if (!s || s.extra.factory_v1 !== undefined || this.localSuperagentWorkspaceId(s.cwd) !== workspaceId || /^antigravity(?:\/|$)/i.test(s.model.trim()) || this.isAntigravitySession(s) || this.isExternalAcpSession(s)) return undefined;
           const permissionIds = this.interactions.pendingAttention(s.id).filter(item => item.kind === 'approval').map(item => item.id);
           const permissions = permissionIds.flatMap(id => {
             const frame = this.pendingInteractionFrames.get(id);
@@ -4480,6 +4680,7 @@ export class DaemonServer {
   }
 
   private emitSlash(connection: DaemonTransportConnection, body: string, severity: "error" | "info" | "warning" = "info"): void {
+    if (this.quietSlash.getStore()) return;
     this.emit(connection, "notification", { id: newConnectionKey(), category: "slash", type: "result", severity, title: "", body, payload: {} });
   }
 
@@ -4552,7 +4753,7 @@ export class DaemonServer {
     const basis = acp?.connected ? undefined : this.sessionCostBasis(session);
     const priced = basis ? { ...payload, cost_basis: basis } : payload;
     const scoped = options.scoped || connection.activeSessionKey !== session.sessionKey;
-    this.emit(connection, "status_update", { ...priced, ...this.harnessPayload(session), ...(scoped ? { session_id: session.id } : {}) });
+    this.emit(connection, "status_update", { ...priced, cwd_missing: !isFolder(session.cwd), ...this.harnessPayload(session), ...(scoped ? { session_id: session.id } : {}) });
   }
 
   notifySessionModeChanged(sessionId: string): void { this.notifySessionStateChanged(sessionId); }
@@ -4972,11 +5173,13 @@ export class DaemonServer {
     const capabilities: Record<string, ProviderModelCapabilities> = Object.create(null);
     for (const m of models) {
       if (m.contextLimit !== undefined) this.discoveredContextLimits.set(discoveredContextKey(profile, m.id), m.contextLimit);
-      mLlmsModelsDev().reportModelCapability(profile.provider, m.id, { ...(m.reasoning ? { reasoning: m.reasoning } : {}), ...(m.cost ? { cost: m.cost } : {}), ...(m.dynamicTools === undefined ? {} : { dynamicTools: m.dynamicTools }) });
+      mLlmsModelsDev().reportModelCapability(profile.provider, m.id, { ...(m.reasoning ? { reasoning: m.reasoning } : {}), ...(m.cost ? { cost: m.cost } : {}) });
       mLlmsModelsDev().reportImageInput(profile.base_url, m.id, m.imageInput);
+      mLlmsModelsDev().reportDynamicTools(profile.base_url, m.id, m.dynamicTools);
       capabilities[m.id] = {
         ...(m.contextLimit === undefined ? {} : { context_limit: m.contextLimit }),
         ...(m.imageInput === undefined ? {} : { image_input: m.imageInput }),
+        ...(m.dynamicTools === undefined ? {} : { dynamic_tools: m.dynamicTools }),
         ...(m.maxOutputTokens === undefined ? {} : { max_output_tokens: m.maxOutputTokens }),
         ...(m.displayName ? { display_name: m.displayName } : {}),
         ...(m.reasoning ? { reasoning: { supported: m.reasoning.supported, can_disable: m.reasoning.canDisable, efforts: m.reasoning.efforts, ...(m.reasoning.defaultEffort ? { default_effort: m.reasoning.defaultEffort } : {}) } } : {}),
@@ -5442,9 +5645,27 @@ export class DaemonServer {
     } catch (e) { return { ok: false, error: errorMessage(e) }; }
   }
 
+  /** `available` lists the hooks Xerxes found by itself. The others turn one on or off, or read the configuration again. */
+  private async changeHooks(connection: DaemonTransportConnection, action: "available" | "add" | "remove" | "reload", ids: readonly string[]): Promise<JsonRpcPayload> {
+    if ((action === "add" ? !ids.length : ids.length !== (action === "remove" ? 1 : 0))) return { ok: false, error: "Usage: /hooks [available|add <id>|remove <id>|reload]" };
+    try {
+      const hooks = await import("../extensions/hookImport.js"), paths = { home: mD_paths().xerxesHome() };
+      if (action === "add") await hooks.addHooks(ids, paths);
+      if (action === "remove") await hooks.removeHook(ids[0]!, paths);
+      if (action !== "available" && !this.runtime.reloadHooks?.()) return { ok: false, error: "This host does not run shell hooks." };
+      const choices = await hooks.listHookChoices(paths);
+      const line = (h: { id: string; event: string; matcher: string; command: string; added: boolean; problem?: string; skill?: string; state?: string }) => `${h.added ? "✓" : " "} ${h.id} · ${h.event}${h.matcher ? ` · ${h.matcher}` : ""} · ${h.skill ? `${h.skill} skill` : "Claude Code"}${h.problem ? ` · ${h.problem}` : h.state === "other-app" ? " · meant for another app" : ""}\n    ${h.command}`;
+      this.emitSlash(connection, action === "available"
+        ? ["Hooks from your skills and Claude Code (✓ runs in Xerxes):", ...(choices.hooks.length ? choices.hooks.map(line) : ["  None found."]), "Turn one on: /hooks add <id> · off: /hooks remove <id>"].join("\n")
+        : action === "reload" ? "Read the hook configuration again." : action === "add" ? "Turned on. It runs from your next message on." : "Turned off in Xerxes. It stays off after updates.");
+      return { ok: true, choices: { ...choices } };
+    } catch (e) { return { ok: false, error: errorMessage(e) }; }
+  }
+
   private async slashHooks(connection: DaemonTransportConnection, args: string): Promise<JsonRpcPayload> {
     const [action = "list", event, toolName, ...extra] = args.trim().split(/\s+/).filter(Boolean);
-    if (!["list", "preview", "failures"].includes(action) || extra.length || (action === "list" && event) || (action === "preview" && !event) || (action === "failures" && toolName)) return { ok: false, error: "Usage: /hooks [list|preview <event> [tool-name]|failures [event]]" };
+    if (action === "available" || action === "add" || action === "remove" || action === "reload") return this.changeHooks(connection, action, [event, toolName, ...extra].filter(v => v !== undefined));
+    if (!["list", "preview", "failures"].includes(action) || extra.length || (action === "list" && event) || (action === "preview" && !event) || (action === "failures" && toolName)) return { ok: false, error: "Usage: /hooks [list|preview <event> [tool-name]|failures [event]|available|add <id>|remove <id>|reload]" };
     const inspection = this.runtime.inspectHooks?.(connection.activeSessionKey);
     if (!inspection) { this.emitSlash(connection, "Shell hook inspection is unavailable for this runtime.", "warning"); return { ok: false, error: "Shell hook inspection unavailable" }; }
     const fmtExec = (r: { at: string; event: string; hookIndex: number; status: string; failureKind?: string; exitCode?: number; durationMs: number }) =>
@@ -5461,11 +5682,11 @@ export class DaemonServer {
     if (action === "preview") {
       try {
         const p = (await import("../extensions/workspaceHooks.js")).previewWorkspaceHooks(inspection, event!, toolName);
-        this.emitSlash(connection, [`Hook preview · ${p.event}${p.toolName ? ` · ${p.toolName}` : ""}`, "Selection only; no commands executed. Return values and permission verdicts are unknown.", `Workspace: ${inspection.workspace} · ${inspection.workspaceTrusted ? "trusted" : "workspace hooks disabled"}`, `Cached configuration loaded ${inspection.loadedAt}; restart to reload`, ...inspection.sources.map(s => `Config: ${s}`), ...inspection.errors.map(e => `Config error: ${e}`), `${p.matched}/${p.hooks.length} hooks match, in execution order`, ...p.hooks.map(h => `#${h.index} ${h.matches ? "MATCH" : "SKIP (tool matcher)"} · ${h.blocking ? "can deny" : "observe/mutate"} · ${h.timeoutMs}ms · matcher ${h.matcher ?? "all"}\n  ${h.command}`)].join("\n"));
+        this.emitSlash(connection, [`Hook preview · ${p.event}${p.toolName ? ` · ${p.toolName}` : ""}`, "Selection only; no commands executed. Return values and permission verdicts are unknown.", `Workspace: ${inspection.workspace} · ${inspection.workspaceTrusted ? "trusted" : "workspace hooks disabled"}`, `Configuration loaded ${inspection.loadedAt}; use /hooks reload after editing the files`, ...inspection.sources.map(s => `Config: ${s}`), ...inspection.errors.map(e => `Config error: ${e}`), `${p.matched}/${p.hooks.length} hooks match, in execution order`, ...p.hooks.map(h => `#${h.index} ${h.matches ? "MATCH" : "SKIP (tool matcher)"} · ${h.blocking ? "can deny" : "observe/mutate"} · ${h.timeoutMs}ms · matcher ${h.matcher ?? "all"}\n  ${h.command}`)].join("\n"));
         return { ok: true, preview: p };
       } catch (e) { return { ok: false, error: errorMessage(e) }; }
     }
-    const lines = [`Shell hooks · ${inspection.workspace}`, `Workspace hooks: ${inspection.workspaceTrusted ? "trusted" : "disabled (workspace configuration is not trusted)"}`, `Loaded ${inspection.loadedAt} · cached runtime configuration; restart to reload`, ...inspection.sources.map(s => `Config: ${s}`), ...inspection.errors.map(e => `Config error: ${e}`), ...inspection.hooks.map(h => `${h.event} · ${h.blocking ? "can deny" : "observe/mutate"} · ${h.timeoutMs}ms · matcher ${h.matcher ?? "all"}\n  ${h.command}`)];
+    const lines = [`Shell hooks · ${inspection.workspace}`, `Workspace hooks: ${inspection.workspaceTrusted ? "trusted" : "disabled (workspace configuration is not trusted)"}`, `Loaded ${inspection.loadedAt} · use /hooks reload after editing the files`, ...inspection.sources.map(s => `Config: ${s}`), ...inspection.errors.map(e => `Config error: ${e}`), ...inspection.hooks.map(h => `${h.event} · ${h.blocking ? "can deny" : "observe/mutate"} · ${h.timeoutMs}ms · matcher ${h.matcher ?? "all"}\n  ${h.command}`)];
     if (!inspection.hooks.length) lines.push("No shell hooks loaded.");
     lines.push(`Recent executions · ${inspection.recent.length} retained (up to 100 per workspace)`, ...inspection.recent.slice(-20).map(fmtExec));
     this.emitSlash(connection, lines.join("\n"));
@@ -5744,7 +5965,7 @@ export class DaemonServer {
   private async refreshSkills(session: DaemonSession | undefined, options?: { readonly maxAgeMs?: number }): Promise<void> {
     const registry = this.skillRegistry;
     const roots = this.skillDirectories ?? mExtensionsSkills().defaultSkillDiscoveryRoots({ cwd: session?.cwd ?? process.cwd(), userSkillsDirectory: this.skillDirectory });
-    const cacheKey = roots.join("\u0000"), maxAgeMs = options?.maxAgeMs ?? 0;
+    const cacheKey = roots.map(r => typeof r === "string" ? r : r.path).join("\u0000"), maxAgeMs = options?.maxAgeMs ?? 0;
     if (maxAgeMs > 0) {
       const doneAt = this.skillRefreshCompletedAt.get(registry)?.get(cacheKey);
       if (doneAt !== undefined && Date.now() - doneAt < maxAgeMs) return;
@@ -5776,6 +5997,22 @@ export class DaemonServer {
       const results = [...combined.values()].sort((a, b) => a.name.localeCompare(b.name)).slice(0, 50);
       this.emitSlash(connection, ["Project, local and bundled skills:", ...results.map(r => `${r.name} · ${r.source}${r.description ? `\n  ${r.description}` : ""}`), ...(results.length ? [] : ['No matching skills.']), "Install a local skill directory: /skills install <path>"].join("\n"));
       return { ok: true, results: results.map(r => ({ ...r })) };
+    }
+    if (action === "catalog" && !parts.length) {
+      const { skillCatalogRows } = await import("../extensions/skillCatalog.js");
+      const rows = skillCatalogRows(new Set(this.skillRegistry.all().map(s => s.metadata.name)));
+      this.emitSlash(connection, [`Skills you can install (${rows.length}):`, ...rows.map(r => `  ${r.installed ? "✓" : " "} ${r.name} — ${r.description}`), "Install one for every project: /skills add <name>"].join("\n"));
+      return { ok: true, catalog: rows };
+    }
+    if (action === "add") {
+      if (parts.length !== 1) return { ok: false, error: "Usage: /skills add <name>. See /skills catalog." };
+      if (localOnlyActive()) return { ok: false, error: "Xerxes is in local-only mode, so it cannot download skills." };
+      try {
+        const path = await (await import("../extensions/skillCatalog.js")).installCatalogSkill(parts[0]!, { root: this.skillDirectory, reserved: this.skillRegistry.all().map(s => s.metadata.name) });
+        await this.refreshSkills(session); this.runtime.reload({});
+        this.emitSlash(connection, `Installed ${parts[0]} for every project. Use it with /${parts[0]}.`);
+        return { ok: true, name: parts[0]!, path };
+      } catch (e) { return { ok: false, error: errorMessage(e) }; }
     }
     if (action === "install") {
       if (!parts.length) return { ok: false, error: "Usage: /skills install <local-directory-or-SKILL.md>" };
@@ -5822,7 +6059,7 @@ export class DaemonServer {
       this.emitSlash(connection, [`Skill: ${skill.metadata.name}`, `Source: ${skill.sourcePath}`, `Platform: ${supported ? 'supported' : 'unsupported on this host'}`, `Required tools: ${skill.metadata.requiredTools.join(', ') || 'none declared'} (readiness not checked)`, `Dependencies: ${skill.metadata.dependencies.join(', ') || 'none declared'}`, `Subcommands: ${skill.metadata.subcommands.join(', ') || 'none declared'}`, '', 'Instructions (read-only; no expansion or activation):', instructions, ...(truncated ? ['[truncated; read the source file for the full instructions]'] : [])].join('\n'));
       return { ok: true, skill: { name: skill.metadata.name, source: skill.sourcePath, metadata: { ...skill.metadata }, platform_supported: supported, execution_readiness: 'not_checked', instructions, truncated } };
     }
-    if (action !== 'list' || parts.length) return { ok: false, error: 'Usage: /skills [list|search <query>|install <path>|inspect <name>|diagnostics|lint|trust <name>]' };
+    if (action !== 'list' || parts.length) return { ok: false, error: 'Usage: /skills [list|search <query>|catalog|add <name>|install <path>|inspect <name>|diagnostics|lint|trust <name>]' };
     const skills = this.skillRegistry.all().filter(s => mExtensionsSkills().skillMatchesPlatform(s));
     this.emitSlash(connection, skills.length ? [`Native skills (${skills.length}):`, ...skills.map(s => `  \`/${s.metadata.name}\` — ${s.metadata.description || "No description"}`)].join("\n") : "No native skills discovered.");
     return { ok: true, skills: skills.map(s => ({ name: s.metadata.name, description: s.metadata.description, source: s.sourcePath, subcommands: [...s.metadata.subcommands] })) };
@@ -5837,6 +6074,7 @@ export class DaemonServer {
     if (subcommand && !skill.metadata.subcommands.includes(subcommand)) { this.emitSlash(connection, `Skill \`${name}\` has no \`${subcommand}\` subcommand.`, "warning"); return { ok: false, error: "skill subcommand not found" }; }
     const key = connection.activeSessionKey, opened = await this.runtime.openSession(key), argsText = argumentParts.join(" ").trim();
     const expanded = await (await import("../extensions/skillInjection.js")).expandSkillInstructions(skill.instructions, { allowCommandExecution: skill.allowCommandExecution !== false, ...(argsText ? { args: argsText } : {}), cwd: opened.cwd });
+    (await import("../extensions/skillUse.js")).noteSkillUse(opened.id, skill.metadata.name);
     const prompt = mExtensionsSkills().skillActivationPrompt({ ...skill, instructions: expanded }, { ...(subcommand ? { subcommand } : {}), ...(argsText ? { request: argsText } : {}) });
     void this.submitTrackedTurn(key, prompt, e => this.emit(connection, e.type, e.payload), connection, { displayText: `/skill ${raw.trim()}` })
       .catch(e => this.emit(connection, "notification", { level: "error", message: errorMessage(e) }));
@@ -5881,7 +6119,6 @@ export class DaemonServer {
       const result = await wipeHistoryStores(this.sessionArchiveDirectory, join(mD_paths().xerxesHome(), "snapshots"));
       this.runtime.resetSavedTranscriptState?.();
       this.transcriptSearch.clear();
-      this.transcriptSearchHydration = undefined;
       this.emitSlash(connection, `History wiped globally: ${result.removed.files} file(s), ${formatBytes(result.removed.bytes)} removed.`);
       return { ...result, removed: { ...result.removed } };
     } catch (e) { return { ok: false, error: errorMessage(e) }; }
@@ -6220,7 +6457,28 @@ export class DaemonServer {
     const input = raw.trim(), session = this.runtime.sessionStatus(connection.activeSessionKey);
     const pinned = this.pinnedProfileName(session), ownProfile = pinned ? this.profileStore.get(pinned) : undefined;
     const route = { ...(session?.model ? { model: session.model } : {}), ...(ownProfile ? { provider: ownProfile.provider, base_url: ownProfile.base_url } : {}) };
-    const status = { ...this.runtime.status(), ...route }, model = typeof status.model === "string" ? status.model : "";
+    // A chat pinned to a profile that is not the active one samples with that profile's values, so read and change only those.
+    const separate = ownProfile && ownProfile.name !== this.activeRuntimeProfileName() ? ownProfile : undefined;
+    const effective = (): JsonRpcPayload => {
+      const status: JsonRpcPayload = { ...this.runtime.status(), ...route }, saved = separate && this.profileStore.get(separate.name);
+      if (!saved) return status;
+      const own: Readonly<Record<string, unknown>> = mLlmsSamplingDefaults().routeSampling(session?.model || undefined, { provider: saved.provider, baseUrl: saved.base_url }, this.modelCardContext?.().runtime ?? {}, saved.sampling);
+      return { ...status, ...Object.fromEntries(mLlmsSamplingDefaults().ROUTE_SAMPLING_KEYS.map(k => [k, own[k]])) };
+    };
+    const reload = (values: Record<string, unknown>): void => {
+      const shared = Object.entries(values).filter(([k]) => !separate || !(mLlmsSamplingDefaults().ROUTE_SAMPLING_KEYS as readonly string[]).includes(k));
+      if (shared.length) this.runtime.reload(Object.fromEntries(shared));
+    };
+    const status = effective(), model = typeof status.model === "string" ? status.model : "";
+    const defaultsFor = mLlmsSamplingDefaults().nativeSamplingDefaults(model || undefined, {
+      provider: typeof status.provider === "string" ? status.provider : undefined, baseUrl: typeof status.base_url === "string" ? status.base_url : undefined,
+    });
+    const card = model ? mLlmsSamplingDefaults().publishedSamplingProfile(model) : undefined;
+    // What an unset value means here, for a settings page: Xerxes's default, the model card's, or nothing for a hosted API.
+    const described = {
+      defaults: card ? { temperature: card.thinking.temperature, top_p: card.thinking.topP, top_k: card.thinking.topK, min_p: card.thinking.minP } : { ...defaultsFor },
+      ...((ownProfile ?? this.profileStore.active()) ? { profile: (ownProfile ?? this.profileStore.active())!.name } : {}),
+    };
     if (!input) {
       const sampling = samplingConfig(status), published = model ? mLlmsSamplingDefaults().publishedSamplingProfile(model) : undefined;
       this.emitSlash(connection, [
@@ -6228,31 +6486,38 @@ export class DaemonServer {
         ...(published ? ["", `Unset values follow ${published.source} for \`${model}\`: ${mLlmsSamplingDefaults().formatSamplingValues(published.thinking)} when thinking; ${mLlmsSamplingDefaults().formatSamplingValues(published.instruct)} when not.`] : []),
         "", "Use `/sampling <key> <value>` or `/sampling reset`.",
       ].join("\n"));
-      return { ok: true, sampling };
+      return { ok: true, sampling, ...described };
     }
     if (input.toLowerCase() === "reset") {
       const cleared = Object.fromEntries(NATIVE_SAMPLING_KEYS.map(k => [k, null])), published = model ? mLlmsSamplingDefaults().publishedSamplingProfile(model) : undefined;
-      const samplingRoute = { provider: typeof status.provider === "string" ? status.provider : undefined, baseUrl: typeof status.base_url === "string" ? status.base_url : undefined };
-      const nativeDefaults = mLlmsSamplingDefaults().nativeSamplingDefaults(model || undefined, samplingRoute);
-      this.runtime.reload({ ...cleared, ...nativeDefaults });
+      const nativeDefaults = defaultsFor;
+      reload({ ...cleared, ...nativeDefaults });
       const active = ownProfile ?? this.profileStore.active();
       if (active) this.profileStore.updateSampling(active.name, cleared);
       this.emitSlash(connection, published ? `Restored ${published.source} sampling for ${model}.`
         : nativeDefaults.temperature === undefined ? "Restored provider defaults (Xerxes sets no sampling for hosted APIs)."
-          : `Restored native sampling defaults (temperature ${mLlmsSamplingDefaults().DEFAULT_TEMPERATURE}, top_k ${mLlmsSamplingDefaults().DEFAULT_TOP_K}).`);
-      return { ok: true, sampling: samplingConfig({ ...this.runtime.status(), ...route }) };
+          : `Restored native sampling defaults (${Object.entries(nativeDefaults).map(([k, v]) => `${k} ${v}`).join(", ")}).`);
+      return { ok: true, sampling: samplingConfig(effective()), ...described };
     }
     const [rawName, rawValue, ...extra] = input.split(/\s+/), name = rawName?.toLowerCase() ?? "";
-    if (!rawValue || extra.length || !isNativeSamplingKey(name)) { this.emitSlash(connection, "Usage: `/sampling <key> <value>` or `/sampling reset`.", "warning"); return { ok: false, error: "invalid sampling command" }; }
+    if (!rawValue || extra.length || !isNativeSamplingKey(name)) { this.emitSlash(connection, "Usage: `/sampling <key> <value>`, `/sampling <key> default` or `/sampling reset`.", "warning"); return { ok: false, error: "invalid sampling command" }; }
+    if (rawValue.toLowerCase() === "default" && name !== "service_tier") {
+      const own = (defaultsFor as Readonly<Record<string, number | undefined>>)[name];
+      reload({ [name]: own ?? null });
+      const saved = ownProfile ?? this.profileStore.active();
+      if (saved) this.profileStore.updateSampling(saved.name, { [name]: null });
+      this.emitSlash(connection, `Native next-turn sampling \`${name}\` is back to ${own ?? (card ? "the model card's value" : "the provider's default")}.`);
+      return { ok: true, sampling: samplingConfig(effective()), ...described };
+    }
     const efforts = name === "reasoning_effort" ? mLlmsReasoningLevels().selectableEfforts(await this.reasoningLevels()) : [];
     const openAiLimits = mD_runtimeConnection().openAiOutputTokens(model, status), value = parseNativeSamplingValue(name, rawValue, efforts, openAiLimits);
     if (value === undefined) { this.emitSlash(connection, invalidSamplingMessage(name, efforts, openAiLimits), "warning"); return { ok: false, error: `invalid ${name}` }; }
-    this.runtime.reload({ [name]: value });
+    reload({ [name]: value });
     const active = ownProfile ?? this.profileStore.active();
     if (active) this.profileStore.updateSampling(active.name, { [name]: value });
-    const sampling = { ...samplingConfig({ ...this.runtime.status(), ...route }), [name]: value };
+    const sampling = { ...samplingConfig(effective()), [name]: value };
     this.emitSlash(connection, `${name === "max_tokens" && openAiLimits ? "OpenAI next-request" : "Native next-turn"} sampling \`${name}\` = \`${value}\`.${name === "max_tokens" && openAiLimits && value === -1 ? " No user-set output cap; provider/model limits still apply." : ""}`);
-    return { ok: true, sampling };
+    return { ok: true, sampling, ...described };
   }
 
   private async listAgents(connection: DaemonTransportConnection, session: DaemonSession | undefined): Promise<JsonRpcPayload> {
@@ -6306,6 +6571,7 @@ export class DaemonServer {
       this.emit(notify, "status_update", { session_id: session.id, kind: "compressing", text: `Compacting ${session.messages.length} message(s) with ${model}…` });
     }
     try {
+      await this.runtime.beforeCompact?.(session, model, notify !== undefined);
       const archivePath = await this.precompactArchivePath(session.id);
       signal?.throwIfAborted();
       let summaryRequest = 0;
@@ -6693,6 +6959,7 @@ export class DaemonServer {
 
   private async branchSession(connection: DaemonTransportConnection, session: DaemonSession | undefined, title: string): Promise<JsonRpcPayload> {
     if (!session) { this.emitSlash(connection, "No active session to branch.", "warning"); return { ok: false, error: "no active session" }; }
+    if (session.extra.factory_v1 !== undefined) return { ok: false, error: 'Builds belong to one thread. Start a new thread instead.' };
     if (session.activeTurnId || session.status !== 'idle' || this.sessionOperations.has(session.sessionKey)) return { ok: false, error: 'Cannot branch while a turn or session operation is running; wait or stop it first' };
     if (!sessionHasHistory(session)) { this.emitSlash(connection, "Nothing to branch yet — this session has no messages.", "warning"); return { ok: false, error: "session has no history" }; }
     let throughTurn: number | undefined;
@@ -7191,24 +7458,29 @@ export class DaemonServer {
     const session = this.runtime.sessionStatus(sessionKey);
     if (!session?.messages.length) return;
     const title = stringValue(session.metadata.title);
-    this.transcriptSearch.index({ messages: session.messages, sessionId: session.id, ...(title ? { title } : {}), updatedAt: new Date().toISOString() });
+    this.transcriptSearch.indexSoon({ messages: session.messages, sessionId: session.id, ...(title ? { title } : {}), updatedAt: new Date().toISOString() });
   }
 
-  private hydrateTranscriptSearch(): Promise<void> {
-    if (this.transcriptSearchHydration) return this.transcriptSearchHydration;
-    const hydration = (async () => {
-      for (const candidate of await this.runtime.listSavedSessions(SEARCH_HYDRATION_SESSION_LIMIT)) {
-        if (this.transcriptSearch.has(candidate.id)) continue;
-        let raw: unknown;
-        try { raw = JSON.parse(await readFile(candidate.path, "utf8")) as unknown; } catch { continue; }
-        if (isRecord(raw) && Array.isArray(raw.messages)) this.transcriptSearch.index({ messages: raw.messages, sessionId: candidate.id, title: candidate.title, updatedAt: candidate.updatedAt });
-      }
-    })();
-    this.transcriptSearchHydration = hydration.catch((error: unknown) => {
-      this.transcriptSearchHydration = undefined;
-      console.warn(`Could not hydrate transcript search: ${errorMessage(error)}`);
-    });
-    return this.transcriptSearchHydration;
+  /** Open chats answer from the index. Every other saved chat is read from disk, newest first, until the limit is met. */
+  private async findInTranscripts(query: string, limit: number, sessionId?: string): Promise<{ readonly hits: readonly TranscriptSearchHit[]; readonly stats: TranscriptSearchStats }> {
+    const { scanTranscript, newestFirst } = mSessionTranscriptSearch(), { decodeTranscriptBufferAsync } = await import("../session/zstdTranscriptCodec.js");
+    const saved = await this.runtime.listSavedSessions();
+    await this.transcriptSearch.settled();
+    const unread = saved.filter(c => (sessionId === undefined || c.id === sessionId) && !this.transcriptSearch.has(c.id));
+    const hits = [...this.transcriptSearch.search(query, { limit, ...(sessionId ? { sessionId } : {}) })], total = { ...this.transcriptSearch.stats() };
+    let found = 0, unreadable = 0;
+    for (const candidate of unread) {
+      if (found >= limit) break;
+      let raw: unknown;
+      try { raw = await decodeTranscriptBufferAsync(await readFile(candidate.path)); } catch { unreadable += 1; continue; }
+      if (!isRecord(raw) || !Array.isArray(raw.messages)) { unreadable += 1; continue; }
+      const { hits: more, stats } = await scanTranscript({ messages: raw.messages, sessionId: candidate.id, title: candidate.title, updatedAt: candidate.updatedAt }, query, { limit: limit - found });
+      hits.push(...more); found += more.length;
+      total.indexedMessages += stats.indexedMessages; total.searchableMessages += stats.searchableMessages; total.sessions += 1;
+      total.truncatedMessages += stats.truncatedMessages; total.unrecognizedMessages += stats.unrecognizedMessages;
+    }
+    if (unreadable > 0) console.warn(`Transcript search could not read ${unreadable} saved chat${unreadable === 1 ? "" : "s"}`);
+    return { hits: newestFirst(hits).slice(0, limit), stats: total };
   }
 
   private async searchTranscripts(connection: DaemonTransportConnection, query: string): Promise<JsonRpcPayload> {
@@ -7221,9 +7493,7 @@ export class DaemonServer {
       needle = needle.slice(opt[0].length).trim();
     }
     if (!needle) { this.emitSlash(connection, "Usage: `/search <text>` — searches every saved transcript.", "warning"); return { ok: false, error: "search query is required" }; }
-    await this.hydrateTranscriptSearch();
-    const hits = this.transcriptSearch.search(needle, { limit: resultLimit, ...(scopedSessionId ? { sessionId: scopedSessionId } : {}) });
-    const stats = this.transcriptSearch.stats();
+    const { hits, stats } = await this.findInTranscripts(needle, resultLimit, scopedSessionId);
     const blindSpot = stats.unrecognizedMessages > 0 ? `(${stats.unrecognizedMessages} message${stats.unrecognizedMessages === 1 ? "" : "s"} could not be indexed and were searched as empty)` : "";
     if (!hits.length) {
       this.emitSlash(connection, `No transcript matches \`${needle}\` ${scopedSessionId ? `in session ${scopedSessionId}` : `across ${stats.sessions} sessions`}.${blindSpot ? ` ${blindSpot}` : ""}`);
@@ -7254,7 +7524,7 @@ export class DaemonServer {
     const cacheKey = fileStat ? `${path}\u0000${fileStat.mtimeMs}\u0000${fileStat.size}` : undefined;
     let line: string | null | undefined = cacheKey ? this.resumeRepairCache.get(cacheKey) : undefined;
     if (line === undefined) {
-      const raw: unknown = JSON.parse(await readFile(path, "utf8")) as unknown;
+      const { decodeTranscriptBufferAsync } = await import("../session/zstdTranscriptCodec.js"), raw = await decodeTranscriptBufferAsync(await readFile(path));
       if (!isRecord(raw) || !Array.isArray(raw.messages)) line = null;
       else { const { describeTranscriptRepair, summarizeTranscriptRepair } = await import("../session/resumeRepair.js"); line = describeTranscriptRepair(summarizeTranscriptRepair(raw.messages)) || null; }
       if (cacheKey) {
@@ -7342,6 +7612,8 @@ export class DaemonServer {
   private permissionResponse(connection: DaemonTransportConnection, params: JsonRpcPayload): JsonRpcPayload {
     if (this.localSuperagentConnections.has(connection)) return { ok: false, error: "Tool permissions require a human decision." };
     const requestId = optionalString(params.request_id) ?? "", owner = this.approvalOwners.get(requestId);
+    const factory = this.factoryInteractions.get(requestId);
+    if (factory && (factory.type !== 'approval_request' || factory.owner !== connection || !factory.eligible())) return { ok: false, error: 'Confirm on the original Desktop connection.' };
     if (owner && !this.canAnswerInteraction(owner, connection, this.pendingInteractionFrames.get(requestId)?.sessionId)) return { ok: false, error: "approval owned by another connection" };
     const hub = this.hubContexts.getStore(), info = this.interactions.pendingPermissionInfo(requestId);
     if (info?.toolName === 'computer_use') {
@@ -7377,6 +7649,10 @@ export class DaemonServer {
     }
     const ok = this.interactions.respondPermission(requestId, response);
     if (!ok) { this.acpApprovalOptionChoices.delete(requestId); }
+    else if (factory) {
+      this.factoryInteractions.delete(requestId);
+      this.connectionLeases.sendPrivate(connection, this.makeEventFrame('approval_response', { session_id: factory.sessionId, request_id: requestId, response }));
+    }
     else {
       this.acpNonPermanentApprovals.delete(requestId); this.approvalOwners.delete(requestId);
       const resolution = this.recordResolution(requestId, "permission", permissionDecisionName(response), hub, info.sessionId, info.toolCallId, info.toolName);
@@ -7412,7 +7688,7 @@ export class DaemonServer {
   }
 
   private sessionBusy(key: string, session: DaemonSession | undefined): boolean {
-    return this.turnOwners.has(key) || Boolean(session?.activeTurnId) || this.steerContinuations.has(key);
+    return this.turnOwners.has(key) || Boolean(session && (session.activeTurnId || this.factoryPipeline?.busy(session.id))) || this.steerContinuations.has(key);
   }
 
   private publishSteerStatus(session: DaemonSession, entries: readonly SteerEntry[]): void {
@@ -7598,6 +7874,8 @@ export class DaemonServer {
 
   private async questionResponse(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
     const requestId = optionalString(params.request_id) ?? "", owner = this.questionOwners.get(requestId);
+    const factory = this.factoryInteractions.get(requestId);
+    if (factory && (factory.type !== 'question_request' || factory.owner !== connection || !factory.eligible())) return { ok: false, error: 'Answer on the original Desktop connection.' };
     const delegated = this.localSuperagentConnections.has(connection);
     const target = delegated ? this.runtime.sessionStatus(connection.activeSessionKey) : undefined;
     if (delegated) {
@@ -7649,7 +7927,10 @@ export class DaemonServer {
       return { ok: true };
     }
     const ok = this.interactions.respondQuestion(requestId, answers, target?.id);
-    if (ok) {
+    if (ok && factory) {
+      this.factoryInteractions.delete(requestId);
+      this.connectionLeases.sendPrivate(connection, this.makeEventFrame('question_response', { session_id: factory.sessionId, id: requestId, answers }));
+    } else if (ok) {
       this.questionOwners.delete(requestId);
       const resolution = this.recordResolution(requestId, "question", "answered", hub, questionInfo?.sessionId ?? "", questionInfo?.toolCallId ?? "");
       this.emit(delegated && owner ? owner : this.interactionAudience(owner, connection), "question_response", { id: requestId, answers, ...(target ? { session_id: target.id, answered_by: 'superagent' } : {}), ...(hub ? mD_collaboration().resolutionEventFields(resolution) : {}) });
@@ -7819,7 +8100,7 @@ export class DaemonServer {
     return { ok: true, harness_mode: mode };
   }
 
-  private async setModel(connection: DaemonTransportConnection, model: string, targetSessionKey = connection.activeSessionKey, providerName?: string, hostCredentials = false, sessionOnly = false): Promise<JsonRpcPayload> {
+  private async setModel(connection: DaemonTransportConnection, model: string, targetSessionKey = connection.activeSessionKey, providerName?: string, hostCredentials = false, sessionOnly = false, remember = !sessionOnly): Promise<JsonRpcPayload> {
     const current = this.runtime.sessionStatus(targetSessionKey);
     if (!current) return { ok: false, error: 'no active session' };
     const liveAcp = this.acpBridgeHost.getBinding(current.id);
@@ -7867,6 +8148,7 @@ export class DaemonServer {
       if (!session) { restoreLocal(); return { ok: false, error: "no active session" }; }
       if (profile) session.metadata.provider_profile = profile.name;
       try { if (!sessionOnly && profile && this.profileStore.active()?.name === profile.name) this.profileStore.updateActiveModel(session.model); } catch { /* best-effort */ }
+      try { if (remember && profile && !this.hubContexts.getStore()) this.profileStore.rememberModel(profile.name, session.model); } catch { /* best-effort */ }
       if (targetSessionKey === connection.activeSessionKey) await this.emitProviderInit(connection);
       this.emitStatus(connection, session, { scoped: true });
       return { ok: true, model: session.model, ...this.harnessPayload(session), ...(hostCredentials ? { host_credentials: true } : {}) };
@@ -7911,6 +8193,21 @@ export class DaemonServer {
     return { ok: true, ultra_mode: session.ultraMode === true };
   }
 
+  /** A new chat starts on the model and thinking level its owner picked last. */
+  private async startOnLastModel(session: DaemonSession): Promise<void> {
+    if (session.messages.length || session.turnCount || session.metadata.acp_binding) return;
+    // A new chat arrives pinned to the main provider and its model. Anything else was chosen for it.
+    const pinned = session.metadata.provider_profile;
+    if (pinned ? pinned !== this.runtime.settings?.().provider_profile || session.model !== stringValue(this.runtime.status().model) : session.modelPinned) return;
+    const last = this.profileStore.lastModel(), profile = last && this.profileStore.get(last.profile);
+    if (!last || !profile || !profileAcceptsModelSync(profile, last.model)) return;
+    if ((await this.loadAgentDefinitions(session.cwd)).find(a => a.name === session.agentId)?.model) return;
+    session.model = last.model; session.modelPinned = true; session.metadata.provider_profile = profile.name;
+    const effort = profile.sampling.reasoning_effort;
+    if (typeof effort === "string" && effort) { session.reasoningEffort = effort; session.reasoningPinned = true; }
+    else delete session.reasoningEffort;
+  }
+
   private async initialize(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
     if (params.session_owned_turns !== undefined && typeof params.session_owned_turns !== 'boolean') throw new (mCoreErrors().ValidationError)('session_owned_turns', 'must be a boolean', params.session_owned_turns);
     const requestedHistory = mD_historyPage().historyLimit(params.history_limit), resumeId = optionalString(params.resume_session_id), requestedKey = optionalString(params.session_key);
@@ -7924,7 +8221,7 @@ export class DaemonServer {
     if (Object.keys(overrides).length) this.runtime.reload(overrides);
     const adoptsById = !resumeId && looksLikeSessionId(key);
     if (!resumeId && !adoptsById) {
-      const busy = (sk: string) => { const c = this.runtime.sessionStatus(sk); return Boolean(c?.activeTurnId || this.turnOwners.has(sk) || (c && (this.runtime.hasRunningSubagents?.(c.id) || this.acpBridgeHost.hasActiveBridge(c.id) || this.hasActiveAcpOrSwarmWork(c)))); };
+      const busy = (sk: string) => { const c = this.runtime.sessionStatus(sk); return Boolean(c?.activeTurnId || this.turnOwners.has(sk) || (c && (this.factoryPipeline?.busy(c.id) || this.runtime.hasRunningSubagents?.(c.id) || this.acpBridgeHost.hasActiveBridge(c.id) || this.hasActiveAcpOrSwarmWork(c)))); };
       if (!busy(key)) {
         await this.runtime.flushSessions("append", undefined, key);
         if (!busy(key)) { this.forgetAcceptedSubmissions([key]); this.endSessionLifetime([key]); this.runtime.evictSession(key); }
@@ -7939,6 +8236,7 @@ export class DaemonServer {
       requestedAgent = preset.id;
     }
     const session = await this.runtime.openSession(key, requestedAgent, { cwd, preserveProject: true, ...(adoptsById ? {} : { resume: Boolean(resumeId) }), ...(modelOverride ? { model: modelOverride } : {}) });
+    if (params.last_model === true && !resumeId && !modelOverride) await this.startOnLastModel(session);
     connection.activeSessionKey = key; this.sessionObservers.add(connection);
     if (params.session_owned_turns === true) this.sessionOwnedClients.add(connection);
     if (!this.hubContexts.getStore() && params.superagent_questions === true && params.session_owned_turns === true) {
@@ -7956,7 +8254,7 @@ export class DaemonServer {
     const model = session.model || stringValue(this.runtime.status().model), contextLimit = this.contextLimit(model, session), branch = await gitBranch(cwd);
     const initPayload: JsonRpcPayload = {
       ...this.harnessPayload(session),
-      session_id: session.id, model, cwd: session.cwd, branch: branch ?? "", context_limit: contextLimit, agent_name: session.agentId,
+      session_id: session.id, model, cwd: session.cwd, ...(isFolder(session.cwd) ? {} : { cwd_missing: true }), branch: branch ?? "", context_limit: contextLimit, agent_name: session.agentId,
       mode: session.interactionMode, plan_mode: session.planMode, ultra_mode: session.ultraMode === true, delegation_mode: mAgentsDelegationMode().delegationModeOf(session.metadata),
       reasoning_effort: this.sessionReasoningEffort(session), permission_mode: runtimePermissionMode(session.permissionMode ?? this.runtime.status().permission_mode),
       ...(externalAcp ? { acp_binding: liveAcp as unknown as JsonRpcPayload } : {}), skills: initSkillNames, skill_descriptions: initSkillDescriptions, head_hash: "",
@@ -8373,10 +8671,12 @@ export class DaemonServer {
       ? new WorkflowTrace() : undefined;
     // Keep synthesized Desktop prompts and follow-up steer continuations out
     // of legacy workflow capture. This carries no permission to read notes.
-    const privateDesktop = owner && (this.privateTurnOwners.has(owner) || (activeForOwner && this.personalEligible(owner, activeForOwner)));
+    const privateAccess = owner && activeForOwner && this.privateDesktopAccess(owner, activeForOwner);
+    const privateDesktop = privateAccess || (owner && this.privateTurnOwners.has(owner));
     if (privateDesktop && !options.personalization) options = { ...options, suppressWorkflowCapture: true };
     const reviewQuestions = options.localSuperagentDelegated === true || Boolean(owner && this.questionReviewClients.has(owner));
-    const nativeOrigin = owner && options.userAuthored === true && !this.hubContexts.getStore() && this.hasNativeSocket(owner) ? owner : undefined;
+    const nativeOrigin = owner && owner.activeSessionKey === sessionKey && options.userAuthored === true
+      && !this.hubContexts.getStore() && this.hasNativeSocket(owner) ? owner : undefined;
     if (owner && (this.sessionOwnedClients.has(owner) || Boolean(activeForOwner && this.acpBridgeHost.hasActiveBridge(activeForOwner.id)))) {
       const original = owner, parentKey = original.activeSessionKey, background = parentKey !== sessionKey, taskId = activeForOwner?.id ?? sessionKey;
       const sessionOwner: DaemonTransportConnection = {
@@ -8397,6 +8697,9 @@ export class DaemonServer {
       emit = (e) => this.emit(sessionOwner, e.type, background ? { ...e.payload, background_task_id: taskId, session_id: taskId } : e.payload);
     }
     if (owner) this.turnOwners.set(sessionKey, owner);
+    if (activeForOwner && privateAccess && options.userAuthored === true && !options.actor && !options.origin && options.goalRound === undefined) {
+      this.privateTurnAccess.set(activeForOwner, privateAccess);
+    }
     const interactionIds = new Set<string>(), interactionOwner = owner ? undefined : this.ownerlessInteractionOwner(sessionKey);
     this.seedProvisionalTitle(sessionKey, options.displayText ?? text);
     let goalTimeGuard: GoalTimeGuard | undefined, goalTokenBudget: GoalTokenBudget | undefined, beganTurn = false;
@@ -8440,6 +8743,7 @@ export class DaemonServer {
         emit(event);
         this.emitSessionAttention(turnSession, event);
         if (interactionOwner) this.recordEventInteraction(interactionOwner, event.type, event.payload);
+        if (turnSession && event.type === "turn_begin" && !isFolder(turnSession.cwd)) emit({ type: "status_update", payload: { session_id: turnSession.id, cwd_missing: true } });
         if (turnSession && (event.type === "turn_begin" || event.type === "tool_result" || event.type === "status_update" || event.type === "turn_end")) {
           const goal = mRuntimeGoalDomain().getGoal(turnSession.metadata, turnSession.id), goalState = { goal: goal?.objective ?? null, goal_phase: goal?.phase ?? null }, fp = JSON.stringify(goalState);
           if (fp !== lastGoal) { lastGoal = fp; const ge: DaemonEvent = { type: "status_update", payload: { session_id: turnSession.id, ...goalState } }; emit(ge); this.emitSessionAttention(turnSession, ge); }
@@ -8517,6 +8821,7 @@ export class DaemonServer {
     void tracked.then(() => {
       this.inFlightTurns.delete(tracked); this.goalTurnsInFlight.delete(tracked);
       if (owner && this.turnOwners.get(sessionKey) === owner) this.turnOwners.delete(sessionKey);
+      if (activeForOwner && privateAccess && this.privateTurnAccess.get(activeForOwner) === privateAccess) this.privateTurnAccess.delete(activeForOwner);
       const settled = this.runtime.sessionStatus(sessionKey);
       if (owner && settled) this.emitStatus(owner, settled, { scoped: true });
       this.releaseTurnInteractions(interactionIds);
@@ -8587,6 +8892,7 @@ export class DaemonServer {
   }
 
   private disconnect(connection: DaemonTransportConnection): void {
+    this.connectors?.detach(connection);
     this.personalGrants.delete(this.connectionLeases.owner(connection));
     this.lastActivityAt = Date.now();
     this.observations?.cancel(connection); this.eventSubscriptions.disconnect(connection);
@@ -8653,7 +8959,7 @@ export class DaemonServer {
   }
 
   private isSessionPinnedForEviction(session: DaemonSession): boolean {
-    if (session.activeTurnId || session.status !== "idle" || this.importingSessionIds.has(session.id) || this.sessionOperations.has(session.sessionKey) ||
+    if (session.activeTurnId || session.status !== "idle" || this.factoryPipeline?.busy(session.id) || this.importingSessionIds.has(session.id) || this.sessionOperations.has(session.sessionKey) ||
       this.turnOwners.has(session.sessionKey) || this.steerContinuations.has(session.sessionKey) || this.runtime.hasRunningSubagents?.(session.id) ||
       this.goalWakeDispatches.has(session.sessionKey) || this.heldGoalKicks.has(session.sessionKey) || this.swarmHost?.hasActiveSwarm(session.id) ||
       this.acpBridgeHost.hasActiveBridge(session.id) || this.hasActiveAcpOrSwarmWork(session) || this.terminalRegistry?.hasRunning(session.id) ||
@@ -8933,8 +9239,11 @@ export class DaemonServer {
     if (loc) for (const dt of this.agyBrainBridge.listBackgroundTasksSync(loc, session.cwd)) merged.set(dt.rawTaskId, dt);
     const liveMap = this.acpBackgroundTasks.get(session.id), isSettled = (st: string) => st === "completed" || st === "failed" || st === "cancelled";
     if (liveMap) {
+      const savedTimers = [...merged.values()].filter(t => t.kind === "schedule");
       for (const [rawId, live] of liveMap.entries()) {
         const disk = merged.get(rawId);
+        // A live timer is often known only by its call ID; its saved record is the same timer under its task ID.
+        if (!disk && live.kind === "schedule" && rawId.startsWith("tool:") && savedTimers.some(t => t.durationSeconds === live.durationSeconds && Math.abs((t.startedAt ?? 0) - (live.startedAt ?? 0)) < 5_000)) continue;
         merged.set(rawId, !disk ? live : {
           ...disk, title: live.title || disk.title, label: live.label || disk.label, nextRunAt: disk.nextRunAt ?? live.nextRunAt,
           ...(disk.logFileName ? { logFileName: disk.logFileName } : live.logFileName ? { logFileName: live.logFileName } : {}),
@@ -8942,7 +9251,9 @@ export class DaemonServer {
         });
       }
     }
-    return [...merged.values()];
+    // Antigravity does not always report a timer that fired, so an overdue one-shot timer settles here.
+    const now = Date.now();
+    return [...merged.values()].map(task => { const endedAt = firedTimerEnd({ ...task, source: "antigravity" }, now); return endedAt === undefined ? task : { ...task, state: "completed" as const, endedAt }; });
   }
 
   private inspectAgyBackgroundTask(session: DaemonSession, taskId: string, maxOutputChars = 24_000): JsonRpcPayload | undefined {

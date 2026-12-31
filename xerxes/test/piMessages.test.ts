@@ -147,7 +147,8 @@ test('a terminal error event surfaces the backend message as a ProviderError', a
 })
 
 test('a stream without a terminal event fails instead of ending silently', async () => {
-  await expect(collect(client({ fetchImplementation: async () => sseResp(['data: {"type":"start"}\n\n']) }).stream(HI_REQ))).rejects.toThrow('stream ended without a terminal event')
+  await expect(collect(client({ fetchImplementation: async () => sseResp(['data: {"type":"start"}\n\n']) }).stream(HI_REQ)))
+    .rejects.toMatchObject({ name: 'StreamTruncatedError', message: expect.stringContaining('stream ended without a terminal event') })
 })
 
 test('http error bodies become PiMessagesResponseError with the backend code', async () => {

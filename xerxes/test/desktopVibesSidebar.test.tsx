@@ -15,7 +15,7 @@ test('Vibes sidebar shows Claude Code rows (XERXES lives in the XERXES | Code sw
   const html = renderToStaticMarkup(createElement(VibesSideNav, { snap: new Store().getSnapshot(), page: null, filter: '', setFilter: () => {}, defaultMoreOpen: true }))
   const rows = html.slice(0, html.indexOf('role="menu"')), menu = html.slice(html.indexOf('role="menu"'))
   expect(rows).not.toContain('<span>XERXES</span>')
-  const order = ['New', 'Search', 'Artifacts', 'Customize', 'More'].map(l => rows.indexOf(`<span>${l}</span>`))
+  const order = ['New', 'Search', 'Artifacts', 'Plugins', 'More'].map(l => rows.indexOf(`<span>${l}</span>`))
   expect(order.every(at => at >= 0)).toBe(true); expect([...order].sort((a, b) => a - b)).toEqual(order)
   for (const label of ['Tasks', 'Agents', 'Scheduled jobs', 'Filter tasks…']) expect(menu).toContain(`<span>${label}</span>`)
   expect(menu).not.toContain('<span>XERXES</span>')
@@ -26,14 +26,15 @@ test('Vibes and Neo share the T3 Code Sidebar V2; only an unstyled page (VS Code
   for (const style of ['vibes', 'neo']) {
     stamp(style)
     const t3 = renderToStaticMarkup(createElement(Sidebar, { snap, page: null }))
-    for (const s of ['data-app-sidebar="true"', 't3-side__toolbar', 'vibes-foot__settings', 't3-wordmark']) expect(t3).toContain(s)
-    expect(t3).toContain('<span class="t3-side__new-label">New thread</span>')
+    for (const s of ['data-app-sidebar="true"', 't3-side__toolbar', 'vibes-foot__settings', 't3-side__title']) expect(t3).toContain(s)
+    // New thread, destinations and the wordmark live in the top bar.
+    for (const moved of ['t3-side__new', 't3-wordmark', 't3-side__foot-grid']) expect(t3).not.toContain(moved)
     expect(t3).not.toContain('sidebar-wordmark')
   }
   stamp(null)
   const classic = renderToStaticMarkup(createElement(Sidebar, { snap, page: null }))
   for (const gone of ['t3-side__toolbar', 'vibes-foot']) expect(classic).not.toContain(gone)
-  for (const s of ['sidebar-wordmark', 'Skills &amp; tools', 'Scheduled jobs', 'Search message history', '<span>Settings</span>']) expect(classic).toContain(s)
+  for (const s of ['sidebar-wordmark', 'Plugins', 'Scheduled jobs', 'Search message history', '<span>Settings</span>']) expect(classic).toContain(s)
 })
 
 test('a working thread row is a dot and a timer, never a repeated status word', () => {

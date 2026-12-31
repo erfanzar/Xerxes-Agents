@@ -14,7 +14,7 @@ import { AgentPresetRoster } from '../agents/presets.js'
 import { AgentSettingsStore } from '../agents/settingsStore.js'
 import { toolListAdmits } from '../agents/toolPatterns.js'
 import { profileSessionOptions } from '../auth/profileSessionOptions.js'
-import { ProfileStore, resolvedProfileContextLimit, resolvedProfileMaxOutputTokens } from '../bridge/profiles.js'
+import { ProfileStore, reportStoredServerFlags, resolvedProfileContextLimit, resolvedProfileMaxOutputTokens } from '../bridge/profiles.js'
 import { errorMessage } from '../core/parse.js'
 import { registerConfiguredAdvisor } from '../daemon/advisorWiring.js'
 import { agentProviderResolver, agentProviderRouteResolver, providerRouteIdentity } from '../daemon/agentProvider.js'
@@ -42,7 +42,8 @@ import { MCPManager } from '../mcp/manager.js'
 import { AgentMemory } from '../memory/agentMemory.js'
 import { getAgentSelfMemory } from '../memory/agentSelfMemory.js'
 import type { SpawnedAgentSnapshot } from '../operators/subagents.js'
-import { bootstrap, bootstrapSubagentsForAgent } from '../runtime/bootstrap.js'
+import { withSessionStart } from '../context/sessionStart.js'
+import { bootstrap, bootstrapSubagentsForAgent, boundedGitContext, collectGitInfo } from '../runtime/bootstrap.js'
 import { runCascadingTurn, type CascadeHooks, type CascadeStep } from '../runtime/cascade.js'
 import type { OutputFormat } from '../runtime/commandOptions.js'
 import { EditFeedback } from '../runtime/editFeedback.js'
@@ -230,7 +231,8 @@ async function createHeadlessWorkspace(input: {
   readonly missingConnectionError: () => Error
 }) {
   const { config, workspaceRoot } = input
-  const profileStore = new ProfileStore()
+  const profileStore = new ProfileStore(), hooksForWorkspace = userHookRunnerForCwd({ home: xerxesHome() })
+  reportStoredServerFlags(profileStore.list())
   const connection = runtimeConnection(config, profileStore.active(), { claudeCodeChosen: profileStore.activeIsExplicit() })
   if (!connection) throw input.missingConnectionError()
   const permissionMode = input.permissionModeOverride ?? input.permissionModeFor?.(connection.permissionMode) ?? connection.permissionMode
@@ -274,6 +276,7 @@ async function createHeadlessWorkspace(input: {
       connectTimeoutMs: providerNetwork.connectTimeoutMs,
     })
     const subagentHost = createNativeSubagentHost({
+      hookRunnerFor: hooksForWorkspace,
       ...(connection.reasoningEffort ? { reasoningEffort: connection.reasoningEffort } : {}),
       skillRegistry, promptProfileFor: m => parsePromptProfileConfig(config.runtime, process.env, undefined, childPromptRoute(profileStore, m)),
       worktreeForWorkspace: nativeSubagentWorktrees, resolveProviderProfile: agentProviderResolver(profileStore), resolveProviderRoute: agentProviderRouteResolver(profileStore),
@@ -301,12 +304,12 @@ async function createHeadlessWorkspace(input: {
     return {
       profileStore, connection, permissionMode, mcpManager, lspManager, tools, skillRegistry, agentMemory, selfMemory,
       advisorRegistered, definitions, agent, agentId, model, effectiveMaxTokens, llm, subagentHost, activeProfile, lean,
-      resolvedBaseUrl, maxNetworkRetries, settingsStore,
-      buildPrompt: async (selectedTools: readonly ToolDefinition[], opts: { includeAgentMemory?: boolean; includeCustomAgentOnLean?: boolean; overlay?: string; commandSandbox?: boolean; localOnly?: boolean; loadableToolNames?: readonly string[] } = {}) =>
+      resolvedBaseUrl, maxNetworkRetries, settingsStore, hooksForWorkspace,
+      buildPrompt: async (selectedTools: readonly ToolDefinition[], opts: { includeAgentMemory?: boolean; includeCustomAgentOnLean?: boolean; overlay?: string; commandSandbox?: boolean; localOnly?: boolean; loadableToolNames?: readonly string[]; gitInfo?: string } = {}) =>
         lean
           ? joinSystemPrompts(
               buildLeanSystemPrompt({
-                cwd: workspaceRoot, model, date: localDay(new Date()), toolNames: selectedTools.map(t => t.function.name),
+                cwd: workspaceRoot, model, toolNames: selectedTools.map(t => t.function.name),
                 ...(opts.commandSandbox === undefined ? {} : { commandSandbox: opts.commandSandbox }),
                 ...(opts.localOnly === undefined ? {} : { localOnly: opts.localOnly }),
                 ...(opts.loadableToolNames?.length ? { loadableToolNames: opts.loadableToolNames } : {}),
@@ -315,7 +318,7 @@ async function createHeadlessWorkspace(input: {
               opts.includeCustomAgentOnLean ? agent?.systemPrompt : undefined, opts.overlay,
             )
           : joinSystemPrompts(
-              (await bootstrap({ cwd: workspaceRoot, ...(skillRegistry.markdownIndex() ? { skills: skillRegistry.markdownIndex() } : {}), model, subagents: bootstrapSubagentsForAgent(definitions, agentId), tools: selectedTools })).systemPrompt,
+              (await bootstrap({ cwd: workspaceRoot, ...(opts.gitInfo === undefined ? {} : { gitInfo: opts.gitInfo }), ...(skillRegistry.markdownIndex() ? { skills: skillRegistry.markdownIndex() } : {}), model, subagents: bootstrapSubagentsForAgent(definitions, agentId), tools: selectedTools })).systemPrompt,
               agent?.systemPrompt, opts.includeAgentMemory ? await agentMemory.toPromptSection() : undefined, await selfMemory.systemPromptAddendum(), opts.overlay,
             ),
       dispose: async () => { try { await subagentHost.manager.shutdown() } finally { await disposeBase() } },
@@ -353,8 +356,9 @@ export async function runAcp(args: readonly string[]): Promise<void> {
       }),
       ...(process.env.XERXES_EDIT_DIAGNOSTICS?.trim() === '0' ? {} : { createEditFeedback: cwd => new EditFeedback(cwd, undefined, ws.lspManager.configured ? ws.lspManager.forWorkspace(cwd) : undefined) }),
       llm: ws.llm, model: ws.model, agentId: ws.agentId, ...(systemPrompt ? { systemPrompt } : {}),
+      gitInfoForCwd: async cwd => ws.lean ? '' : boundedGitContext(await collectGitInfo(resolve(cwd))),
       ...(ws.effectiveMaxTokens === undefined ? {} : { maxTokens: ws.effectiveMaxTokens }),
-      defaultPermissionMode: ws.permissionMode, hookRunnerForCwd: userHookRunnerForCwd({ home: xerxesHome() }),
+      defaultPermissionMode: ws.permissionMode, hookRunnerForCwd: ws.hooksForWorkspace,
       maxNetworkRetries: ws.maxNetworkRetries, subagentCoordinator: ws.subagentHost.turnCoordinator,
       ...samplingParams(ws.connection), tools: selectedTools, toolExecutor: ws.tools,
     })
@@ -439,7 +443,9 @@ async function runOneShot(
     let roundToolNames: readonly string[] = selectedTools.map(t => t.function.name)
     const runSafety = await oneShotRunSafety(ws.permissionMode, 'oneshot', workspaceRoot)
     // Full promotes the registered schema in provider tools, never in the stable bootstrap text.
+    const gitInfo = ws.lean ? '' : await collectGitInfo(resolve(workspaceRoot))
     const basePrompt = await ws.buildPrompt(directRead ? surfaceFor([], []) : selectedTools, {
+      gitInfo,
       includeAgentMemory: true, includeCustomAgentOnLean: agentReference !== undefined,
       ...(immortalsActivation?.prompt_overlay ? { overlay: immortalsActivation.prompt_overlay } : {}),
       commandSandbox: runSafety?.commandSandbox() !== undefined, localOnly: localOnlyActive(),
@@ -476,10 +482,13 @@ async function runOneShot(
       ...(runSafety && ws.permissionMode !== 'accept-all' ? { inputFindings: () => runSafety.inputFindings() } : {}),
     }
     const cascadeSteps: Record<string, unknown>[] = []
+    const hookRunner = ws.hooksForWorkspace(workspaceRoot)
+    hookRunner.startSession(sessionId, { cwd: workspaceRoot, resumed: false })
     try {
       for await (const event of runCascadingTurn(
         {
-          model: ws.model, state, userMessage: prompt, permissionMode: ws.permissionMode, sessionId,
+          model: ws.model, state, userDisplayText: prompt, permissionMode: ws.permissionMode, sessionId,
+          userMessage: withSessionStart(prompt, state.messages, localDay(new Date()), boundedGitContext(gitInfo)),
           ...(headless && Number.isFinite(headless.maxRounds) ? { maxToolTurns: headless.maxRounds, toolBudgetWrapUp: true } : {}),
           ...(headless ? { verifyOnStop: true } : {}),
           ...(ws.agent?.name ? { agentId: ws.agent.name } : {}), ...(systemPrompt ? { systemPrompt } : {}),
@@ -489,7 +498,7 @@ async function runOneShot(
         {
           awaitAgentEvents: async sig => { pendingSnapshots = await subagentCohort.waitForResults(sig); return formatSubagentResults(pendingSnapshots) },
           acknowledgeAgentEvents: () => { if (pendingSnapshots.length) { ws.subagentHost.turnCoordinator.consume(pendingSnapshots); pendingSnapshots = [] } },
-          llm: ws.llm, hookRunner: userHookRunnerForCwd({ home: xerxesHome() })(workspaceRoot), maxNetworkRetries: ws.maxNetworkRetries,
+          llm: ws.llm, hookRunner, maxNetworkRetries: ws.maxNetworkRetries,
           permissionBroker: oneShotPermissionBroker(), ...(runSafety ? { runSafety } : {}), ...(recoverEngine ? { recoverEngine } : {}),
           toolExecutor: dynamicSurface ? withVisibleToolNames(feedback ? feedback.wrap(ws.tools) : ws.tools, () => roundToolNames, ws.lean) : feedback ? feedback.wrap(ws.tools) : ws.tools,
           ...(dynamicSurface ? {

@@ -7,6 +7,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { version } from '../package.json' with { type: 'json' }
+import { stripTurnContext } from '../src/context/assembly.js'
 import { ToolRegistry } from '../src/executors/toolRegistry.js'
 import { withTempDir } from './support/tempWorkspace.js'
 
@@ -117,7 +118,7 @@ test('-- sends everything after the marker verbatim as the prompt', async () => 
       expect(requests).toHaveLength(2)
       const userContents = requests.map(r => (Array.isArray(r.messages) ? r.messages : []).find(
         (m): m is { role: string; content: string } => typeof m === 'object' && m !== null && (m as { role?: unknown }).role === 'user' && typeof (m as { content?: unknown }).content === 'string',
-      )?.content ?? '')
+      )?.content ?? '').map(stripTurnContext)
       expect(userContents).toContain('--weird prompt'); expect(userContents).toContain('explain --model')
     } finally { server.stop(true) }
   }, 'xerxes-bun-cli-hardening-sep-')

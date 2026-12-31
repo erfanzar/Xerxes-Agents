@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { ConfigurationError, ProviderError } from '../core/errors.js'
+import { ConfigurationError, ProviderError, StreamTruncatedError } from '../core/errors.js'
 import { asRecord } from '../core/parse.js'
 import { messageText, type ChatMessage, type ImageUrlContentPart } from '../types/messages.js'
 import type { JsonObject, ToolDefinition } from '../types/toolCalls.js'
@@ -227,7 +227,7 @@ export class PiMessagesClient implements LlmClient {
       ...(signal ? { signal } : {}),
     })
     if (!response.ok) throw createResponseError(url, response, await response.text(), this.providerLabel, bare)
-    if (!response.body) throw new ProviderError(this.providerLabel, 'response has no body')
+    if (!response.body) throw new StreamTruncatedError(this.providerLabel, 'response has no body')
     const converter = new PiMessagesEventConverter()
     let terminal = false
     for await (const event of readPiMessagesEvents(response.body)) {
@@ -235,6 +235,6 @@ export class PiMessagesClient implements LlmClient {
       if (delta !== undefined) yield delta
       if (event.type === 'done' || event.type === 'error') { terminal = true; break }
     }
-    if (!terminal) throw new ProviderError(this.providerLabel, 'stream ended without a terminal event')
+    if (!terminal) throw new StreamTruncatedError(this.providerLabel, 'stream ended without a terminal event')
   }
 }

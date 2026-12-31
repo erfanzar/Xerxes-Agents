@@ -71,6 +71,7 @@ export class OllamaClient implements LlmClient {
       ...(request.maxTokens !== undefined ? { num_predict: request.maxTokens } : {}),
       ...(request.stop?.length ? { stop: request.stop } : {}),
       ...(reqTopK !== undefined ? { top_k: reqTopK } : {}),
+      ...(request.minP !== undefined ? { min_p: request.minP } : {}),
     }
     const payload = {
       model: bareModel(request.model), messages: messagesToOllama(request.messages), stream,
@@ -107,7 +108,7 @@ export class OllamaClient implements LlmClient {
 
   async *stream(request: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
     const response = await this.post(request, true, signal)
-    if (!response.body) throw new ProviderError('ollama', 'chat stream returned no response body')
+    if (!response.body) throw new StreamTruncatedError('ollama', 'chat stream returned no response body')
     let receivedDone = false
     const occurrences = new Map<string, number>()
     for await (const line of ndjsonLines(response.body, this.maxLineBytes)) {

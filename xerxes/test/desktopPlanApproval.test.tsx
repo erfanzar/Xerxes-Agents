@@ -59,12 +59,13 @@ test('only a delegable native exit card offers XERXES alongside manual choices',
   expect(render({ ...eligible, toolName: 'ExitPlanMode' })).not.toContain('Ask XERXES')
 })
 
-test('the decided card stays outside collapsed tool groups and treats feedback as plain text', () => {
+test('automatic continuation has no card, and revision feedback is plain text', () => {
   const block = { kind: 'notice' as const, id: 1, error: false, text: '<em>Verify recovery.</em>', planDecision: 'revise' as const }
   expect(isGroupedActivity(block)).toBe(false)
   const html = renderToStaticMarkup(createElement(BlockView, { block }))
-  expect(html).toContain('Decided by XERXES: sent back')
+  expect(html).not.toContain('plancard')
+  expect(html).not.toContain('Decided by XERXES')
   expect(html).toContain('&lt;em&gt;Verify recovery.&lt;/em&gt;')
   expect(html).not.toContain('<button')
-  expect(renderToStaticMarkup(createElement(BlockView, { block: { ...block, planDecision: 'continue', text: '' } }))).toContain('Decided by XERXES: continued')
+  expect(renderToStaticMarkup(createElement(BlockView, { block: { ...block, planDecision: 'continue', text: '' } }))).toBe('')
 })

@@ -10,7 +10,7 @@ import { inkOn, loadPalette, PALETTE_KEY, PALETTES, paletteTokens, paletteVarian
 const on = (fg: string, bg: string) => contrast(parseHex(fg)!, parseHex(bg)!)
 
 test('every theme has the colours the app paints, in both variants it offers', () => {
-  expect(PALETTES.map(p => p.name)).toEqual(['xerxes', 'paseo', 'zinc', 'rose', 'grove', 'ocean', 'copper', 'iris', 'claude', 'nous', 'github', 'catppuccin', 'everforest', 'solarized', 'nous-alt', 'midnight', 'ember', 'mono', 'slate', 'cyberpunk', 'toxic-forest', 'electric-night', 'afterglow', 'mahogany'])
+  expect(PALETTES.map(p => p.name)).toEqual(['xerxes', 'bottle', 'paseo', 'zinc', 'rose', 'grove', 'ocean', 'copper', 'iris', 'claude', 'nous', 'github', 'catppuccin', 'everforest', 'solarized', 'nous-alt', 'midnight', 'ember', 'mono', 'slate', 'cyberpunk', 'toxic-forest', 'electric-night', 'afterglow', 'mahogany'])
   for (const palette of PALETTES) {
     for (const wanted of ['light', 'dark'] as const) {
       const { colors } = paletteVariant(palette, wanted)
@@ -83,19 +83,28 @@ test('button ink is chosen for contrast on the theme accent, and is always opaqu
   }
 })
 
-test('the default Xerxes theme reads at AA on every surface it paints text on, in both variants', () => {
-  const xerxes = PALETTES[0]!
-  expect(xerxes.name).toBe('xerxes')
+test('muted text reads at AA on every surface of every theme, and stays as written where it already does', () => {
+  for (const palette of PALETTES) for (const wanted of ['light', 'dark'] as const) {
+    const { colors } = paletteVariant(palette, wanted), meta = paletteTokens(colors)['--x-meta']!
+    for (const surface of [colors.background, colors.card, colors.muted, colors.accent, colors.popover].filter(surface => parseHex(surface))) expect(on(meta, surface)).toBeGreaterThanOrEqual(4.5)
+  }
+  const bottle = paletteVariant(PALETTES.find(e => e.name === 'bottle')!, 'light').colors
+  expect(paletteTokens(bottle)['--x-meta']).toBe(bottle.mutedForeground)
+})
+
+test('the Bottle green theme reads at AA on every surface it paints text on, in both variants', () => {
+  const bottle = PALETTES.find(e => e.name === 'bottle')!
   for (const wanted of ['light', 'dark'] as const) {
-    const { colors, mode } = paletteVariant(xerxes, wanted)
+    const { colors, mode } = paletteVariant(bottle, wanted)
     expect(mode).toBe(wanted)
     for (const surface of [colors.background, colors.card, colors.muted, colors.accent, colors.popover, colors.userBubble!, colors.sidebarBackground!]) {
       expect(on(colors.mutedForeground, surface)).toBeGreaterThanOrEqual(4.5)
       expect(on(colors.primaryText!, surface)).toBeGreaterThanOrEqual(4.5)
       expect(on(colors.destructiveText!, surface)).toBeGreaterThanOrEqual(4.5)
+      expect(on(colors.working!, surface)).toBeGreaterThanOrEqual(4.5)
     }
     const tokens = paletteTokens(colors)
-    expect(tokens['--x-accent-text']).toBe(colors.primaryText!); expect(tokens['--x-working']).toBe(colors.primaryText!)
+    expect(tokens['--x-accent-text']).toBe(colors.primaryText!); expect(tokens['--x-working']).toBe(colors.working!)
     expect(tokens['--x-failed-text']).toBe(colors.destructiveText!); expect(tokens['--x-accent']).toBe(colors.primary); expect(tokens['--x-failed']).toBe(colors.destructive)
   }
   const paseo = paletteTokens(paletteVariant(PALETTES.find(e => e.name === 'paseo')!, 'dark').colors)

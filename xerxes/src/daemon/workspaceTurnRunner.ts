@@ -48,8 +48,11 @@ export class WorkspaceTurnRunner implements TurnRunner {
   dropWorkspace(cwd: string): void { this.runners.delete(resolve(cwd)) }
 
   async *run(session: DaemonSession, text: string, signal: AbortSignal, controls?: TurnRunControls) {
-    const resources = await this.workspaces.get(session.cwd)
+    // Keep the owner's trusted provider, policies and registrations. A generated
+    // checkout must never bootstrap its own hooks, MCP servers or plugins.
+    const root = controls?.factory?.owner.cwd ?? session.cwd
+    const resources = await this.workspaces.get(root)
     signal.throwIfAborted()
-    yield* this.runner(session.cwd, resources).run(session, text, signal, controls)
+    yield* this.runner(root, resources).run(session, text, signal, controls)
   }
 }

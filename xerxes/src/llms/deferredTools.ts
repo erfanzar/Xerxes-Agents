@@ -31,5 +31,6 @@ export const anthropicSupportsToolReferences = (model: string, provider: string)
  */
 export const responsesDeferredToolsMode = (provider: string, model: string): Extract<DeferredToolsMode, 'additional-tools'> | undefined =>
   wireCapability({ provider, model }).additionalTools === true ? 'additional-tools' : undefined
-export const completionsDeferredToolsMode = (provider: string, model: string): Extract<DeferredToolsMode, 'kimi'> | undefined =>
-  wireCapability({ provider, model }).dynamicTools === true ? 'kimi' : undefined
+/** `baseUrl` matters: any OpenAI-compatible server may advertise this in its model list, and only that server then gets it. */
+export const completionsDeferredToolsMode = (provider: string, model: string, baseUrl?: string): Extract<DeferredToolsMode, 'kimi'> | undefined =>
+  wireCapability({ provider, model, ...(baseUrl ? { baseUrl } : {}) }).dynamicTools === true ? 'kimi' : undefined

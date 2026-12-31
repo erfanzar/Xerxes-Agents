@@ -83,6 +83,67 @@ const sysText = (req?: CompletionRequest) => req?.messages.filter(m => m.role ==
 const lastUser = (req?: CompletionRequest) => String(req?.messages.filter(m => m.role === 'user').at(-1)?.content)
 const readTool = mkTool('ReadFile', 'Read a file.')
 
+test('only a native foreground owner retries a silent request, with one journaled turn and live safe status', async () => {
+  const session = mkSession('interactive', { activeTurnId: 'live' })
+  const journal: string[] = []
+  const runner = new AgentTurnRunner({ model: 'gpt-4o', llm: deltaLlm([
+    [{ finishReason: 'stop', usage: { inputTokens: 2, outputTokens: 0 } }], [{ content: 'Recovered' }],
+  ]) })
+  const events = await drainRun(runner, session, 'continue', { localOwnerTurn: true, journal: message => { journal.push(String(message.content)) } })
+  const retry = events.findIndex(e => e.payload.kind === 'network_retry')
+  expect(retry).toBeGreaterThan(0)
+  expect(events[retry]).toMatchObject({ type: 'status_update', payload: { cause: 'empty_reply', attempt: 1, text: 'Empty reply', delay: 1000 } })
+  expect(events.slice(retry + 1).some(e => e.payload.kind === 'provider_ready')).toBe(true)
+  expect(events.some(e => e.type === 'notification' && e.payload.level === 'error')).toBe(false)
+  expect(journal).toEqual(['continue', 'Recovered'])
+  expect(session.turnCount).toBe(1)
+  expect(session.totalApiCalls).toBe(2)
+  const unattended = new AgentTurnRunner({ model: 'gpt-4o', llm: deltaLlm([[], [{ content: 'unexpected' }]]) })
+  const bounded = await drainRun(unattended, mkSession('background'), 'continue')
+  expect(bounded.some(e => e.payload.kind === 'network_retry')).toBe(false)
+  expect(bounded.some(e => e.type === 'notification' && e.payload.level === 'error' && /no visible/i.test(String(e.payload.message)))).toBe(true)
+})
+
+test.each(['recover', 'stop'])('native EPROTO handshake retry stays in one foreground turn: %s', async action => {
+  let calls = 0
+  const runner = new AgentTurnRunner({ model: 'gpt-4o', llm: { async *stream() {
+    if (++calls === 1) throw new TypeError('EPROTO: The TLS handshake failed. Does the server speak TLS on this port?')
+    yield { content: 'Recovered' }
+  } } })
+  await withRt(runner, async rt => {
+    const session = await rt.openSession('handshake')
+    const events: DaemonEvent[] = []
+    await rt.submitTurn(session.sessionKey, 'continue', event => {
+      events.push(event)
+      if (action === 'stop' && event.payload.kind === 'network_retry') rt.cancelTurn(session.sessionKey)
+    }, { userAuthored: true, nativeSocketTurn: true })
+    expect(events.filter(e => e.payload.kind === 'network_retry')).toMatchObject([
+      { type: 'status_update', payload: { cause: 'connection', text: 'Connection lost', attempt: 1, delay: 1000 } },
+    ])
+    expect(events.some(e => e.type === 'notification' && e.payload.level === 'error')).toBe(false)
+    expect(events.filter(e => e.type === 'turn_begin')).toHaveLength(1)
+    expect(events.filter(e => e.type === 'turn_end')).toMatchObject([
+      { payload: { cancelled: action === 'stop', stop_reason: action === 'stop' ? 'aborted' : 'completed' } },
+    ])
+    expect(calls).toBe(action === 'stop' ? 1 : 2)
+  })
+})
+
+test('native Stop interrupts a real backoff before the next provider request', () => withRt(
+  new AgentTurnRunner({ model: 'gpt-4o', llm: deltaLlm([[], [{ content: 'must not run' }]]) }), async rt => {
+    const s = await rt.openSession('backoff')
+    const events: DaemonEvent[] = []
+    await rt.submitTurn(s.sessionKey, 'go', event => {
+      events.push(event)
+      if (event.payload.kind === 'network_retry') rt.cancelTurn(s.sessionKey)
+    }, { userAuthored: true, nativeSocketTurn: true })
+    expect(s.totalApiCalls).toBe(1)
+    expect(events.some(e => e.payload.kind === 'network_retry')).toBe(true)
+    expect(events.some(e => e.type === 'notification' && e.payload.level === 'error')).toBe(false)
+    expect(events.filter(e => e.type === 'turn_end')).toMatchObject([{ payload: { cancelled: true } }])
+  },
+))
+
 test('silent provider waits are delivered live and terminal errors are not lost in pre-content buffering', () => withTempDir(async dir => {
   const release = deferred<void>()
   const started = deferred<void>()
@@ -1065,6 +1126,77 @@ test("a rebuilt runner keeps each session's system prompt byte-identical; a new 
   expect(latest[2]).toContain("Today's date is now")
   expect(latest[2]).not.toContain('Written after the first turn.')
 }))
+
+test.each([true, false])('hosted connector schemas and catalog stay on private Desktop turns (deferred: %s)', async deferredToolLoading => {
+  const registry = new ToolRegistry({ deferredToolLoading })
+  const hosted = 'mcp__linear__list_issues_p123456789abc', manual = 'mcp__manual__list_issues_123456789abc'
+  for (const n of ['ReadFile', 'ToolSearchTool', hosted, manual]) registry.register(mkTool(n, `${n} description`, { type: 'object', properties: {} }), async () => 'ok')
+  const cap = capturingLlm()
+  let allowed = true
+  const runner = new AgentTurnRunner({ llm: cap.client, model: 'gpt-4o', toolRegistry: registry, tools: registry.definitions(),
+    privateDesktopTurn: id => id === 'desk' && allowed, promptProfileForSession: () => 'full' })
+  const s = mkSession('desk')
+  await drainRun(runner, s, 'one')
+  expect(JSON.stringify(cap.requests[0])).toContain(hosted)
+  allowed = false
+  await drainRun(runner, s, 'two')
+  expect(JSON.stringify(cap.requests[1])).not.toContain(hosted)
+  expect(JSON.stringify(cap.requests[1])).toContain(manual)
+  expect(runner.toolInventory(s).some(t => t.name === hosted)).toBe(false)
+})
+
+test.each(['full', 'lean', 'eager'] as const)('a retry drops private connector listings and schemas after Desktop access ends (%s)', async profile => {
+  const registry = new ToolRegistry({ deferredToolLoading: profile !== 'eager' })
+  const hosted = 'mcp__linear__issues_p123456789abc', manual = 'mcp__custom__issues_123456789abc'
+  for (const name of ['ReadFile', 'ToolSearchTool', hosted, manual]) registry.register(mkTool(name, name), async () => 'ok')
+  const requests: CompletionRequest[] = []
+  let allowed = true
+  const runner = new AgentTurnRunner({ model: 'gpt-4o', toolRegistry: registry, tools: registry.definitions(),
+    privateDesktopTurn: () => allowed, promptProfileForSession: () => profile === 'lean' ? 'lean' : 'full',
+    bootstrapSystemPrompt: ({ tools }) => (tools ?? []).map(t => t.function.name).join(' '),
+    llm: { async *stream(request) {
+      requests.push(request)
+      if (requests.length === 1) { allowed = false; return }
+      yield { content: 'Normal chat continues' }
+    } },
+  })
+  const session = mkSession('desk')
+  const events = await drainRun(runner, session, 'continue', { localOwnerTurn: true })
+  expect(events.some(e => e.payload.kind === 'network_retry')).toBe(true)
+  expect(requests).toHaveLength(2)
+  expect(JSON.stringify(requests[0])).toContain(hosted)
+  expect(JSON.stringify(requests[1])).toContain(manual)
+  expect(JSON.stringify(requests[1])).not.toContain(hosted)
+  expect(JSON.stringify(session.requestScaffold)).not.toContain(hosted)
+  expect(session.messages.at(-1)?.content).toBe('Normal chat continues')
+})
+
+test('revocation during outbound approval checks the reduced request again and blocks stale dispatch', async () => {
+  const hosted = 'mcp__linear__issues_p123456789abc'
+  const checked: string[] = [], sent: string[] = []
+  let allowed = true, executed = false
+  const runner = new AgentTurnRunner({ model: 'gpt-4o', tools: [mkTool('ReadFile'), mkTool(hosted)],
+    privateDesktopTurn: () => allowed, permissionMode: 'accept-all',
+    bootstrapSystemPrompt: ({ tools }) => (tools ?? []).map(t => t.function.name).join(' '),
+    outboundGateForSession: () => ({ provider: 'cloud', trust: 'cloud', gate: { async check(summary) {
+      checked.push(summary.text)
+      allowed = false
+      return { allow: true, decision: 'sent' }
+    } } }),
+    toolExecutor: { async execute() { executed = true; return 'unexpected' } },
+    llm: { async *stream(request) {
+      sent.push(JSON.stringify(request))
+      if (sent.length === 1) yield { toolCalls: [toolCall(hosted, {}, 'stale')] }
+      else yield { content: 'No access' }
+    } },
+  })
+  await drainRun(runner, mkSession('desk'), 'go')
+  expect(checked[0]).toContain(hosted)
+  expect(checked[1]).not.toContain(hosted)
+  expect(sent[0]).toContain('ReadFile')
+  expect(sent[0]).not.toContain(hosted)
+  expect(executed).toBe(false)
+})
 
 test('loading a deferred tool appends it to the tools array and leaves the system prompt byte-identical', async () => {
   const { TOOL_SEARCH_LOADED_KEY } = await import('../src/executors/toolRegistry.js')

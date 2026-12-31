@@ -36,7 +36,7 @@ export type SidebarSection<T> =
 
 const sectionKey = (host: string, cwd: string): string => `${host}\u0000${cwd.replace(/\/+$/, '') || '/'}`
 
-interface RecentWorkspace { readonly cwd: string; readonly host: string; readonly contextId?: number }
+export interface RecentWorkspace { readonly cwd: string; readonly host: string; readonly contextId?: number }
 
 /** Keep identically named folders on different machines distinct. Only send paths to the current host. */
 export function recentWorkspaces(
@@ -59,6 +59,19 @@ export function recentWorkspaces(
     add(ctx.workspacePath || ctx.workspace, machine, ctx.id)
   }
   return [...entries.values()]
+}
+
+/** The folder a project sits in, with the home folder as "~". */
+export function parentFolder(cwd: string): string {
+  const path = cwd.replaceAll('\\', '/').replace(/\/+$/, ''), parent = path.slice(0, path.lastIndexOf('/')) || '/'
+  return parent.replace(/^(?:[A-Za-z]:)?\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
+}
+
+/** Rows by computer, in the order the computers first appear. */
+export function workspacesByHost(rows: readonly RecentWorkspace[], host: string): Array<{ readonly host: string; readonly rows: RecentWorkspace[] }> {
+  const groups = new Map<string, RecentWorkspace[]>([[host, []]])
+  for (const row of rows) { const group = groups.get(row.host); if (group) group.push(row); else groups.set(row.host, [row]) }
+  return [...groups].map(([name, list]) => ({ host: name, rows: list }))
 }
 
 const byName = (a: string, b: string): number => a.localeCompare(b, 'en', { sensitivity: 'base' }) || (a < b ? -1 : a > b ? 1 : 0)

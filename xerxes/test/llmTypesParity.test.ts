@@ -42,7 +42,7 @@ async function collect(stream: AsyncIterable<LlmDelta>): Promise<LlmDelta[]> {
 }
 
 test('native LLM configuration keeps validated defaults and explicit sampling controls', () => {
-  expect(new LLMConfig({}, {})).toMatchObject({ model: 'gpt-4', temperature: 0.6, topK: 64, maxTokens: 32_768, enableStreaming: true })
+  expect(new LLMConfig({}, {})).toMatchObject({ model: 'gpt-4', temperature: 0.2, topP: 0.9, topK: 20, maxTokens: 32_768, enableStreaming: true })
   expect(new LLMConfig({
     model: 'claude-3', temperature: 0.5, max_tokens: 4_096, top_p: 0.8, top_k: 20,
     frequency_penalty: 0.4, presence_penalty: 0.3, repetition_penalty: 1.15, enable_streaming: false,
@@ -110,7 +110,7 @@ test('OpenAI-compatible native completion requests do not require SSE and normal
   })
 })
 
-test('OpenAI-compatible streams retain reasoning without guessing custom-gateway sampling extensions', async () => {
+test('OpenAI-compatible streams retain reasoning, and a local gateway receives the full sampling', async () => {
   let payload: Record<string, unknown> | undefined
   const client = oaiClient('openai', 'http://localhost:11556/v1/', async (_input, init) => {
     payload = JSON.parse(String(init?.body)) as Record<string, unknown>
@@ -127,11 +127,9 @@ test('OpenAI-compatible streams retain reasoning without guessing custom-gateway
   expect(payload).toEqual({
     model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'Hello' }], stream: true,
     temperature: 0.5, max_tokens: 4_096, top_p: 0.8, frequency_penalty: 0.4, presence_penalty: 0.3,
+    top_k: 20, min_p: 0.05, repetition_penalty: 1.15,
     stop: ['END'], chat_template_kwargs: { enable_thinking: true }, stream_options: { include_usage: true },
   })
-  expect(payload).not.toHaveProperty('top_k')
-  expect(payload).not.toHaveProperty('min_p')
-  expect(payload).not.toHaveProperty('repetition_penalty')
   expect(events).toEqual([{ thinking: 'Inspect the request first.' }, { content: 'Final answer.', finishReason: 'stop' }])
 })
 

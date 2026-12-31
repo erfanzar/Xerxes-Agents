@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { mergePersistedSubagentSnapshots } from '../agents/subagentPersistence.js'
+import { hasSessionStart, withSessionStart } from '../context/sessionStart.js'
 import { errorMessage } from '../core/parse.js'
 import type { SubagentTurnCoordinator } from '../daemon/subagentCoordinator.js'
 import { formatSubagentResults } from '../daemon/turnRunner.js'
@@ -13,6 +14,7 @@ import type { SpawnedAgentSnapshot } from '../operators/subagents.js'
 import { runCascadingTurn, type CascadeStep, type CascadingTurnOptions } from '../runtime/cascade.js'
 import { EditFeedback } from '../runtime/editFeedback.js'
 import type { ReplyBudget } from '../runtime/replyBudget.js'
+import { localDay } from '../runtime/leanPrompt.js'
 import { renderFindings } from '../runtime/resultChecks.js'
 import type { RunSafety } from '../runtime/runSafety.js'
 import { withActiveSession } from '../runtime/sessionContext.js'
@@ -29,13 +31,15 @@ import type { AcpEventEmitter, AcpModelInfo, AcpPromptRequest } from './types.js
 export interface AcpAgentRunnerOptions {
   readonly agentId?: string; readonly cascadeFor?: (sessionId: string, cwd: string) => Pick<CascadingTurnOptions, 'hooks'> | undefined
   readonly createEditFeedback?: (cwd: string) => EditFeedback; readonly defaultPermissionMode?: PermissionMode
+  /** Git state for a session's start snapshot; without it the runner adds no snapshot. */
+  readonly gitInfoForCwd?: (cwd: string) => Promise<string>
   readonly hookRunnerForCwd?: (cwd: string) => HookRunner | undefined; readonly llm: LlmClient
   readonly maxNetworkRetries?: number; readonly maxTokens?: number; readonly model: string
   readonly modelListProvider?: () => readonly AcpModelInfo[]; readonly policy?: ToolPolicy
   readonly recoverEngineFor?: (model: string) => RecoverEngine | undefined; readonly replyBudgetFor?: (model: string) => ReplyBudget | null
   readonly runSafetyFor?: (sessionId: string, cwd: string) => Promise<RunSafety | undefined>
   readonly subagentCoordinator?: SubagentTurnCoordinator; readonly systemPrompt?: string; readonly temperature?: number
-  readonly toolExecutor?: ToolExecutor; readonly tools?: readonly ToolDefinition[]; readonly topK?: number; readonly topP?: number
+  readonly toolExecutor?: ToolExecutor; readonly tools?: readonly ToolDefinition[]; readonly topK?: number; readonly topP?: number; readonly minP?: number
 }
 
 interface ActivePrompt { readonly controller: AbortController; readonly emit: AcpEventEmitter; readonly session: AcpSession }
@@ -87,7 +91,7 @@ export class AcpAgentRunner {
     }
     const controller = new AbortController(), emit = request.emit ?? (() => undefined)
     this.activePrompts.set(session.sessionId, { session, controller, emit })
-    const state = this.states.get(session.sessionId) ?? createAgentState()
+    const known = this.states.get(session.sessionId), state = known ?? createAgentState()
     this.states.set(session.sessionId, state)
     const opts = this.options, model = session.modelOverride ?? opts.model
     const rawMode = session.metadata.permission_mode ?? session.metadata.permissionMode
@@ -100,6 +104,7 @@ export class AcpAgentRunner {
     const feedback = opts.createEditFeedback?.(session.cwd)
     const executor = opts.toolExecutor && feedback ? feedback.wrap(opts.toolExecutor) : opts.toolExecutor
     const hookRunner = opts.hookRunnerForCwd?.(session.cwd)
+    if (!known) hookRunner?.startSession(session.sessionId, { cwd: session.cwd, resumed: false })
 
     try {
       const permissionBroker: PermissionBroker = {
@@ -123,12 +128,14 @@ export class AcpAgentRunner {
         ]
         if (lines.length) cascadeReports.push(`\n\n${lines.join('\n')}\n\n`)
       }
+      const git = opts.gitInfoForCwd && !hasSessionStart(state.messages) ? await opts.gitInfoForCwd(session.cwd).catch(() => '') : ''
+      const userMessage = opts.gitInfoForCwd ? withSessionStart(request.text, state.messages, localDay(new Date()), git) : request.text
       const turnReq: Parameters<typeof runTurn>[0] = {
-        model, state, userMessage: request.text, sessionId: session.sessionId, permissionMode,
+        model, state, userMessage, ...(userMessage === request.text ? {} : { userDisplayText: request.text }), sessionId: session.sessionId, permissionMode,
         ...(opts.agentId ? { agentId: opts.agentId } : {}), ...(opts.maxTokens !== undefined ? { maxTokens: opts.maxTokens } : {}),
         ...(opts.systemPrompt ? { systemPrompt: opts.systemPrompt } : {}), ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
         ...(opts.tools ? { tools: opts.tools } : {}), ...(opts.topK !== undefined ? { topK: opts.topK } : {}),
-        ...(opts.topP !== undefined ? { topP: opts.topP } : {}), ...(opts.replyBudgetFor ? { replyBudget: opts.replyBudgetFor(model) } : {}),
+        ...(opts.topP !== undefined ? { topP: opts.topP } : {}), ...(opts.minP !== undefined ? { minP: opts.minP } : {}), ...(opts.replyBudgetFor ? { replyBudget: opts.replyBudgetFor(model) } : {}),
       }
       const turnDeps: Parameters<typeof runTurn>[1] = {
         llm: opts.llm, permissionBroker,

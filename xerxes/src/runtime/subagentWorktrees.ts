@@ -1,7 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { lstat, mkdir, readdir, realpath, unlink } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm, unlink } from 'node:fs/promises'
+import { devNull, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
 import type { SubagentWorktree, SubagentWorktreePort } from '../agents/subagentManager.js'
@@ -33,7 +34,7 @@ export interface AgentWorkspaceApplyCheck { readonly destinationState?: string; 
 export interface ManagedAgentWorktrees extends SubagentWorktreePort {
   list(after?: string): Promise<{ records: readonly AgentWorkspaceRecord[]; next?: string }>
   inspect(id: string): Promise<AgentWorkspaceReview>
-  checkApply(id: string, reviewId: string): Promise<AgentWorkspaceApplyCheck>
+  checkApply(id: string, reviewId: string, options?: { requireOriginal: boolean }): Promise<AgentWorkspaceApplyCheck>
   apply(id: string, reviewId: string, destinationState: string): Promise<WorkspaceApplyResult>
   recoverIntegration(id: string): ReturnType<typeof recoverWorkspaceApply>
   integrations(after?: string): ReturnType<typeof listWorkspaceIntegrations>
@@ -57,12 +58,27 @@ async function collectBounded(stream: ReadableStream<Uint8Array>): Promise<strin
   } finally { reader.releaseLock() }
 }
 
-/** Git-only isolation adapter. No shared-checkout fallback and no automatic commits. */
-export function nativeSubagentWorktrees(repository: string, options: { setupConfigPath?: string; setupPolicy?: 'configured' | 'disabled' } = {}): ManagedAgentWorktrees {
-  const cwd = resolve(repository)
-  const gitEnv = sanitizedGitEnv(Bun.env, { GIT_OPTIONAL_LOCKS: '0' })
+interface WorktreeOptions { setupConfigPath?: string; setupPolicy?: 'configured' | 'disabled' }
+type FrozenStart = Pick<Ownership, 'id' | 'taskId' | 'base' | 'snapshotTree'>
 
-  const git = async (args: readonly string[], directory = cwd, environment: Record<string, string> = {}, raw = false, signal?: AbortSignal): Promise<string> => {
+/** Git-only isolation adapter. No shared-checkout fallback and no automatic commits. */
+export function nativeSubagentWorktrees(repository: string, options: WorktreeOptions = {}): ManagedAgentWorktrees {
+  return worktreeHost(repository, options).service
+}
+
+/** A trusted offline callback gets a path only. No managed branch, setup, review or Apply record. */
+export function withAgentReplayWorktree<T>(repository: string, start: FrozenStart, signal: AbortSignal, use: (path: string) => Promise<T>): Promise<T> {
+  return worktreeHost(repository, { setupPolicy: 'disabled' }, signal).replay(start, use)
+}
+
+function worktreeHost(repository: string, options: WorktreeOptions, replaySignal?: AbortSignal) {
+  const cwd = resolve(repository)
+  const gitEnv = replaySignal ? sanitizedGitEnv({ PATH: Bun.env.PATH, SystemRoot: Bun.env.SystemRoot }, {
+    GIT_OPTIONAL_LOCKS: '0', GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_ATTR_NOSYSTEM: '1',
+  }) : sanitizedGitEnv(Bun.env, { GIT_OPTIONAL_LOCKS: '0' })
+
+  const git = async (args: readonly string[], directory = cwd, environment: Record<string, string> = {}, raw = false, signal = replaySignal): Promise<string> => {
     signal?.throwIfAborted()
     const proc = Bun.spawn(['git', ...GIT_NO_HOOKS_ARGS, ...args], { cwd: directory, env: { ...gitEnv, ...environment }, stdout: 'pipe', stderr: 'pipe', signal: withDeadline(signal) })
     let result: [number, string, string]
@@ -94,6 +110,39 @@ export function nativeSubagentWorktrees(repository: string, options: { setupConf
     if (record.snapshotTree !== undefined && (typeof record.snapshotTree !== 'string' || !SHA_RE.test(record.snapshotTree))) throw new Error('Invalid captured workspace tree')
     if (await realpath(tree.path) !== tree.path || await git(['rev-parse', '--show-toplevel'], tree.path) !== tree.path || await git(['branch', '--show-current'], tree.path) !== tree.branch) throw new Error('Agent worktree identity changed; preserve it for review')
     return { record: record as Ownership, manifest }
+  }
+
+  const replay = async <T>(start: FrozenStart, use: (path: string) => Promise<T>): Promise<T> => {
+    if (!replaySignal || !UUID_RE.test(start.id)) throw new Error('Invalid replay workspace')
+    const root = await storage(false), tree = treeFor(root, start.id)
+    const verify = async () => {
+      const { record } = await ownership(tree)
+      if (record.taskId !== start.taskId || record.base !== start.base || record.snapshotTree !== start.snapshotTree
+        || await git(['rev-parse', 'HEAD'], tree.path) !== start.base
+        || await realpath(await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], tree.path)) !== dirname(root)) {
+        throw new Error('Original workspace or captured start changed')
+      }
+    }
+    await verify()
+    // A private Git worktree with its own config, HEAD, index and refs. Only immutable
+    // objects are borrowed, never owner filters, setup, remotes, logs or live files.
+    const objects = join(dirname(root), 'objects')
+    if (/[\r\n]/.test(objects) || await realpath(objects) !== objects) throw new Error('Invalid replay object directory')
+    const path = await mkdtemp(join(tmpdir(), 'xerxes-replay-'))
+    try {
+      const format = start.base.length === 40 ? 'sha1' : 'sha256'
+      await git(['init', '--template=', `--object-format=${format}`], path)
+      await Bun.write(join(path, '.git/objects/info/alternates'), `${objects}\n`, { mode: 0o600 })
+      if (await git(['cat-file', '-t', start.base], path) !== 'commit' || (start.snapshotTree !== undefined
+        && (start.snapshotTree.length !== start.base.length || await git(['cat-file', '-t', start.snapshotTree], path) !== 'tree'))) {
+        throw new Error('Missing frozen replay objects')
+      }
+      await git(['update-ref', '--no-deref', 'HEAD', start.base], path)
+      await git(['read-tree', '--reset', '-u', start.snapshotTree ?? start.base], path)
+      await verify()
+      replaySignal.throwIfAborted()
+      return await use(path)
+    } finally { await rm(path, { recursive: true, force: true }) }
   }
 
   const clean = async (tree: SubagentWorktree, record: Ownership): Promise<boolean> =>
@@ -138,7 +187,7 @@ export function nativeSubagentWorktrees(repository: string, options: { setupConf
       return { id, reviewId, taskId: record.taskId, ...tree, base: record.base, ...(record.snapshotTree ? { snapshotTree: record.snapshotTree } : {}), ...(setup === undefined ? {} : { setup }), head, status, diff }
     },
 
-    async checkApply(id, reviewId) {
+    async checkApply(id, reviewId, options) {
       if (!SHA256_RE.test(reviewId)) throw new Error('Refresh the workspace review before checking integration')
       const review = await service.inspect(id)
       if (review.reviewId !== reviewId) throw new Error('Agent changes changed since review; refresh before checking integration')
@@ -152,6 +201,17 @@ export function nativeSubagentWorktrees(repository: string, options: { setupConf
         try {
           await git(['apply', '--check', '--whitespace=nowarn', patch], destination)
           const snap = await inspectDestination(git, destination, patch)
+          if (options?.requireOriginal) {
+            // A clean `apply --check` can still merge untested edits outside a
+            // hunk. Compare the touched files against the actual dirty start,
+            // never the owner's index. New paths already passed apply --check.
+            // A commit made meanwhile is fine: only the touched files' content matters.
+            const index = `${patch}.index`, env = { GIT_INDEX_FILE: index }
+            try {
+              await git(['read-tree', review.snapshotTree ?? review.base], destination, env)
+              await git(['--literal-pathspecs', 'diff', '--quiet', '--no-ext-diff', '--no-textconv', '--', ...snap.paths], destination, env)
+            } finally { await unlinkQuiet(index) }
+          }
           return { ...base, destinationHead: snap.head, destinationState: snap.state, canApply: true }
         } catch (error) { return { ...base, canApply: false, error: errorMessage(error) } }
       } finally { await unlinkQuiet(patch) }
@@ -220,5 +280,5 @@ export function nativeSubagentWorktrees(repository: string, options: { setupConf
       await unlink(manifest)
     },
   }
-  return service
+  return { service, replay }
 }

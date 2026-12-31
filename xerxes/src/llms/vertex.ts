@@ -5,7 +5,7 @@ import { createSign } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { screenshotParts } from '../context/screenshotSuperseder.js'
-import { ConfigurationError, ProviderError } from '../core/errors.js'
+import { ConfigurationError, ProviderError, StreamTruncatedError } from '../core/errors.js'
 import { finiteNumber, isRecord, optionalString } from '../core/parse.js'
 import { messageText, type ChatMessage, type ContentPart } from '../types/messages.js'
 import { parseToolArguments, type JsonObject, type ToolCall } from '../types/toolCalls.js'
@@ -69,6 +69,7 @@ interface VertexPayload {
   tools?: { functionDeclarations: Record<string, unknown>[] }[]
 }
 interface VertexChunk {
+  promptFeedback?: { blockReason?: string }
   candidates?: {
     content?: { parts?: { functionCall?: { args?: unknown; id?: string; name?: string }; text?: string; thought?: boolean; thoughtSignature?: string }[] }
     finishReason?: string
@@ -351,13 +352,14 @@ export class GoogleVertexClient implements LlmClient {
 
   async *stream(request: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
     const response = await requestVertex(request, this.options, true, signal)
-    if (!response.body) throw new ProviderError('google-vertex', 'streamGenerateContent returned no response body')
+    if (!response.body) throw new StreamTruncatedError('google-vertex', 'streamGenerateContent returned no response body')
     const pending = new Map<string, ToolCall>()
     let seq = 0, rawFinish: string | undefined, usage: TokenUsage | undefined
-    for await (const data of internalSseData(response.body)) {
+    for await (const data of internalSseData(response.body, signal)) {
       if (data === '[DONE]') break
       let chunk: VertexChunk
       try { chunk = JSON.parse(data) as VertexChunk } catch { throw new ProviderError('google-vertex', 'streamGenerateContent produced a malformed SSE event') }
+      if (chunk.promptFeedback?.blockReason) throw new ProviderError('google-vertex', 'Provider blocked the prompt')
       const candidate = chunk.candidates?.[0]
       for (const part of candidate?.content?.parts ?? []) {
         const sig = isValidThoughtSignature(part.thoughtSignature) ? part.thoughtSignature : undefined
@@ -373,9 +375,11 @@ export class GoogleVertexClient implements LlmClient {
       if (candidate?.finishReason) { throwOnFatalFinish(candidate.finishReason); rawFinish = candidate.finishReason }
       if (chunk.usageMetadata) usage = vertexUsage(chunk.usageMetadata)
     }
+    if (!rawFinish) throw new StreamTruncatedError('google-vertex', 'stream ended before a finish reason')
     const finish = mapFinishReason(rawFinish, pending.size > 0)
+    if (!finish) throw new ProviderError('google-vertex', 'Provider returned an unknown finish reason')
     if (pending.size) yield { toolCalls: [...pending.values()] }
     if (usage) yield { usage }
-    if (finish) yield { finishReason: finish }
+    yield { finishReason: finish }
   }
 }

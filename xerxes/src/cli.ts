@@ -295,7 +295,7 @@ function buildDaemonRuntime(
       const owned = [...s.subagentHosts.values()].flatMap(h => h.managerPort.listHandles().filter(snap => snap.sourceAgentId === session.id))
       if (owned.length) mergePersistedSubagentSnapshots(session.metadata, owned)
     },
-    turnRunnerFactory: s.runnerFactory, hookRunnerForSession: session => s.hooksForWorkspace(session.cwd),
+    turnRunnerFactory: s.runnerFactory, hookRunnerForSession: session => s.hooksForWorkspace(session.cwd), reloadHooks: () => s.hooksForWorkspace.reload(),
     ...(interactions ? { interactions } : {}),
   })
   return runtime

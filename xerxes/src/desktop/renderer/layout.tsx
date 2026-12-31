@@ -6,6 +6,8 @@ import type { RailPanel } from './railTabs.js'
 
 export interface PanelLayout {
   sidebarWidth: number; reviewListWidth?: number; inspectorWidth: number; sidebarHidden: boolean
+  /** Width of the conversation beside the work sheet, and whether the full thread list is docked. */
+  conversationWidth?: number; threadsOpen?: boolean
   panelWidths: Readonly<Partial<Record<RailPanel, number>>>
 }
 const defaults: PanelLayout = { sidebarWidth: 272, inspectorWidth: 340, sidebarHidden: false, panelWidths: {} }
@@ -43,6 +45,8 @@ export function parsePanelLayout(value: unknown): PanelLayout {
   const listWidth = rec.reviewListWidth
   return {
     ...(typeof listWidth === 'number' && Number.isFinite(listWidth) ? { reviewListWidth: clamp(listWidth, REVIEW_LIST_SIZE.width, REVIEW_LIST_SIZE.min, PANEL_MAX) } : {}),
+    ...(typeof rec.conversationWidth === 'number' && Number.isFinite(rec.conversationWidth) ? { conversationWidth: clamp(rec.conversationWidth, 448, 360, PANEL_MAX) } : {}),
+    ...(rec.threadsOpen === true ? { threadsOpen: true } : {}),
     sidebarWidth: clamp(rec.sidebarWidth, 272, 180, 360), inspectorWidth: clamp(rec.inspectorWidth, 340, 260, PANEL_MAX),
     sidebarHidden: rec.sidebarHidden === true, panelWidths,
   }

@@ -3,12 +3,14 @@
 
 import { expect, test } from "bun:test";
 import { mkdtemp } from "node:fs/promises";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { AcpTurnTranscriptRecorder, DaemonServer, projectedHistoryPage } from "../src/daemon/server.js";
 import type { DaemonSession } from "../src/daemon/runtime.js";
 import { summarizeTranscriptRepair } from "../src/session/resumeRepair.js";
+import { waitUntil } from "./support/tempWorkspace.js";
 
 class FakeSocket {
   destroyed = false;
@@ -131,4 +133,38 @@ test("projectedHistoryPage bounds massive diffs, object tool arguments, and cont
   } as unknown as DaemonSession;
   const page = projectedHistoryPage(session, 100); const wireBytes = Buffer.byteLength(JSON.stringify(page), "utf8")
   expect(page.actions.length).toBeGreaterThan(0); expect(wireBytes).toBeLessThan(4 * 1024 * 1024)
+});
+
+async function socketServer() {
+  const directory = await mkdtemp(join(tmpdir(), "xerxes-socket-drop-")), socketPath = join(directory, "daemon.sock");
+  const server = new DaemonServer({ socketPath }), open = (server as unknown as { connections: Set<{ send(frame: object): void }> }).connections;
+  await server.start();
+  const client = async () => {
+    const socket = connect({ path: socketPath, allowHalfOpen: true }); socket.on("error", () => {});
+    await new Promise<void>(done => socket.once("connect", () => done())); await waitUntil(() => open.size === 1);
+    return { socket, connection: [...open][0]! };
+  };
+  return { server, open, client };
+}
+
+test("a client that vanishes while the daemon is still sending is released", async () => {
+  const { server, open, client } = await socketServer();
+  try {
+    for (const size of [10, 2_000_000]) {
+      const { socket, connection } = await client();
+      socket.destroy(); connection.send({ late: "x".repeat(size) });
+      await waitUntil(() => open.size === 0);
+    }
+  } finally { await server.stop(); }
+});
+
+// A half-closed client on Bun 1.3 never receives the reply, whatever the daemon does.
+test.skipIf(Bun.semver.satisfies(Bun.version, "<1.4.0"))("a client that only finished sending still gets a long reply", async () => {
+  const { server, open, client } = await socketServer(), long = "x".repeat(2_000_000);
+  try {
+    const { socket, connection } = await client(); let received = 0;
+    connection.send({ long }); socket.end(); await Bun.sleep(50);
+    socket.on("data", chunk => { received += chunk.length; });
+    await waitUntil(() => open.size === 0 && received > long.length);
+  } finally { await server.stop(); }
 });

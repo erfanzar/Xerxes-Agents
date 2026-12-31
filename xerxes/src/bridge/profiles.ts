@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import { ValidationError } from '../core/errors.js'
 import { xerxesHome } from '../daemon/paths.js'
 import type { DataTrust } from '../security/boundaryTypes.js'
-import { modelsDev, reportedModelCapability, type LiveCost, type LiveReasoning } from '../llms/modelsDev.js'
+import { modelsDev, reportDynamicTools, reportedModelCapability, reportImageInput, type LiveCost, type LiveReasoning } from '../llms/modelsDev.js'
 import { modelCard } from '../llms/modelCards.js'
 
 export const CLAUDE_CODE_PROFILE_NAME = 'claude-code'
@@ -27,6 +27,8 @@ export interface ProviderModelCapabilities {
   readonly context_limit?: number; readonly max_output_tokens?: number; readonly display_name?: string
   /** What the server's model list states; absent means unknown. */
   readonly image_input?: boolean
+  /** The server reads tool definitions sent mid-conversation, so loading a tool keeps its cached prompt. */
+  readonly dynamic_tools?: boolean
   readonly reasoning?: { readonly supported: boolean; readonly can_disable: boolean; readonly efforts: readonly string[]; readonly default_effort?: string }
   readonly cost?: { readonly input?: number; readonly output?: number; readonly cache_read?: number; readonly cache_write?: number }
 }
@@ -53,7 +55,9 @@ export interface ProfileImportOutcome {
   readonly imported: readonly string[]; readonly updated: readonly string[]
   readonly skipped: readonly { readonly name: string; readonly reason: string }[]
 }
-interface ProfilesDocument { active: string | null; profiles: Record<string, ProviderProfile> }
+/** The model a person picked last in a chat. It can belong to another profile than the active one. */
+export interface LastModel { readonly profile: string; readonly model: string }
+interface ProfilesDocument { active: string | null; last?: LastModel; profiles: Record<string, ProviderProfile> }
 
 const DATA_TRUSTS: readonly DataTrust[] = ['local', 'cloud']
 const PROMPT_PROFILES: readonly ProfilePromptProfile[] = ['lean', 'full']
@@ -123,7 +127,7 @@ export class ProfileStore {
       ...(responsesApi === undefined ? {} : { responses_api: responsesApi }),
     }
     doc.profiles[name] = profile
-    if (input.setActive ?? true) doc.active = name
+    if (input.setActive ?? true) { doc.active = name; delete doc.last }
     this.write(doc)
     return profile
   }
@@ -146,6 +150,7 @@ export class ProfileStore {
     if (!profile) return undefined
     const updated = { ...profile, model }
     doc.profiles[active] = updated
+    delete doc.last
     this.write(doc)
     return updated
   }
@@ -185,6 +190,7 @@ export class ProfileStore {
     if (!Object.hasOwn(doc.profiles, canonical)) return false
     delete doc.profiles[canonical]
     if (doc.active === canonical) doc.active = null
+    if (doc.last?.profile === canonical) delete doc.last
     this.write(doc)
     return true
   }
@@ -194,8 +200,21 @@ export class ProfileStore {
     const doc = this.load()
     if (!Object.hasOwn(this.merged(doc), canonical)) return false
     doc.active = canonical
+    delete doc.last
     this.write(doc)
     return true
+  }
+
+  /** The newest choice wins, so choosing a new active provider or its model clears this. */
+  lastModel(): LastModel | undefined {
+    const doc = this.load()
+    return doc.last && Object.hasOwn(this.merged(doc), doc.last.profile) ? doc.last : undefined
+  }
+
+  rememberModel(profile: string, model: string): void {
+    const doc = this.load()
+    if (doc.last?.profile === profile && doc.last.model === model || !Object.hasOwn(this.merged(doc), profile)) return
+    this.write({ ...doc, last: { profile, model } })
   }
 
   activeIsExplicit(): boolean { return this.chosenActive() !== undefined }
@@ -240,7 +259,9 @@ export class ProfileStore {
           if (!Object.hasOwn(profiles, CLAUDE_CODE_PROFILE_NAME)) profiles[CLAUDE_CODE_PROFILE_NAME] = { ...legacy, name: CLAUDE_CODE_PROFILE_NAME }
         }
         const active = typeof parsed.active === 'string' ? parsed.active : null
-        return { active: renamed && active === LEGACY_CLAUDE_CODE_PROFILE_NAME ? CLAUDE_CODE_PROFILE_NAME : active, profiles }
+        const last = isRecord(parsed.last) && typeof parsed.last.profile === 'string' && typeof parsed.last.model === 'string' && parsed.last.model
+          ? { profile: canonicalProfileName(parsed.last.profile), model: parsed.last.model } : undefined
+        return { ...(last ? { last } : {}), active: renamed && active === LEGACY_CLAUDE_CODE_PROFILE_NAME ? CLAUDE_CODE_PROFILE_NAME : active, profiles }
       }
     } catch { /* corrupt/missing stores start empty */ }
     return { active: null, profiles: Object.create(null) }
@@ -261,6 +282,16 @@ export class ProfileStore {
   }
 }
 
+/** Restore what each server's model list said, so the first request after a restart is built like the ones before it. */
+export function reportStoredServerFlags(profiles: readonly ProviderProfile[]): void {
+  for (const profile of profiles) {
+    for (const [model, stored] of Object.entries(profile.model_capabilities ?? {})) {
+      if (stored.image_input !== undefined) reportImageInput(profile.base_url, model, stored.image_input)
+      if (stored.dynamic_tools !== undefined) reportDynamicTools(profile.base_url, model, stored.dynamic_tools)
+    }
+  }
+}
+
 function parseCapabilitiesMap(rawMap: Readonly<Record<string, unknown>>, rejectAnyNonEmptyInvalid: boolean): Record<string, ProviderModelCapabilities> {
   const result: Record<string, ProviderModelCapabilities> = Object.create(null)
   for (const [model, raw] of Object.entries(rawMap)) {
@@ -270,12 +301,13 @@ function parseCapabilitiesMap(rawMap: Readonly<Record<string, unknown>>, rejectA
     const dn = typeof raw.display_name === 'string' && raw.display_name.trim() ? raw.display_name.trim() : undefined
     const reasoning = storedReasoning(raw.reasoning), cost = storedCost(raw.cost)
     const image = typeof raw.image_input === 'boolean' ? raw.image_input : undefined
+    const dynamicTools = typeof raw.dynamic_tools === 'boolean' ? raw.dynamic_tools : undefined
     const invalidOnly = rejectAnyNonEmptyInvalid ? Object.keys(raw).length > 0 : raw.context_limit !== undefined || raw.max_output_tokens !== undefined
-    if (invalidOnly && cl === undefined && mo === undefined && !dn && !reasoning && !cost && image === undefined) continue
+    if (invalidOnly && cl === undefined && mo === undefined && !dn && !reasoning && !cost && image === undefined && dynamicTools === undefined) continue
     result[id] = {
       ...(cl === undefined ? {} : { context_limit: cl }), ...(mo === undefined ? {} : { max_output_tokens: mo }),
       ...(dn ? { display_name: dn } : {}), ...(reasoning ? { reasoning } : {}), ...(cost ? { cost } : {}),
-      ...(image === undefined ? {} : { image_input: image }),
+      ...(image === undefined ? {} : { image_input: image }), ...(dynamicTools === undefined ? {} : { dynamic_tools: dynamicTools }),
     }
   }
   return result

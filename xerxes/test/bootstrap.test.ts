@@ -51,8 +51,10 @@ test('bootstrap assembles safe context and registers real commands and tools thr
   expect(result.registry.toolCount).toBe(1)
   expect(result.registry.getCommand('custom')?.handler).toBeDefined()
   expect(result.registry.getTool('sample_tool')?.description).toBe('A test tool')
-  for (const s of ['# Tools available this turn\n- sample_tool', 'Branch: main', '[Global XERXES.md]', '[BLOCKED: Project XERXES.md: /workspace/project/XERXES.md prompt_injection]', '[Project AGENTS.md: /workspace/project/AGENTS.md]', 'Use Bun and keep TypeScript strict.', '# Project Agent Workspace', 'Keep test fixtures deterministic.']) expect(result.systemPrompt).toContain(s)
-  for (const s of ['Input JSON schema:', 'apply_patch', 'write_stdin']) expect(result.systemPrompt).not.toContain(s)
+  for (const s of ['# Tools available this turn\n- sample_tool', '[Global XERXES.md]', '[BLOCKED: Project XERXES.md: /workspace/project/XERXES.md prompt_injection]', '[Project AGENTS.md: /workspace/project/AGENTS.md]', 'Use Bun and keep TypeScript strict.', '# Project Agent Workspace', 'Keep test fixtures deterministic.']) expect(result.systemPrompt).toContain(s)
+  // Per-chat state goes in the first user message, so the system prompt is the same for every chat.
+  for (const s of ['- Date: 2026-07-13 Monday', 'Branch: main']) expect(result.sessionStart).toContain(s)
+  for (const s of ['Input JSON schema:', 'apply_patch', 'write_stdin', '2026-07-13', 'Branch: main']) expect(result.systemPrompt).not.toContain(s)
   expect(result.asMarkdown()).toContain('Status: OK')
 })
 
@@ -105,7 +107,7 @@ test('Git bootstrap probes run concurrently and bound large status output with a
 
 test('system-prompt rendering is deterministic from an explicit context snapshot', () => {
   const prompt = buildBootstrapSystemPrompt({ cwd: '/workspace', date: '2026-07-13 Monday', model: 'model', platform: 'darwin' }, 'extra')
-  for (const s of ['- Date: 2026-07-13 Monday', '- CWD: /workspace', 'extra', '# Tools available this turn\n- None. Do not emit or simulate tool calls.']) expect(prompt).toContain(s)
+  for (const s of ['- CWD: /workspace', 'extra', '# Tools available this turn\n- None. Do not emit or simulate tool calls.']) expect(prompt).toContain(s)
   expect(prompt).not.toContain('apply_patch'); expect(prompt).not.toContain('SkillTool')
 })
 

@@ -444,6 +444,7 @@ test('objective mode feeds premature text-only stops back into the loop until ve
   expect(events.filter(event => event.type === 'text').map(event => event.text)).toEqual([
     'I need to investigate more.',
     '\n[Objective gate: no verified completion or concrete blocker evidence. Continuing.]',
+    '\n\n',
     'All tests pass.',
   ])
   expect(client.requests[1]?.messages.some(message => (

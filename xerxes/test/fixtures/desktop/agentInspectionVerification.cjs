@@ -13,9 +13,7 @@ const openOutputFold=async()=>{
 };
 (async()=>{require(out+'/main.cjs');await app.whenReady();await delay(1200);win=BrowserWindow.getAllWindows()[0];wc=win.webContents;
 wc.send('fixture','Work monitor');await delay(400);
-await run('document.querySelector(\'button[aria-label="Views"]\').click()');
-await until('Boolean(document.querySelector(\'[data-surface="activity"]\'))');
-await run('document.querySelector(\'[data-surface="activity"]\').click()');
+await run('Array.from(document.querySelectorAll(".desktop-rail__tabmain,.work-links__item")).find(el => el.textContent.trim() === "Activity").click()');
 await until('document.querySelectorAll("[aria-label=\\"Agents\\"] .railrow[data-state=\\"working\\"]").length===3');
 await until('document.querySelectorAll("button.acard__row").length===3');
 await run('document.querySelector("button.acard__row").click()');

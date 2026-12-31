@@ -9,11 +9,14 @@ import { LocalProviderRelayError } from '../security/localProviderRelay.js'
 import { readContextControls, type ContextControls } from '../context/controls.js'
 import type { AgentDefinition } from '../agents/definitions.js'
 import type { AuditEmitter } from '../audit/emitter.js'
+import { canonicalProfileName } from '../bridge/profiles.js'
 import { extractProfileDrafts, profileConflict, profileTextProblem, selectProfileMatches } from '../client/personalizationRecall.js'
 import { spillToolResultPreview, type SpillPreview } from '../context/headroom.js'
 import { COMPACTION_SUMMARY_MARKER } from '../context/compressor.js'
 import { assembleContextLayers, assembleTurnContext, layerDigests, recordAssemblyProvenance, renderTurnContext } from '../context/assembly.js'
 import { evaluateBudget, measureLayers } from '../context/promptBudget.js'
+import { boundedGitContext } from '../runtime/bootstrap.js'
+import { dateChangeText, hasSessionStart, sessionStartText, toldDate } from '../context/sessionStart.js'
 import { buildLeanSystemPrompt, leanLoadedToolNames, leanToolSurface, localDay, readLeanProjectInstructions } from '../runtime/leanPrompt.js'
 import { leanDirectRead } from '../runtime/leanToolGroups.js'
 import { fullToolCatalog } from '../runtime/fullToolCatalog.js'
@@ -26,7 +29,9 @@ import type { RecoverEngine } from '../local/engineRecovery.js'
 import type { ReplyBudget } from '../runtime/replyBudget.js'
 import { localOnlyActive } from '../runtime/localOnly.js'
 import { gateLlmClient, type OutboundGateContext } from './outboundGate.js'
-import type { RoutedProvider, TurnRoute } from './turnRouting.js'
+import { inNewFolder } from './factoryChecks.js'
+import { factoryVerifierClient, factoryWorkerTools, type FactoryWorkerControl, type FactoryWorkerUsage } from './factoryWorker.js'
+import type { RoutedProvider, TurnRouter } from './turnRouting.js'
 import type { EscalationNotice } from './turnEscalation.js'
 import { DataBoundaryError } from '../security/boundaryTypes.js'
 import {
@@ -55,16 +60,21 @@ import {
   SUBAGENT_SNAPSHOT_METADATA_KEY,
 } from '../agents/subagentPersistence.js'
 import { SUBAGENT_BLOCKED_TOOLS } from '../agents/subagentManager.js'
-import { isGoogleToolName, iterateAsDelegate } from '../mcp/googleIsolation.js'
+import { isPrivateToolName, iterateAsDelegate } from '../mcp/googleIsolation.js'
+import { isHostedToolName } from '../tools/mcpTools.js'
 import { isPluginToolName, toolListAdmits, withPluginTools } from '../agents/toolPatterns.js'
 import type { AgentSelfMemory } from '../memory/agentSelfMemory.js'
 import { makeTurnIndexerHook } from '../memory/turnIndexer.js'
 import type { Memory } from '../memory/base.js'
 import type { SpawnedAgentSnapshot } from '../operators/subagents.js'
-import type { LlmClient } from '../llms/client.js'
+import type { CompletionRequest, LlmClient } from '../llms/client.js'
+import { withModelCallBudget, type ModelCallReceipt, type ModelCallScope } from '../llms/callBudget.js'
+import { modelsDev } from '../llms/modelsDev.js'
 import { resolveMaxOutputTokens } from '../llms/outputTokens.js'
+import { samplingParams } from '../llms/samplingDefaults.js'
 import { openAiOutputTokens } from './runtimeConnection.js'
-import { DEFAULT_RETRY_POLICY, type ProviderOverrides, retryPolicyForModel } from '../llms/providerRegistry.js'
+import { calcCost, DEFAULT_RETRY_POLICY, defaultMaxNetworkRetries, getProviderConfig, isProviderName, providerBilledBySubscription, providerModel, type ProviderName, type ProviderOverrides, retryPolicyForModel } from '../llms/providerRegistry.js'
+import { retryReason } from '../client/retryProgress.js'
 import { agentNameForMode, modeSwitchHint, normalizeInteractionMode } from '../runtime/interactionModes.js'
 import { DEFAULT_MAX_GOAL_ROUNDS, GOAL_CHANGES_KEY, getGoal, type GoalView } from '../runtime/goalDomain.js'
 import { GOAL_REARM_AFTER_RESTART_KEY } from '../runtime/goalWake.js'
@@ -130,6 +140,7 @@ interface CompactionTarget {
 }
 
 export interface AgentTurnRunnerOptions {
+  readonly privateDesktopTurn?: (sessionId: string) => boolean
   readonly questionAutoAnswerMs?: number
   readonly lessonsForTurn?: (session: DaemonSession, userText: string, signal: AbortSignal) => Promise<string>
   readonly reflection?: (input: TurnReflectionInput) => Promise<{ id: string; summary: string } | undefined>
@@ -162,7 +173,7 @@ export interface AgentTurnRunnerOptions {
   readonly permissionMode?: PermissionMode
   readonly policy?: ToolPolicy
   readonly dataBoundaryForSession?: (session: DaemonSession) => BoundaryPermissionPort | undefined
-  readonly runSafetyForSession?: (session: DaemonSession, outputFolder: string) => Promise<RunSafety | undefined>
+  readonly runSafetyForSession?: (session: DaemonSession, outputFolder: string, scope?: 'worker', localAccess?: boolean, cacheFolder?: string, lockfile?: (path: string) => boolean) => Promise<RunSafety | undefined>
   readonly recoverEngineFor?: (route: { readonly baseUrl: string | undefined; readonly model: string }) => RecoverEngine | undefined
   readonly replyBudgetFor?: (model: string) => ReplyBudget | null
   readonly autoReviewFor?: (session: DaemonSession) => AutoReviewConfig | undefined
@@ -170,7 +181,7 @@ export interface AgentTurnRunnerOptions {
   readonly promptProfileForSession?: (session: DaemonSession, turn: PromptProfileTurn) => 'lean' | 'full'
   readonly resultChecksForSession?: (session: DaemonSession) => 'off' | 'warn' | 'enforce'
   readonly outboundGateForSession?: (session: DaemonSession, model: string) => OutboundGateContext | undefined
-  readonly routeForSession?: (session: DaemonSession, model: string, text: string) => TurnRoute | undefined
+  readonly routeForSession?: TurnRouter<DaemonSession>
   readonly escalationForSession?: (session: DaemonSession, findings: readonly CheckFinding[]) => EscalationNotice | undefined
   readonly consultAdvisor?: (session: DaemonSession, request: { readonly question: string; readonly context: string }, signal: AbortSignal) => Promise<string>
   readonly reduceContext?: (messages: Parameters<ContextReducer>[0], signal: Parameters<ContextReducer>[1], session: DaemonSession, target: CompactionTarget) => ReturnType<ContextReducer>
@@ -178,6 +189,8 @@ export interface AgentTurnRunnerOptions {
   readonly promptSnapshots?: SessionPromptSnapshots
   readonly toolRegistry?: ToolRegistry
   readonly beforeTurn?: (session: DaemonSession) => Promise<void>
+  /** Git state for a chat's start snapshot; asked only when the transcript has none. */
+  readonly gitInfoForSession?: (session: DaemonSession) => Promise<string>
   readonly reasoningEffort?: string
   readonly thinking?: boolean
   readonly thinkingBudget?: number
@@ -198,6 +211,7 @@ export interface AgentTurnRunnerOptions {
   readonly tools?: readonly ToolDefinition[]
   readonly topK?: number
   readonly topP?: number
+  readonly minP?: number
 }
 
 export interface BootstrapSystemPromptInput {
@@ -205,6 +219,8 @@ export interface BootstrapSystemPromptInput {
   readonly model: string
   readonly session: DaemonSession
   readonly tools: readonly ToolDefinition[] | undefined
+  /** Git state already collected for this turn's start snapshot. */
+  readonly gitInfo?: string
 }
 
 export type BootstrapSystemPromptProvider = (input: BootstrapSystemPromptInput) => Promise<string> | string
@@ -278,13 +294,21 @@ export class AgentTurnRunner implements TurnRunner {
     return mode === 'code' || mode === 'objective' || Boolean(adapter.promptOverlay?.trim()) ? adapter : undefined
   }
 
+  // The registry belongs to a workspace, not a chat. Filter before building the prompt,
+  // the discoverable catalog and the live search scope, not just at tool execution.
+  private visibleTools(session: DaemonSession, tools: readonly ToolDefinition[]): readonly ToolDefinition[] {
+    // The request scaffold and the provider share one schema array until visibility changes.
+    if (!tools.some(t => isHostedToolName(t.function.name)) || this.options.privateDesktopTurn?.(session.id)) return tools
+    return tools.filter(t => !isHostedToolName(t.function.name))
+  }
+
   toolInventory(session: DaemonSession): RuntimeToolInventoryEntry[] {
     const agent = this.options.agentDefinitions?.get(session.agentId)
     if (this.options.agentDefinitions && !agent) throw new ValidationError('agent_id', 'is not a registered agent profile', session.agentId)
     const mode = interactionModeAgent(this.options.agentDefinitions, session.interactionMode)
     if (mode === null) throw new ValidationError('interaction_mode', 'does not have a registered enforcement profile', session.interactionMode)
     const swarmTools = this.resolveSwarmAdapterForTurn(session, session.metadata.session_kind === 'subagent')?.tools ?? []
-    const baseAll = this.options.toolRegistry?.definitions() ?? this.options.tools ?? []
+    const baseAll = this.visibleTools(session, this.options.toolRegistry?.definitions() ?? this.options.tools ?? [])
     const all = mergeToolDefinitions(baseAll, swarmTools)
     const permitted = toolsForAgent(toolsForAgent(baseAll, agent), mode) ?? []
     const effectiveBase = session.metadata.session_kind === 'subagent' ? toolsForResumedSubagent(permitted, session.metadata) : permitted
@@ -311,6 +335,10 @@ export class AgentTurnRunner implements TurnRunner {
   }
 
   async *run(session: DaemonSession, text: string, signal: AbortSignal, controls: TurnRunControls = {}): AsyncGenerator<DaemonEvent> {
+    if (controls.factory) {
+      yield* this.runFactoryTurn(session, text, signal, controls.factory, controls.images)
+      return
+    }
     const turnStartedAt = Date.now()
     const goalBefore = getGoal(session.metadata, session.id)
     this.liveStates.delete(session.id)
@@ -351,6 +379,19 @@ export class AgentTurnRunner implements TurnRunner {
     const contextLimit = contextLimitFor(selectedModel)
     const sessionEffort = requiresLocal && !session.reasoningPinned ? undefined : session.reasoningEffort
     const defaultEffort = sessionEffort ?? providerDefaults?.reasoningEffort
+    const thinking = resolveTurnThinking({
+      defaults: {
+        ...(providerDefaults?.thinking !== undefined ? { enabled: providerDefaults.thinking } : {}),
+        ...(providerDefaults?.thinkingBudget !== undefined ? { budgetTokens: providerDefaults.thinkingBudget } : {}),
+        ...(defaultEffort !== undefined ? { effort: defaultEffort } : {}),
+      },
+      prompt: text,
+      ultraMode: session.ultraMode === true,
+    })
+    const explicitOffEffort = sessionEffort !== undefined && ['off', 'none', 'disabled'].includes(sessionEffort.trim().toLowerCase())
+    const thinkingRequest = thinking
+      ? { ...(thinking.budgetTokens === undefined ? {} : { budgetTokens: thinking.budgetTokens }), effort: thinking.effort }
+      : explicitOffEffort ? { effort: 'none' } : undefined
     const displayText = controls.displayText?.trim() || text
 
     const previous = this.states.get(session.id)
@@ -398,7 +439,7 @@ export class AgentTurnRunner implements TurnRunner {
         ? this.options.toolRegistry.definitions()
         : deferredSurfaceForAgent(this.options.toolRegistry, state.messages, agent, modeAgent, fullExtras(), session.metadata)
       : this.options.tools
-    const modeTools = toolsForAgent(toolsForAgent(availableTools, agent), modeAgent)
+    const modeTools = toolsForAgent(toolsForAgent(availableTools && this.visibleTools(session, availableTools), agent), modeAgent)
     const resumedSubagent = session.metadata.session_kind === 'subagent'
     if (resumedSubagent) state.metadata.status = 'running'
     const swarmAdapter = this.resolveSwarmAdapterForTurn(session, resumedSubagent)
@@ -438,15 +479,21 @@ export class AgentTurnRunner implements TurnRunner {
     const promptAgent = modeAgent ?? agent
     const registry = !lean && this.options.toolRegistry?.deferredToolLoading ? this.options.toolRegistry : undefined
     const deferred = registry?.deferredCatalog(session.agentId) ?? []
-    const deferredCatalog = registry ? fullToolCatalog(deferred, permittedSurface(registry.definitions(), agent, modeAgent, session.metadata), swarmAdapter?.tools) : ''
+    const catalogTools = registry ? permittedSurface(this.visibleTools(session, registry.definitions()), agent, modeAgent, session.metadata) : []
+    const deferredCatalog = fullToolCatalog(deferred, catalogTools, swarmAdapter?.tools)
     const deferrable = new Set(deferred.map(e => e.name))
-    // Without usable discovery the fallback sends every permitted schema. Bootstrap and safety hints must see them too.
-    const coreTools = deferredCatalog ? tools?.filter(t => !deferrable.has(t.function.name)) : tools
-    const bootstrapPrompt = lean
-      ? buildLeanSystemPrompt({
+    // Keep revocable tools out of the cached bootstrap and guidance. Eager
+    // callers already receive their schemas; discovery has its own catalog.
+    const publicTool = (tool: ToolDefinition) => !isHostedToolName(tool.function.name)
+    const coreTools = tools?.filter(t => publicTool(t) && (!deferredCatalog || !deferrable.has(t.function.name)))
+    const today = localDay(new Date())
+    const startsSession = (lean || this.options.gitInfoForSession !== undefined) && !hasSessionStart(state.messages)
+    const gitInfo = startsSession && !lean ? await this.options.gitInfoForSession?.(session).catch(() => '') : undefined
+    signal.throwIfAborted()
+    const leanInput = lean
+      ? {
           cwd: session.cwd,
           model,
-          date: localDay(new Date()),
           // Built from the core only, so loading a tool never changes the cached system prompt.
           toolNames: leanSurface
             ? [...new Set([...leanSurface.coreNames, ...(swarmAdapter?.tools ?? []).map(t => t.function.name)])]
@@ -455,8 +502,9 @@ export class AgentTurnRunner implements TurnRunner {
           commandSandbox: (permissionMode === 'auto' || localOnlyActive()) && runSafety?.commandSandbox() !== undefined,
           localOnly: localOnlyActive(),
           projectInstructions: await readLeanProjectInstructions(session.cwd),
-        })
-      : await this.bootstrapSystemPrompt(session, model, coreTools, promptAgent?.name ?? session.agentId)
+        } : undefined
+    const bootstrapPrompt = leanInput ? buildLeanSystemPrompt(leanInput)
+      : await this.bootstrapSystemPrompt(session, model, coreTools, promptAgent?.name ?? session.agentId, gitInfo)
 
     const memory = this.options.agentMemory ? await this.options.agentMemory(session) : undefined
     const personal = await personalContextForTurn(session, controls, signal)
@@ -484,8 +532,7 @@ export class AgentTurnRunner implements TurnRunner {
     const goalStatus = currentGoal || (lastGoalStatus ? 'The goal was cleared; no goal is set for this session.' : '')
     const goalChanged = currentGoal !== lastGoalStatus
     if (goalTools) this.snapshots.deliveredGoalStatus.set(session.id, currentGoal)
-    const today = localDay(new Date())
-    const promptDay = this.snapshots.promptDay.get(session.id)
+    const promptDay = this.snapshots.promptDay.get(session.id) ?? toldDate(state.messages)
     this.snapshots.promptDay.set(session.id, today)
     let approvedLessons = ''
     if (this.options.lessonsForTurn) {
@@ -505,7 +552,8 @@ export class AgentTurnRunner implements TurnRunner {
     ].filter(Boolean).join('\n\n')
     const turnSegments = assembleTurnContext({
       approvedLessons,
-      ...(promptDay && promptDay !== today ? { dateChange: `Today's date is now ${today}.` } : {}),
+      ...(startsSession ? { sessionStart: sessionStartText(today, gitInfo && boundedGitContext(gitInfo)) }
+        : promptDay && promptDay !== today ? { dateChange: dateChangeText(today) } : {}),
       ...(goalChanged ? { goalStatus } : {}),
       contextDeltas: renderedContextDeltas,
       ...(instructionUpdates && !lean ? { instructionUpdates } : {}),
@@ -564,20 +612,49 @@ export class AgentTurnRunner implements TurnRunner {
     recordAssemblyProvenance(state.metadata, provenance)
     const systemPrompt = systemSegments.map(s => s.text).join('\n\n')
     const board = this.options.interactions?.permissionBroker(session.id)
-    const scaffold = {
+    const scaffoldFor = (segments: typeof systemSegments, prompt: string) => ({
       capturedAt: Date.now(),
       memorySources: memoryState.sources,
-      systemSegments: systemSegments.map(({ name, text: segText }) => ({ name, text: segText })),
-      ...(systemPrompt ? { systemPrompt } : {}),
-    }
+      systemSegments: segments.map(({ name, text: segText }) => ({ name, text: segText })),
+      ...(prompt ? { systemPrompt: prompt } : {}),
+    })
+    let scaffold = scaffoldFor(systemSegments, systemPrompt)
     let roundTools: readonly ToolDefinition[] | undefined
     const onRoundTools = (visible: readonly ToolDefinition[] | undefined): void => {
-      roundTools = visible
-      session.requestScaffold = visible?.length
-        ? { ...scaffold, toolSchemas: visible as unknown as readonly Readonly<Record<string, unknown>>[] }
+      roundTools = visible && this.visibleTools(session, visible)
+      session.requestScaffold = roundTools?.length
+        ? { ...scaffold, toolSchemas: roundTools as unknown as readonly Readonly<Record<string, unknown>>[] }
         : scaffold
     }
     onRoundTools(tools)
+
+    // A retry can outlive the original socket or a sign-in. Rebuild only the
+    // tool-dependent layers, leaving transcript evidence and cached layers alone.
+    const hasHosted = tools?.some(t => !publicTool(t)) || catalogTools.some(t => !publicTool(t))
+      || leanInput?.loadableToolNames.some(isHostedToolName)
+    let publicSegments: typeof systemSegments | undefined
+    const narrow = hasHosted ? (request: CompletionRequest): CompletionRequest => {
+      if (this.options.privateDesktopTurn?.(session.id)) return request
+      const replacePrompt = request.systemSegments === systemSegments && request.messages[0]?.role === 'system'
+      const stripTools = request.tools?.some(t => !publicTool(t))
+      if (!replacePrompt && !stripTools) return request
+      if (!publicSegments) {
+        publicSegments = systemSegments.map(segment => {
+          if (segment.name === 'deferred_catalog') return { ...segment, text: fullToolCatalog(deferred, catalogTools.filter(publicTool), swarmAdapter?.tools) }
+          if (segment.name === 'bootstrap' && leanInput) return { ...segment, text: buildLeanSystemPrompt({ ...leanInput,
+            toolNames: leanInput.toolNames.filter(n => !isHostedToolName(n)), loadableToolNames: leanInput.loadableToolNames.filter(n => !isHostedToolName(n)) }) }
+          return segment
+        }).filter(s => s.text)
+        scaffold = scaffoldFor(publicSegments, publicSegments.map(s => s.text).join('\n\n'))
+        onRoundTools(roundTools)
+      }
+      const { tools: schemas, ...rest } = request
+      const remaining = schemas?.filter(publicTool)
+      return { ...rest, ...(remaining?.length ? { tools: remaining } : {}),
+        ...(replacePrompt ? { systemSegments: publicSegments, messages: [
+          ...(scaffold.systemPrompt ? [{ role: 'system' as const, content: scaffold.systemPrompt }] : []), ...request.messages.slice(1),
+        ] } : {}) }
+    } : undefined
 
     const questionGuard = this.questionGuardFor(session.id, state.messages)
     questionGuard.beginTurn(harnessOrigin(controls), text)
@@ -598,9 +675,14 @@ export class AgentTurnRunner implements TurnRunner {
       : editedToolExecutor
     // ToolSearchTool ranks only tools this round cannot call yet, so it needs the live visible set.
     const toolExecutor: ToolExecutor | undefined = routedToolExecutor && {
-      execute: (call, context, execSignal) => routedToolExecutor.execute(call, call.function.name === 'ToolSearchTool'
-        ? { ...context, visibleToolNames: (roundTools ?? []).map(t => t.function.name), ...(lean ? { loadHidden: true } : {}) }
-        : context, execSignal),
+      execute: (call, context, execSignal) => {
+        if (isHostedToolName(call.function.name) && !this.options.privateDesktopTurn?.(session.id)) {
+          throw new Error('Hosted tools require a private local Desktop chat.')
+        }
+        return routedToolExecutor.execute(call, call.function.name === 'ToolSearchTool'
+          ? { ...context, visibleToolNames: (roundTools ?? []).map(t => t.function.name), ...(lean ? { loadHidden: true } : {}) }
+          : context, execSignal)
+      },
     }
 
     const auditContext = { sessionId: session.id, agentId: session.agentId, ...(session.activeTurnId ? { turnId: session.activeTurnId } : {}) }
@@ -608,15 +690,6 @@ export class AgentTurnRunner implements TurnRunner {
     let auditTurnEnded = false
     let resumedSubagentOutcome: 'cancelled' | 'completed' | 'error' = 'completed'
     const subagentCohort = this.options.subagentCoordinator?.begin(session.id)
-    const thinking = resolveTurnThinking({
-      defaults: {
-        ...(providerDefaults?.thinking !== undefined ? { enabled: providerDefaults.thinking } : {}),
-        ...(providerDefaults?.thinkingBudget !== undefined ? { budgetTokens: providerDefaults.thinkingBudget } : {}),
-        ...(defaultEffort !== undefined ? { effort: defaultEffort } : {}),
-      },
-      prompt: text,
-      ultraMode: session.ultraMode === true,
-    })
 
     const images = controls.images ?? []
     const turnContext = renderTurnContext(turnSegments)
@@ -664,7 +737,8 @@ export class AgentTurnRunner implements TurnRunner {
           return result
         } } }
       }
-      let attemptLlm = gateLlmClient(routedProvider?.llm ?? this.options.llm, gateFor(model))
+      const gated = (llm: LlmClient, candidate: string) => gateLlmClient(llm, gateFor(candidate), narrow)
+      let attemptLlm = gated(routedProvider?.llm ?? this.options.llm, model)
       let fallbackAttempted = false
       let attemptMessage: MessageContent = userMessage
       let cascadeRound = 0
@@ -686,14 +760,13 @@ export class AgentTurnRunner implements TurnRunner {
           : undefined
         const retryPolicy = requiresLocal ? this.options.localProviderRetryPolicy ?? DEFAULT_RETRY_POLICY : retryPolicyForModel(attemptModel, overrides)
         const routeBaseUrl = overrides?.base_url
+        const persistentRetries = controls.localOwnerTurn === true && !resumedSubagent && !requiresLocal
+          && !isSharedSession(session.metadata) && !controls.actor && !controls.origin && controls.goalRound === undefined
+        const networkLimit = defaultMaxNetworkRetries(typeof routeBaseUrl === 'string' ? routeBaseUrl : undefined)
         const recoverEngine: RecoverEngine | undefined = requiresLocal ? undefined : this.options.recoverEngineFor?.({
           baseUrl: typeof routeBaseUrl === 'string' ? routeBaseUrl : undefined,
           model: attemptModel,
         })
-        const explicitOffEffort = sessionEffort !== undefined && ['off', 'none', 'disabled'].includes(sessionEffort.trim().toLowerCase())
-        const thinkingRequest = thinking
-          ? { ...(thinking.budgetTokens === undefined ? {} : { budgetTokens: thinking.budgetTokens }), effort: thinking.effort }
-          : explicitOffEffort ? { effort: 'none' } : undefined
         let calibration = promptCalibration(contextCalibrationRatio(session.metadata, attemptModel))
         let outputRoom: number | undefined
         let failoverNotice: string | undefined
@@ -718,7 +791,7 @@ export class AgentTurnRunner implements TurnRunner {
           return live === null ? modeAgent : live
         }
         const permittedTools = (registered: readonly ToolDefinition[]): readonly ToolDefinition[] =>
-          permittedSurface(registered, agent, liveModeAgentNow(), session.metadata)
+          permittedSurface(this.visibleTools(session, registered), agent, liveModeAgentNow(), session.metadata)
         let surfaceModeAgent: AgentDefinition | undefined = modeAgent
         const turnEvents = withActiveSession(session, runTurn({
           turnId: session.activeTurnId,
@@ -745,14 +818,12 @@ export class AgentTurnRunner implements TurnRunner {
             && (underlyingSessionPermission(session.permissionMode) ?? sessionPermissionMode ?? DEFAULT_PERMISSION_MODE) === 'accept-all',
           planAcceptAll: () => ['plan', 'researcher'].includes(normalizeInteractionMode(session.interactionMode))
             && (underlyingSessionPermission(session.permissionMode) ?? sessionPermissionMode ?? DEFAULT_PERMISSION_MODE) === 'accept-all',
-          ...(providerDefaults?.temperature !== undefined ? { temperature: providerDefaults.temperature } : {}),
+          ...(requiresLocal ? {} : samplingParams(routedProvider?.sampling ?? this.options)),
           ...(providerDefaults?.serviceTier !== undefined ? { serviceTier: providerDefaults.serviceTier } : {}),
           ...(thinkingRequest === undefined ? {} : { thinking: thinkingRequest }),
-          ...(providerDefaults?.topK !== undefined ? { topK: providerDefaults.topK } : {}),
           ...(tools ? { tools } : {}),
           ...(systemPrompt ? { systemPrompt, systemPromptRequestOnly: true } : {}),
           ...(systemSegments.length ? { systemSegments } : {}),
-          ...(providerDefaults?.topP !== undefined ? { topP: providerDefaults.topP } : {}),
         }, {
           ...(subagentCohort ? {
             awaitAgentEvents: async waitSignal => {
@@ -778,6 +849,9 @@ export class AgentTurnRunner implements TurnRunner {
           } : {}),
           ...(controls.steerWake ? { steerWake: () => controls.steerWake!() } : {}),
           retryDelays: retryPolicy.delaysMs,
+          persistentRetries,
+          ...(this.options.maxNetworkRetries !== undefined ? { maxNetworkRetries: this.options.maxNetworkRetries }
+            : persistentRetries ? {} : { maxNetworkRetries: networkLimit }),
           maxSuggestedRetryDelayMs: retryPolicy.maxSuggestedDelayMs,
           llm: attemptLlm,
           ...(personal?.context ? { privateContext: personal.context } : {}),
@@ -794,7 +868,7 @@ export class AgentTurnRunner implements TurnRunner {
                 const refreshed = this.options.resolveSessionProvider?.(session, attemptModel)
                 if (!refreshed) return undefined
                 routedProvider = refreshed
-                return gateLlmClient(refreshed.llm, gateFor(attemptModel))
+                return gated(refreshed.llm, attemptModel)
               }
             })(),
           } : {}),
@@ -818,7 +892,7 @@ export class AgentTurnRunner implements TurnRunner {
                   // Before this change lean picked up permitted plugin tools on refresh; keep that.
                   if (lean) next = withPluginTools(next, scoped.filter(t => isPluginToolName(t.function.name)))
                   surfaceModeAgent = liveModeAgent
-                } else next = withPluginTools(next, permittedTools(registered.filter(t => isPluginToolName(t.function.name))))
+                } else next = withPluginTools(next && this.visibleTools(session, next), permittedTools(registered.filter(t => isPluginToolName(t.function.name))))
               }
               if (swarmAdapter?.refreshTools) {
                 const liveSwarm = swarmAdapter.refreshTools()
@@ -840,7 +914,6 @@ export class AgentTurnRunner implements TurnRunner {
               ...(lean ? { loadable: leanToolSurface(permittedTools(this.options.toolRegistry!.definitions())).loadableNames } : { fullDeferred: !!registry }),
             }),
           } : {}),
-          ...(this.options.maxNetworkRetries === undefined ? {} : { maxNetworkRetries: this.options.maxNetworkRetries }),
           ...(toolExecutor ? { toolExecutor } : {}),
           ...(controls.workflowEvidence ? { workflowEvidence: controls.workflowEvidence } : {}),
           ...(this.options.reduceContext ? {
@@ -869,7 +942,7 @@ export class AgentTurnRunner implements TurnRunner {
             const projected = calibration.project(estimateContextTokens(messages as unknown as Record<string, unknown>[], {
               model: attemptModel,
               ...(previous ? { previousMessages: previous.messages } : {}),
-              ...(systemPrompt ? { systemPrompt } : {}),
+              ...(scaffold.systemPrompt ? { systemPrompt: scaffold.systemPrompt } : {}),
               ...(session.requestScaffold?.toolSchemas ? { toolSchemas: session.requestScaffold.toolSchemas } : {}),
             }), observedPromptTokens)
             const limit = contextLimitFor(attemptModel)
@@ -938,13 +1011,18 @@ export class AgentTurnRunner implements TurnRunner {
           }
           if (!sawContent && item.kind === 'turn') {
             const event = item.event
-            if (event.type === 'provider_wait' || event.type === 'compaction' || event.type === 'permission_request' || (event.type === 'provider_retry' && !event.final)) {
+            // A persistent retry is nonfinal. Still give a configured fallback its
+            // original opportunity before any content, never after a tool round.
+            if (event.type === 'provider_retry' && !fallbackAttempted && fallbackModel && fallbackFactory && !signal.aborted) {
+              const eligible = event.final ? [ErrorKind.RATE_LIMIT, ErrorKind.PROVIDER_DOWN].some(kind => classify(event.error).kind === kind)
+                : event.cause === 'connection' ? event.attempt > networkLimit
+                : (event.cause === 'unavailable' || event.cause === 'rate_limit') && event.attempt > retryPolicy.delaysMs.length
+              if (eligible) { restartWithFallback = true; break }
+            }
+            if (event.type === 'provider_wait' || event.type === 'compaction' || event.type === 'permission_request'
+              || event.type === 'usage_update' || (event.type === 'provider_retry' && !event.final)) {
               yield decorate(item)
               continue
-            }
-            if (event.type === 'provider_retry' && event.final && !fallbackAttempted && fallbackModel !== undefined && fallbackFactory !== undefined && !signal.aborted) {
-              const kind = classify(event.error).kind
-              if (kind === ErrorKind.RATE_LIMIT || kind === ErrorKind.PROVIDER_DOWN) { restartWithFallback = true; break }
             }
             if (event.type !== 'text' && event.type !== 'thinking' && event.type !== 'tool_start') {
               preContent.push(item)
@@ -1005,7 +1083,7 @@ export class AgentTurnRunner implements TurnRunner {
           if (state.turnCount > 0) state.turnCount -= 1
         }
         attemptModel = fallbackModel as string
-        attemptLlm = gateLlmClient((fallbackFactory as (m: string) => LlmClient)(attemptModel), gateFor(attemptModel))
+        attemptLlm = gated((fallbackFactory as (m: string) => LlmClient)(attemptModel), attemptModel)
         yield {
           type: 'notification',
           payload: { level: 'warning', message: `Provider overloaded before the reply started; retrying the turn on fallback model '${attemptModel}'` },
@@ -1055,6 +1133,157 @@ export class AgentTurnRunner implements TurnRunner {
             return this.options.reflection!({ session: completedSession, trigger, messages: state.messages.map(m => ({ ...m })), signal })
           }).catch(error => { if (!signal.aborted) console.error('Reflection failed:', error instanceof Error ? error.message : String(error)) })
         })
+      }
+    }
+  }
+
+  private async *runFactoryTurn(
+    session: DaemonSession, text: string, signal: AbortSignal, factory: FactoryWorkerControl, images: TurnRunControls['images'],
+  ): AsyncGenerator<DaemonEvent> {
+    const meter = new FactoryTurnMeter()
+    let pricing: FactoryPricing | undefined
+    this.liveStates.delete(session.id)
+    try {
+      signal.throwIfAborted()
+      const { owner } = factory
+      const configuredModel = this.options.agentDefinitions?.get(owner.agentId)?.model || owner.model || this.options.model
+      const model = owner.model || configuredModel
+      const requiresLocal = Object.hasOwn(owner.metadata, LOCAL_PROVIDER_BINDING)
+      const pinnedProfile = typeof owner.metadata.provider_profile === 'string' ? owner.metadata.provider_profile.trim() : ''
+      const route = requiresLocal ? undefined : this.options.routeForSession?.(owner, model, text, pinnedProfile ? { profile: pinnedProfile } : {})
+      if (route && !route.ok) throw new DataBoundaryError('DATA_BOUNDARY_NO_LOCAL_ROUTE', `Routing refused this turn: ${route.reason}`)
+      const selectedModel = route?.ok ? route.model : configuredModel
+      if (selectedModel !== model) throw new DataBoundaryError('DATA_BOUNDARY_NO_LOCAL_ROUTE', 'Build workers cannot switch models')
+      if (pinnedProfile && route?.ok && canonicalProfileName(route.profile) !== canonicalProfileName(pinnedProfile)) {
+        throw new DataBoundaryError('DATA_BOUNDARY_NO_LOCAL_ROUTE', 'Build workers cannot switch provider profiles')
+      }
+      const localClient = this.options.remoteProviderBindings?.client(owner, selectedModel)
+      if (requiresLocal && !localClient) throw new LocalProviderRelayError('grant_unavailable')
+      const provider = route?.ok ? route.provider : localClient ? { llm: localClient } : this.options.resolveSessionProvider?.(owner, selectedModel)
+      if (factory.onUsage && !requiresLocal && !localClient) {
+        pricing = factoryPricing(selectedModel, provider ? provider.providerOverrides : this.options.providerOverrides)
+      }
+      const limit = requiresLocal ? undefined : provider ? provider.contextLimit : this.options.contextLimit
+      const contextLimit = typeof limit === 'function' ? limit(selectedModel) : limit
+      const defaults = requiresLocal ? undefined : this.options
+      const effort = requiresLocal && !owner.reasoningPinned ? undefined : owner.reasoningEffort
+      const defaultEffort = effort ?? defaults?.reasoningEffort
+      const thinking = resolveTurnThinking({
+        defaults: {
+          ...(defaults?.thinking !== undefined ? { enabled: defaults.thinking } : {}),
+          ...(defaults?.thinkingBudget !== undefined ? { budgetTokens: defaults.thinkingBudget } : {}),
+          ...(defaultEffort !== undefined ? { effort: defaultEffort } : {}),
+        },
+        // Composed worker prompts contain untrusted project text, not user effort directives.
+        prompt: '', ultraMode: false,
+      })
+      const explicitOff = effort !== undefined && ['off', 'none', 'disabled'].includes(effort.trim().toLowerCase())
+      const thinkingRequest = thinking
+        ? { ...(thinking.budgetTokens === undefined ? {} : { budgetTokens: thinking.budgetTokens }), effort: thinking.effort }
+        : explicitOff ? { effort: 'none' } : undefined
+      // Boundary resolution must see the selected provider without persisting a different profile on the owner.
+      const providerSession = route?.ok ? { ...owner, model: selectedModel, metadata: { ...owner.metadata, provider_profile: route.profile } } : owner
+      const gate = this.options.outboundGateForSession?.(providerSession, selectedModel)
+      const llm = gateLlmClient(provider?.llm ?? this.options.llm, gate && route?.ok ? { ...gate, trust: route.trust, provider: route.profile } : gate)
+      const events = this.runFactoryWorker(session, text, signal, factory, selectedModel, llm, contextLimit, images, thinkingRequest, providerSession)
+      if (!factory.onUsage) { yield* events; return }
+      // Async generators resume in the caller's context. Scope each resume and
+      // close, adding an observer to (never replacing) the pipeline's budget.
+      try {
+        for (;;) {
+          const event = await withModelCallBudget(meter, () => events.next())
+          if (event.done) break
+          yield event.value
+        }
+      } finally { await withModelCallBudget(meter, () => events.return(undefined)) }
+    } finally {
+      factory.onUsage?.(meter.snapshot(pricing))
+    }
+  }
+
+  // Use the ordinary permission/hook/execution loop, but opt in only to worker
+  // dependencies. No chat memory, workflow capture, swarm, retries on another
+  // provider, escalation or after-turn jobs belong to this ephemeral session.
+  private async *runFactoryWorker(
+    session: DaemonSession, text: string, signal: AbortSignal, factory: FactoryWorkerControl,
+    model: string, llm: LlmClient, contextLimit: number | undefined, images: TurnRunControls['images'],
+    thinking: CompletionRequest['thinking'], providerSession: DaemonSession,
+  ): AsyncGenerator<DaemonEvent> {
+    signal.throwIfAborted()
+    const { owner } = factory
+    if (factory.role === 'verifier') llm = factoryVerifierClient(factory.command ?? [])
+    const { agentDefinitions, toolRegistry, interactions, auditEmitter } = this.options
+    const agent = agentDefinitions?.get(owner.agentId)
+    if (agentDefinitions && !agent) throw new ValidationError('agent_id', 'is not a registered agent profile', owner.agentId)
+    const mode = interactionModeAgent(agentDefinitions, owner.interactionMode)
+    if (mode === null) throw new ValidationError('interaction_mode', 'does not have a registered enforcement profile', owner.interactionMode)
+    const agentId = mode?.name ?? owner.agentId
+    const state = stateFromSession(session)
+    state.metadata.project_root = session.cwd
+    state.metadata.turn_origin = 'agent'
+    state.metadata.interaction_mode = owner.interactionMode
+    const permissionModeProvider = (): PermissionMode => {
+      const live = permissionModeForInteraction(owner.interactionMode, permissionModeValue(owner.permissionMode) ?? this.options.permissionMode)
+      const effective = owner.planMode || session.planMode || live === 'plan' || session.permissionMode === 'plan'
+        ? 'plan' : permissionModeForResumedSubagent(live, { permission_mode: session.permissionMode })
+      state.metadata.permission_mode = effective
+      return effective
+    }
+    const permitted = () => {
+      const live = interactionModeAgent(agentDefinitions, owner.interactionMode)
+      if (live !== mode) return []
+      const available = toolRegistry?.definitions(agentId) ?? this.options.tools ?? []
+      return permittedSurface(available, agent, mode, owner.metadata)
+    }
+    const hookRunner = this.options.hookRunnerForSession?.(owner) ?? this.options.hookRunner
+    const permissionBroker = interactions?.permissionBroker(owner.id) ?? this.options.permissionBroker
+    const auditContext = { sessionId: session.id, agentId, turnId: session.activeTurnId }
+    auditEmitter?.emitTurnStart({ ...auditContext, prompt: text })
+    let ended = false
+    let runSafety: RunSafety | undefined
+    try {
+      if (factory.role === 'builder' || factory.role === 'verifier') {
+        runSafety = await this.options.runSafetyForSession?.(session, session.cwd, 'worker', factory.localAccess === true, factory.cacheFolder,
+          // The host's own checks never change a file. The builder may let cargo record what its approved manifest changes need.
+          factory.role === 'builder' ? path => factory.edits?.includes(path) === true || inNewFolder(path, factory.folders) : undefined)
+      }
+      signal.throwIfAborted()
+      if (factory.role === 'builder' && !runSafety?.commandSandbox()?.isolatedCheck) {
+        throw new Error(`Darius Immortals needs isolated verification before building: ${runSafety?.sandboxUnavailable ?? 'no isolated command sandbox is available'}.`)
+      }
+      const toolPorts = factoryWorkerTools(factory, session.cwd, signal, {
+        permitted, permissionMode: permissionModeProvider, delegate: this.options.toolExecutor, policy: this.options.policy,
+        boundary: this.options.dataBoundaryForSession?.(providerSession), safety: runSafety,
+      })
+      let tools: readonly ToolDefinition[] | undefined = toolPorts.refreshTools()
+      const events = runTurn({
+        agentId, model, sessionId: session.id, turnId: session.activeTurnId, state, userOrigin: 'agent',
+        userMessage: images?.length ? [{ type: 'text', text }, ...imageUrlContentParts(images)] : text,
+        interactionMode: owner.interactionMode, permissionMode: permissionModeProvider(), permissionModeProvider,
+        querySource: 'main', tools,
+        ...(thinking === undefined ? {} : { thinking }),
+        ...(this.options.maxTokens && this.options.maxTokens > 0 ? { maxTokens: this.options.maxTokens } : {}),
+      }, {
+        llm, ...toolPorts, onRoundTools: visible => { tools = visible },
+        ...(contextLimit === undefined ? {} : { contextWindow: contextLimit }),
+        ...(hookRunner ? { hookRunner } : {}), ...(permissionBroker ? { permissionBroker } : {}),
+        ...(this.options.toolCapabilities ? { capabilities: this.options.toolCapabilities } : {}),
+        ...(auditEmitter ? { auditToolLoopBlock: input => auditEmitter.emitToolLoopBlock(input) } : {}),
+      }, signal)
+      for await (const event of withActiveSession(session, events)) {
+        accumulateSessionTelemetry(session, event)
+        auditStreamEvent(auditEmitter, event, auditContext, state)
+        ended ||= event.type === 'turn_done'
+        yield daemonEventFromStream(event, state, session, tools, contextLimit)
+      }
+    } finally {
+      try {
+        if (!ended) auditEmitter?.emitTurnEnd({ ...auditContext, content: latestAssistantContent(state) })
+        synchronizeSessionState(session, state)
+      } finally {
+        fileStateTracker.clearSession(session.id)
+        // Unlike a chat session, a worker ID is never reused across turns.
+        await runSafety?.dispose()
       }
     }
   }
@@ -1145,6 +1374,7 @@ export class AgentTurnRunner implements TurnRunner {
     model: string,
     tools: readonly ToolDefinition[] | undefined,
     agentId: string,
+    gitInfo?: string,
   ): Promise<string> {
     const provider = this.options.bootstrapSystemPrompt
     if (!provider) return ''
@@ -1152,7 +1382,7 @@ export class AgentTurnRunner implements TurnRunner {
     const key = [session.id, session.cwd, model, session.agentId, agentId, toolSignature, session.planMode === true ? 'plan' : '', systemPromptAddendum(session)].join('\u0000')
     const existing = this.snapshots.bootstrapPrompts.get(key)
     if (existing) return existing
-    const prompt = Promise.resolve(provider({ agentId, session, model, tools })).catch(error => {
+    const prompt = Promise.resolve(provider({ agentId, session, model, tools, ...(gitInfo === undefined ? {} : { gitInfo }) })).catch(error => {
       this.snapshots.bootstrapPrompts.delete(key)
       throw error
     })
@@ -1660,7 +1890,7 @@ function toolsForResumedSubagent(tools: readonly ToolDefinition[] | undefined, m
   const delegatedSurface = Array.isArray(metadata.toolsets) ? metadataStringSet(metadata.toolsets) : undefined
   return tools.filter(t => {
     const name = t.function.name
-    if (SUBAGENT_BLOCKED_TOOLS.has(name) || excluded.has(name) || isGoogleToolName(name)) return false
+    if (SUBAGENT_BLOCKED_TOOLS.has(name) || excluded.has(name) || isPrivateToolName(name)) return false
     if (whitelist.size && !toolListAdmits(whitelist, name)) return false
     if (delegatedSurface && !delegatedSurface.has(name) && !(isPluginToolName(name) && whitelist.size)) return false
     return !allowed.size || toolListAdmits(allowed, name)
@@ -1847,6 +2077,82 @@ function isToolExecutionRecord(value: unknown): value is AgentState['toolExecuti
     && typeof r.inputs === 'object' && r.inputs !== null && !Array.isArray(r.inputs)
 }
 
+interface FactoryPricing {
+  readonly model: string
+  readonly provider: ProviderName
+  readonly baseUrl: string
+}
+
+function factoryPricing(model: string, overrides: ProviderOverrides | undefined): FactoryPricing | undefined {
+  // The pinned profile name is not a vendor identity. Unknown, custom, relay
+  // and subscription routes must not inherit a native per-token price.
+  const provider = overrides?.provider ?? overrides?.provider_type
+  if (typeof provider !== 'string' || !isProviderName(provider) || providerBilledBySubscription(provider)) return
+  const nativeEndpoint = getProviderConfig(provider).baseUrl
+  const configured = overrides?.base_url ?? overrides?.custom_base_url
+  if (!nativeEndpoint?.startsWith('https://') || (configured !== undefined && typeof configured !== 'string')) return
+  const baseUrl = configured?.trim() || nativeEndpoint
+  // Require the exact catalog endpoint (apart from trailing slashes).
+  if (baseUrl.replace(/\/+$/, '') !== nativeEndpoint.replace(/\/+$/, '')) return
+  return { model, provider, baseUrl }
+}
+
+/** Observe the same admissions and single settlement receipts as the parent
+ * call budget, including aborted attempts. Never participate in admission. */
+class FactoryTurnMeter implements ModelCallScope {
+  used = 0
+  readonly available = true
+  readonly exhausted = false
+  private measured = 0
+  private input = 0
+  private output = 0
+  private cacheRead = 0
+  private cacheWrite = 0
+  private standardPricing = true
+
+  assertAdmission(): void {}
+
+  charge(): ModelCallReceipt {
+    this.used++
+    let settled = false
+    return (usage, completed = true) => {
+      if (settled) return
+      settled = true
+      if (!usage) return
+      const read = usage.cacheReadTokens === undefined ? 0 : usage.cacheReadTokens
+      const write = usage.cacheCreationTokens === undefined ? 0 : usage.cacheCreationTokens
+      if (![usage.inputTokens, usage.outputTokens, read, write].every(value => Number.isSafeInteger(value) && value >= 0)) return
+      const input = this.input + usage.inputTokens, output = this.output + usage.outputTokens
+      const cacheRead = this.cacheRead + read, cacheWrite = this.cacheWrite + write
+      if (!Number.isSafeInteger(input + output + cacheRead + cacheWrite)) return
+      this.input = input
+      this.output = output
+      this.cacheRead = cacheRead
+      this.cacheWrite = cacheWrite
+      if ('serviceTier' in usage && usage.serviceTier !== undefined && usage.serviceTier !== 'default' && usage.serviceTier !== 'standard') this.standardPricing = false
+      if (completed) this.measured++
+    }
+  }
+
+  snapshot(pricing: FactoryPricing | undefined): FactoryWorkerUsage {
+    const complete = this.measured === this.used
+    const estimatedUsd = complete && pricing && this.standardPricing && this.used ? this.estimate(pricing) : undefined
+    return {
+      calls: this.used, inputTokens: this.input + this.cacheRead + this.cacheWrite, outputTokens: this.output, complete,
+      ...(estimatedUsd === undefined ? {} : { estimatedUsd }),
+    }
+  }
+
+  private estimate({ model, provider, baseUrl }: FactoryPricing): number | undefined {
+    // The generic catalog lookup can fall back to another vendor's similarly
+    // named model. Only a published row for this provider can price a receipt.
+    const catalogId = getProviderConfig(provider).modelsDevVendor ?? (provider === 'gemini' ? 'google' : provider)
+    const price = modelsDev.peek().find(row => row.id === catalogId)?.models.get(providerModel(model, provider))?.cost
+    if (!price || (this.cacheRead > 0 && price.cacheRead === undefined) || (this.cacheWrite > 0 && price.cacheWrite === undefined)) return
+    return calcCost(model, this.input, this.output, { provider, baseUrl, reported: price, cacheReadTokens: this.cacheRead, cacheWriteTokens: this.cacheWrite })
+  }
+}
+
 function accumulateSessionTelemetry(session: DaemonSession, event: StreamEvent): void {
   if (event.type !== 'usage_update' && event.type !== 'tool_end') return
   const raw = session.extra.runtime_telemetry
@@ -1924,7 +2230,8 @@ function daemonEventFromStream(event: StreamEvent, state: AgentState, session: D
     }
     case 'provider_retry':
       return !event.final && event.maxAttempts === 0
-        ? { type: 'status_update', payload: { kind: 'network_retry', text: 'Retrying connection…', attempt: event.attempt, delay: event.delay } }
+        ? { type: 'status_update', payload: { kind: 'network_retry', attempt: event.attempt, delay: event.delay,
+          ...(event.cause ? { cause: event.cause, text: retryReason(event.cause) } : { text: 'Retrying connection…' }) } }
         : { type: 'notification', payload: { level: event.final ? 'error' : 'warning', message: event.error, retry: event } }
     case 'tool_start':
       return {

@@ -64,11 +64,13 @@ import { DeclarativeToolForge } from '../extensions/declarativeForge.js'
 import { ManagedPlugins } from '../extensions/managedPlugins.js'
 import { SkillRegistry } from '../extensions/skills.js'
 import { recordTrustedSkillContent } from '../extensions/skillsGuard.js'
-import { workspaceShellHooks } from '../extensions/workspaceHooks.js'
+import { autoHookOptions } from '../extensions/autoHooks.js'
+import { workspaceShellHooks, type WorkspaceHookRunners } from '../extensions/workspaceHooks.js'
 import { maintainClaudeCode } from '../llms/claudeCodeMaintenance.js'
 import { createLlmClient } from '../llms/client.js'
 import { modelsDev } from '../llms/modelsDev.js'
-import { calcCost, defaultMaxNetworkRetries, parseProviderNetworkConfig } from '../llms/providerRegistry.js'
+import { calcCost, parseProviderNetworkConfig } from '../llms/providerRegistry.js'
+import { requestSampling, routeSampling } from '../llms/samplingDefaults.js'
 import { probeLoadedWindows, systemWindowFetch } from '../local/loadedWindow.js'
 import { systemEngineRecoveryFor } from '../local/systemEngineRecovery.js'
 import { loadConfiguredLsp } from '../lsp/configured.js'
@@ -78,6 +80,7 @@ import { lspSettingsView, saveLspSettings } from '../lsp/settings.js'
 import { LspSettingsStore } from '../lsp/settingsStore.js'
 import { MCPManager } from '../mcp/manager.js'
 import { McpSettingsStore } from '../mcp/settingsStore.js'
+import { desktopConnectors, type HostedConnectors } from '../mcp/connectors.js'
 import { macGoogleAccounts } from '../mcp/googleAccounts.js'
 import { registerGoogleTools, type GoogleRequest } from '../mcp/googleTools.js'
 import { gatedGoogleRequest } from '../mcp/googleIsolation.js'
@@ -92,7 +95,7 @@ import { createRepoIdentityResolver } from '../memory/repoIdentity.js'
 import { BrowserManager, registerBrowserManagerTools } from '../operators/browser.js'
 import { PtySessionManager } from '../operators/pty.js'
 import { parseFailoverSettings } from '../runtime/accountFailover.js'
-import { bootstrap, bootstrapSubagentsForAgent } from '../runtime/bootstrap.js'
+import { bootstrap, bootstrapSubagentsForAgent, collectGitInfo } from '../runtime/bootstrap.js'
 import { ensureDaemonCompanionClis } from '../runtime/companionInstall.js'
 import { autoSetupCuaDriver } from '../runtime/cuaDriverConfig.js'
 import { CUA_DRIVER_AUTO_INSTALL_ENV, setUpCuaDriver } from '../runtime/cuaDriverInstall.js'
@@ -167,6 +170,7 @@ export interface ProfileClientBuilders {
 }
 
 export interface DaemonRuntimeHost {
+  readonly connectors?: HostedConnectors
   readonly googleRequest?: GoogleRequest
   readonly remoteProviderBindings?: RemoteProviderBindings
   readonly learning?: ReturnType<typeof createLearningServices>
@@ -175,7 +179,7 @@ export interface DaemonRuntimeHost {
   readonly buildId?: string
   readonly onSessionModeChange?: (sessionId: string, mode: string) => void
   readonly exposePtySessions?: (manager: PtySessionManager) => void
-  readonly exposeSwarmToolHosts?: (hosts: { readonly backgroundCommands: BackgroundCommandManager; readonly lspManager: ReturnType<typeof loadConfiguredLsp> }) => void
+  readonly exposeSwarmToolHosts?: (hosts: { readonly backgroundCommands: BackgroundCommandManager; readonly lspManager: ReturnType<typeof loadConfiguredLsp>; readonly hooksForWorkspace: WorkspaceHookRunners }) => void
   readonly skillRegistry?: SkillRegistry
   readonly managedPlugins?: ManagedPlugins
   readonly mcpManager?: MCPManager
@@ -252,7 +256,8 @@ export function prepareDaemonRuntimeState(
   const home = xerxesHome(), runSafetyRegistry = new RunSafetyRegistry(), workspaceRoot = projectDirectory ?? config.projectDirectory
   const learning = host.learning ?? createLearningServices(workspaceRoot, host.skillRegistry)
   const lspManager = loadConfiguredLsp(home), lspSettingsStore = new LspSettingsStore(join(home, 'lsp.json')), pythonCompletion = createPythonCompletion(home)
-  const hooksForWorkspace = workspaceShellHooks({ home, allowWorkspace: /^(1|true|yes|on)$/i.test(process.env.XERXES_ALLOW_WORKSPACE_CONFIG ?? ''), reportError: e => console.error(`hooks: ${e}`) })
+  const autoHooks = autoHookOptions(home)
+  const hooksForWorkspace = workspaceShellHooks({ home, ...(autoHooks ? { auto: autoHooks } : {}), allowWorkspace: /^(1|true|yes|on)$/i.test(process.env.XERXES_ALLOW_WORKSPACE_CONFIG ?? ''), reportError: e => console.error(`hooks: ${e}`) })
   const transcriptStore = new DaemonTranscriptStore({ currentProjectDirectory: workspaceRoot, directory: join(home, 'sessions'), workspaceRoot: join(home, 'agents'), compressSnapshots: true, reclaimCoveredJournal: true })
   setTimeout(() => { void runStorageHygiene({ homeDir: home, loadedSessionIds: hooks.getRuntime()?.listSessions().map(s => s.id) ?? [] }).catch(() => undefined) }, 5_000).unref?.()
   const agentMemories = new Map<string, AgentMemory>(), memoryToolContext = memoryToolContextResolver(workspaceRoot)
@@ -270,13 +275,13 @@ export function prepareDaemonRuntimeState(
       ...(initialConnection.apiKey ? { api_key: initialConnection.apiKey } : {}), ...(initialConnection.baseUrl ? { base_url: initialConnection.baseUrl } : {}),
       ...(initialConnection.provider ? { provider: initialConnection.provider } : {}), ...(initialConnection.maxTokens === undefined ? {} : { max_tokens: initialConnection.maxTokens }),
       ...(initialConnection.temperature === undefined ? {} : { temperature: initialConnection.temperature }), ...(initialConnection.topK === undefined ? {} : { top_k: initialConnection.topK }),
-      ...(initialConnection.topP === undefined ? {} : { top_p: initialConnection.topP }), ...(responsesFlag === undefined ? {} : { responses_api: responsesFlag }),
+      ...(initialConnection.topP === undefined ? {} : { top_p: initialConnection.topP }), ...(initialConnection.minP === undefined ? {} : { min_p: initialConnection.minP }), ...(responsesFlag === undefined ? {} : { responses_api: responsesFlag }),
     } : {}),
   }
   const auditEmitter = process.env.XERXES_AUDIT?.trim() ? new AuditEmitter({ collector: new JSONLSinkCollector(join(home, 'audit', 'events.jsonl')) }) : undefined
   const subagentEvents = new DaemonSubagentEventBus(), backgroundCommands = new BackgroundCommandManager(new ProcessRegistry(), host.terminals)
   const ptySessions = new PtySessionManager({ ...(host.terminals === undefined ? {} : { terminals: host.terminals }), workspaceRoot, activeWorkspaceRoot: () => getActiveSession<{ cwd: string }>()?.cwd })
-  host.exposePtySessions?.(ptySessions); host.exposeSwarmToolHosts?.({ backgroundCommands, lspManager })
+  host.exposePtySessions?.(ptySessions); host.exposeSwarmToolHosts?.({ backgroundCommands, lspManager, hooksForWorkspace })
   const processLifecycle = {
     disposeAll: async () => { await Promise.all([backgroundCommands.disposeAll(), ptySessions.disposeAll()]) },
     disposeOwner: async (owner: string) => { await Promise.all([backgroundCommands.disposeOwner(owner), ptySessions.disposeOwner(owner)]) },
@@ -302,6 +307,8 @@ export function prepareDaemonRuntimeState(
       llm: hooks.profileClients[kind](profile, model, globalResponsesApi),
       createLlmForModel: (c: string) => hooks.profileClients.fallback(profile, c, globalResponsesApi),
       providerOverrides: { provider: profile.provider, base_url: profile.base_url },
+      // A chat on another provider must not inherit the active one's values: a local default can be refused by a hosted API.
+      ...(profile.name === defaultProfile?.name ? {} : { sampling: requestSampling(routeSampling(model, { provider: profile.provider, baseUrl: profile.base_url }, config.runtime, profile.sampling)) }),
       contextLimit: (c: string) => resolvedProfileContextLimit(profile, c), maxOutputTokens: (c: string) => resolvedProfileMaxOutputTokens(profile, c),
     })
     const activeWorkspace = () => getActiveSession<{ cwd: string }>()?.cwd ?? wsRoot
@@ -314,6 +321,7 @@ export function prepareDaemonRuntimeState(
     const computerUseTool = computerUseHost.toolOptions(mergedRuntime)
     if (host.monitors) registerMonitorTools(tools, host.monitors)
     const mcpTools = resources.mcpManager ? registerMcpTools(tools, resources.mcpManager) : []
+    if (host.connectors && !localOnlyActive()) mcpTools.push(...host.connectors.register(tools))
     if (host.googleRequest && !localOnlyActive()) registerGoogleTools(tools, host.googleRequest)
     registerConfiguredLspTool(tools, lspManager, activeWorkspace)
     if (host.schedules) registerScheduleTools(tools, host.schedules)
@@ -368,7 +376,7 @@ export function prepareDaemonRuntimeState(
     if (host.modelInventory) addModelInventoryToBuiltinAgents(agentDefinitions)
     addLearningToolsToBuiltinAgents(agentDefinitions, MODEL_FACING_LEARNING_TOOLS)
     addPluginToolsToBuiltinAgents(agentDefinitions, { manage: host.managedPlugins !== undefined })
-    const daemonProviderNetwork = parseProviderNetworkConfig(mergedRuntime), daemonMaxNetworkRetries = daemonProviderNetwork.maxNetworkRetries ?? defaultMaxNetworkRetries(connection.baseUrl)
+    const daemonProviderNetwork = parseProviderNetworkConfig(mergedRuntime)
     const accountOptions = profileSessionOptions({ ...(connection.oauthAccountId ? { oauth_account_id: connection.oauthAccountId } : {}), ...(connection.isolatedAuth ? { isolated_auth: true } : {}) })
     const baseClientSpec = { ...(connection.apiKey ? { api_key: connection.apiKey } : {}), ...(connection.baseUrl ? { base_url: connection.baseUrl } : {}), ...(connection.provider ? { provider: connection.provider } : {}), ...(connection.responsesApi ? { responses_api: true } : {}) }
     const llm = nativeConnection ? createLlmClient(connection.model, baseClientSpec, { ...accountOptions, connectTimeoutMs: daemonProviderNetwork.connectTimeoutMs }) : { async *stream(): AsyncGenerator<never> { throw new Error('Configure a remote provider or authorize a local provider connection before starting a turn') } }
@@ -393,7 +401,7 @@ export function prepareDaemonRuntimeState(
       resolveProviderProfile: agentProviderResolver(profileStore), resolveProviderRoute: agentProviderRouteResolver(profileStore),
       ...(nativeConnection ? { inheritedProviderRoute: providerRouteIdentity(connection.model, connection) } : {}),
       ...(host.runHistory ? { runHistory: host.runHistory } : {}), agentDefinitions, contextLimit: m => resolvedProfileContextLimit(profileStore.active(), m),
-      cwd: wsRoot, durableTaskBridge: hooks.createDurableBridge(), eventBus: subagentEvents,
+      cwd: wsRoot, hookRunnerFor: hooksForWorkspace, durableTaskBridge: hooks.createDurableBridge(), eventBus: subagentEvents,
       ...(resources.skillRegistry?.markdownIndex() ? { skills: resources.skillRegistry.markdownIndex() } : {}), llm,
       ...(connection.maxTokens === undefined ? {} : { maxTokens: connection.maxTokens }), maxOutputTokens, model: connection.model, permissionMode: connection.permissionMode,
       ...samplingParams(connection), toolExecutor: tools, tools: tools.definitions(), currentTools: () => tools.definitions(), transcriptStore, disposeProcessOwner: processLifecycle.disposeOwner,
@@ -431,6 +439,7 @@ export function prepareDaemonRuntimeState(
     const defaultProfile = activeProfile?.provider === connection.provider && activeProfile?.base_url === connection.baseUrl ? activeProfile : undefined
     const projectRootFor = (s: DaemonSession) => (s.metadata.session_kind === 'subagent' && typeof s.metadata.project_root === 'string' && s.metadata.project_root.trim() ? s.metadata.project_root : s.cwd)
     return new AgentTurnRunner({
+      ...(host.connectors ? { privateDesktopTurn: (id: string) => host.connectors?.eligible(id) === true } : {}),
       lessonsForTurn: async (s, userText, sig) => {
         sig.throwIfAborted(); if (!userText.trim()) return ''
         await learning.sharing.syncBeforeTurn(s.cwd, sig)
@@ -449,12 +458,13 @@ export function prepareDaemonRuntimeState(
       },
       providerOverrides: { ...(connection.provider ? { provider: connection.provider } : {}), ...(connection.baseUrl ? { base_url: connection.baseUrl } : {}) },
       agentDefinitions, agentMemory: s => memoryForProject(projectRootFor(s)), agentSelfMemory: s => getAgentSelfMemory(s.agentId, projectRootFor(s)),
-      bootstrapSystemPrompt: ({ agentId, session, model, tools: rt }) => bootstrap({ cwd: session.cwd, ...(resources.skillRegistry?.markdownIndex() ? { skills: resources.skillRegistry.markdownIndex() } : {}), model, subagents: bootstrapSubagentsForAgent(agentDefinitions, agentId), ...(rt === undefined ? {} : { tools: rt }) }).then(r => r.systemPrompt),
-      llm, hookRunnerForSession: s => hooksForWorkspace(s.cwd), runSafetyForSession: (s, f) => runSafetyRegistry.forSession(s.id, f),
+      gitInfoForSession: s => collectGitInfo(resolve(s.cwd)),
+      bootstrapSystemPrompt: ({ agentId, session, model, tools: rt, gitInfo }) => bootstrap({ cwd: session.cwd, ...(gitInfo === undefined ? {} : { gitInfo }), ...(resources.skillRegistry?.markdownIndex() ? { skills: resources.skillRegistry.markdownIndex() } : {}), model, subagents: bootstrapSubagentsForAgent(agentDefinitions, agentId), ...(rt === undefined ? {} : { tools: rt }) }).then(r => r.systemPrompt),
+      llm, hookRunnerForSession: s => hooksForWorkspace(s.cwd), runSafetyForSession: (s, f, ...options) => runSafetyRegistry.forSession(s.id, f, ...options),
       recoverEngineFor: systemEngineRecoveryFor(config.runtime, process.env), replyBudgetFor: c => resolveReplyBudget(mergedRuntime, c),
       autoReviewFor: () => parseAutoReviewConfig((mergedRuntime as Record<string, unknown>).auto_review),
       dataBoundaryForSession: createSessionBoundaryFactory<DaemonSession>({ runtime: () => mergedRuntime, trustOf: sessionDataTrust, registry: boundaryRegistry }),
-      maxNetworkRetries: daemonMaxNetworkRetries,
+      ...(daemonProviderNetwork.maxNetworkRetries === undefined ? {} : { maxNetworkRetries: daemonProviderNetwork.maxNetworkRetries }),
       promptProfileForSession: (s, turn) => nativeHarnessMode(s, {
         profiles: profileStore, defaultModel: connection.model, hasGlobalOverride, runtime: mergedRuntime, env: process.env, turn,
       }),
@@ -482,7 +492,7 @@ export function prepareDaemonRuntimeState(
         // A routed turn or fallback may deliberately differ from the session's saved provider.
         const { model, contextLimit: ctxWin, maxOutputTokens: overflowOut } = target
         const hookRunner = hooksForWorkspace(session.cwd || wsRoot)
-        if (hookRunner.hasHooks('on_compact')) await hookRunner.run('on_compact', { message_count: messages.length, model, trigger: 'context_overflow' })
+        if (hookRunner.hasHooks('on_compact')) await hookRunner.run('on_compact', { ...(session ? { session_id: session.id, cwd: session.cwd } : {}), message_count: messages.length, model, trigger: 'context_overflow' })
         const priced = messages as unknown as Readonly<Record<string, unknown>>[], before = estimateContextTokens(priced, { model })
         const [overflowTokens = OVERFLOW_SUMMARY_MAX_TOKENS] = compactionSummaryBudgets(ctxWin, { midTurn: true, ...(overflowOut === undefined ? {} : { maxOutputTokens: overflowOut }) })
         const toolOverhead = ctxWin ? estimateContextTokens([], { model, toolSchemas: tools.definitions() as unknown as readonly Readonly<Record<string, unknown>>[] }) : 0
@@ -591,7 +601,7 @@ export async function runDaemonProcess(
     const reactionMailbox = new ReactionMailbox(join(home, 'runs', 'reactions.sqlite')), monitorWebhookHub = daemonMonitorWebhookHub(config, process.env)
     const terminals = new TerminalRegistry({ runHistory })
     let announceMonitorEvent: ConstructorParameters<typeof TerminalMonitors>[2], announceModeChange: ((sid: string) => void) | undefined
-    let ptySessions: PtySessionManager | undefined, sharedBackgroundCommands: BackgroundCommandManager | undefined, sharedLspManager: ReturnType<typeof loadConfiguredLsp> | undefined
+    let ptySessions: PtySessionManager | undefined, sharedBackgroundCommands: BackgroundCommandManager | undefined, sharedLspManager: ReturnType<typeof loadConfiguredLsp> | undefined, sharedHooks: WorkspaceHookRunners | undefined
     const learning = createLearningServices(projectDirectory ?? config.projectDirectory, skillRegistry)
     const resolveMonitorWorkspace = (owner: string, label: string): string => {
       const active = getActiveSession<{ id?: string; cwd?: string }>()
@@ -608,17 +618,22 @@ export async function runDaemonProcess(
       monitorWebhookHub ? { source: monitorWebhookHub, resolveWorkspace: o => resolveMonitorWorkspace(o, 'Webhook') } : undefined,
     )
     const buildId = await daemonBuildIdForEntry(entryDir, entryFile)
-    const google = process.platform === 'darwin' && !process.env.XERXES_DAEMON_SOCKET && socketPath === daemonPaths(projectDirectory).socketPath
-      ? macGoogleAccounts(home) : undefined
+    const localDesktop = !process.env.XERXES_DAEMON_SOCKET && socketPath === daemonPaths(projectDirectory).socketPath
+    const google = process.platform === 'darwin' && localDesktop ? macGoogleAccounts(home) : undefined
+    const connectors: HostedConnectors | undefined = localDesktop ? desktopConnectors(home, {
+      managers: () => workspaces.mcpManagers, network: () => !localOnlyActive(),
+      eligible: id => daemon.isGoogleDesktopTurn(id), changed: () => { runtime.reload({}) },
+    }) : undefined
     // Delegated callers (subagents, swarm workers, side questions) are refused before the account or Keychain is touched.
     const googleRequest: GoogleRequest = gatedGoogleRequest({
       accounts: google, localOnly: localOnlyActive, eligible: sessionId => daemon.isGoogleDesktopTurn(sessionId),
     })
     const runtime = buildRuntime(config, projectDirectory, profileStore, interactions, browserManager, {
+      ...(connectors ? { connectors } : {}),
       ...(google ? { googleRequest } : {}),
       ...(buildId ? { buildId } : {}), remoteProviderBindings, learning, reflection: i => daemon.reflectAfterTurn(i),
       onSessionModeChange: sid => announceModeChange?.(sid), exposePtySessions: m => { ptySessions = m },
-      exposeSwarmToolHosts: h => { sharedBackgroundCommands = h.backgroundCommands; sharedLspManager = h.lspManager },
+      exposeSwarmToolHosts: h => { sharedBackgroundCommands = h.backgroundCommands; sharedLspManager = h.lspManager; sharedHooks = h.hooksForWorkspace },
       workspaces, skillRegistry, managedPlugins, mcpManager, declarativeForge, agentPresetRoster, terminals, runHistory,
       goalTokenLedger, goalTokenOwner, monitors, schedules: (sid, a, p, sig) => daemon.scheduleToolRequest(sid, a, p, sig, true),
       validateProviderSelection: (p, m, e, sig) => daemon.validateAgentProviderSelection(p, m, e, sig),
@@ -641,7 +656,7 @@ export async function runDaemonProcess(
       terminalRegistry: terminals, terminalMonitors: monitors, ...(sharedLspManager ? { lspManager: sharedLspManager } : {}),
       mcpManager: cwd => workspaces.peek(cwd)?.mcpManager ?? mcpManager,
       permissionMode: s => s?.interactionMode === 'plan' ? 'plan' : runtimePermissionMode(s?.permissionMode ?? runtime.status().permission_mode) ?? DEFAULT_PERMISSION_MODE,
-      skillRegistryForWorkspace: cwd => workspaces.peek(cwd)?.skillRegistry ?? skillRegistry,
+      ...(sharedHooks ? { hookRunnerFor: sharedHooks } : {}), skillRegistryForWorkspace: cwd => workspaces.peek(cwd)?.skillRegistry ?? skillRegistry,
       sessionLookup: sid => runtime.listSessions().find(i => i.id === sid),
       defaultModel: () => String(runtime.status().model ?? profileStore.active()?.model ?? ''),
       resolveWorkerLlm: (session, member) => {
@@ -655,8 +670,9 @@ export async function runDaemonProcess(
     })
     const idleExitMs = parseEnvMs(process.env.XERXES_DAEMON_IDLE_EXIT_MS, isBuildScopedDaemonSocket(socketPath) ? 120_000 : undefined)
     const idleSessionEvictMs = parseEnvMs(process.env.XERXES_DAEMON_IDLE_SESSION_EVICT_MS, 10 * 60 * 1000)
-    if (!process.env.XERXES_DAEMON_SOCKET && socketPath === daemonPaths(projectDirectory).socketPath) personalization = desktopPersonalization(home)
+    if (localDesktop) personalization = desktopPersonalization(home)
     const daemon = new DaemonServer({
+      ...(connectors ? { connectors } : {}),
       ...(personalization ? { personalization } : {}),
       ...(google ? { googleSettings: params => localOnlyActive()
         ? Promise.resolve({ ok: false, error: 'Google services require network access. Switch out of private mode.' })

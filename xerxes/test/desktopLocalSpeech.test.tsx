@@ -24,7 +24,7 @@ async function store(body: BodyInit | ReadableStream<Uint8Array>, options: { fre
   const directory = await mkdtemp(join(tmpdir(), 'xerxes-speech-')); folders.push(directory)
   const urls: string[] = []
   const models = new SpeechModelStore({
-    directory, file: { name: 'model.gguf', url: 'https://models.invalid/model.gguf', size: 5, sha256: options.sha256 ?? createHash('sha256').update('model').digest('hex') },
+    directory, files: [{ name: 'model.gguf', url: 'https://models.invalid/model.gguf', size: 5, sha256: options.sha256 ?? createHash('sha256').update('model').digest('hex') }],
     freeBytes: async () => options.free ?? 1e12, ...(options.stallMs ? { stallMs: options.stallMs } : {}),
     fetch: async (url, init) => {
       urls.push(url)
@@ -43,7 +43,7 @@ test('the model downloads only on request and is usable only after its checksum 
   good.models.start(); good.models.start()
   expect(await good.settled()).toEqual({ phase: 'ready', total: 5 })
   expect(good.urls).toHaveLength(1)
-  expect(await readFile(good.models.path, 'utf8')).toBe('model')
+  expect(await readFile(good.models.paths[0]!, 'utf8')).toBe('model')
   await good.models.remove()
   expect(await good.models.state()).toEqual({ phase: 'missing', total: 5 })
 })

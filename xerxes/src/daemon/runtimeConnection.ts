@@ -5,7 +5,7 @@ import { claudeExecutable } from '../auth/claudeCodeLogin.js'
 import type { ProviderProfile } from '../bridge/profiles.js'
 import { isOpenAiOutputTokenProvider } from '../llms/outputTokens.js'
 import { resolveProvider } from '../llms/providerRegistry.js'
-import { nativeSamplingDefaults } from '../llms/samplingDefaults.js'
+import { requestSampling, routeSampling } from '../llms/samplingDefaults.js'
 import { DEFAULT_PERMISSION_MODE, type PermissionMode } from '../streaming/permissions.js'
 import type { DaemonConfig } from './config.js'
 
@@ -14,7 +14,7 @@ export interface RuntimeConnection {
   readonly permissionMode: PermissionMode; readonly provider?: string; readonly oauthAccountId?: string
   readonly isolatedAuth?: boolean; readonly reasoningEffort?: string; readonly responsesApi?: boolean
   readonly serviceTier?: string; readonly temperature?: number; readonly thinking?: boolean
-  readonly thinkingBudget?: number; readonly topK?: number; readonly topP?: number
+  readonly thinkingBudget?: number; readonly topK?: number; readonly topP?: number; readonly minP?: number
 }
 
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -38,10 +38,6 @@ export function runtimeConnection(
   const openAi = openAiOutputTokens(model, { ...(provider ? { provider } : {}), ...(baseUrl ? { base_url: baseUrl } : {}) })
   const stripSentinel = (v: number | undefined) => (v === -1 && !openAi ? undefined : v)
   const maxTokens = stripSentinel(num(rt.max_tokens)) ?? stripSentinel(num(prof?.sampling.max_tokens))
-  const defaults = nativeSamplingDefaults(model, { provider, baseUrl })
-  const temperature = num(rt.temperature) ?? num(prof?.sampling.temperature) ?? defaults.temperature
-  const topK = num(rt.top_k) ?? num(prof?.sampling.top_k) ?? defaults.top_k
-  const topP = num(rt.top_p) ?? num(prof?.sampling.top_p)
   const responsesApi = prof?.responses_api ?? bool(rt.responses_api)
   const thinking = bool(rt.thinking) ?? bool(prof?.sampling.thinking)
   const thinkingBudget = num(rt.thinking_budget) ?? num(prof?.sampling.thinking_budget)
@@ -53,9 +49,9 @@ export function runtimeConnection(
     ...(prof?.oauth_account_id ? { oauthAccountId: prof.oauth_account_id } : {}),
     ...(prof?.isolated_auth ? { isolatedAuth: true } : {}), ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(responsesApi === undefined ? {} : { responsesApi }), ...(serviceTier ? { serviceTier } : {}),
-    ...(maxTokens === undefined ? {} : { maxTokens }), ...(temperature === undefined ? {} : { temperature }),
+    ...(maxTokens === undefined ? {} : { maxTokens }),
     ...(thinking === undefined ? {} : { thinking }), ...(thinkingBudget === undefined ? {} : { thinkingBudget }),
-    ...(topK === undefined ? {} : { topK }), ...(topP === undefined ? {} : { topP }),
+    ...requestSampling(routeSampling(model, { provider, baseUrl }, rt, prof?.sampling ?? {})),
   }
 }
 

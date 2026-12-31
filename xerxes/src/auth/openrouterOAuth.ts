@@ -5,7 +5,7 @@ import { ConfigurationError, ProviderError } from '../core/errors.js'
 import { asRecord } from '../core/parse.js'
 import { openInBrowser } from './codexLogin.js'
 import {
-  OAuthFileSession, generatePkceS256, htmlResponse, oauthCallbackHtml, parseFlowCredential,
+  OAuthFileSession, generatePkceS256, parseBrowserReturn, parseFlowCredential,
   readJsonObject, requestDeadline, runLoopbackCallback, stringField,
   type OAuthFetch, type OAuthFlowCredential,
 } from './oauthFlows.js'
@@ -49,7 +49,8 @@ export async function exchangeOpenRouterAuthorizationCode(
   } finally { deadline.dispose() }
   if (!response.ok) {
     const detail = stringField(body, 'error_description') ?? stringField(body, 'message') ?? stringField(body, 'error') ?? stringField(asRecord(body.error), 'message')
-    throw new ProviderError(OPENROUTER_OAUTH_PROVIDER, `OpenRouter OAuth key exchange failed (HTTP ${response.status})${detail ? `: ${detail}` : ''}`)
+    const hint = detail === 'invalid code' || detail === 'invalid_grant' ? ': invalid code. Start a new sign-in.' : ''
+    throw new ProviderError(OPENROUTER_OAUTH_PROVIDER, `OpenRouter OAuth key exchange failed (HTTP ${response.status})${hint}`)
   }
   const key = stringField(body, 'key')
   if (!key) throw new ProviderError(OPENROUTER_OAUTH_PROVIDER, 'OpenRouter OAuth response carries no "key"')
@@ -76,29 +77,24 @@ export class OpenRouterOAuthSession extends OAuthFileSession<OAuthFlowCredential
     let claimed = false, manualInput: string | undefined, manualError: Error | undefined
 
     const cb = runLoopbackCallback<OAuthFlowCredential | undefined>({
-      port: 0, timeoutMs: options.timeoutMs ?? OPENROUTER_LOGIN_TIMEOUT_MS,
+      port: 0, timeoutMs: options.timeoutMs ?? OPENROUTER_LOGIN_TIMEOUT_MS, forceStop: false,
       ...(options.signal ? { signal: options.signal } : {}),
       onTimeout: () => new Error('OpenRouter OAuth login timed out'),
       onAbort: () => new Error('Login cancelled'),
-      fetch(request, finish) {
-        const url = new URL(request.url)
-        if (url.pathname !== callbackPath) return htmlResponse(oauthCallbackHtml('error', 'OAuth callback route not found.'), 404)
-        if (claimed) return htmlResponse(oauthCallbackHtml('error', 'This OAuth callback has already been used.'), 409)
-        const err = url.searchParams.get('error')
-        if (err) {
-          const desc = url.searchParams.get('error_description') ?? err
-          finish(undefined, new Error(`OpenRouter authorization failed: ${desc}`))
-          return htmlResponse(oauthCallbackHtml('error', 'OpenRouter authorization was denied.', desc), 400)
+      fetch(request, finish, signInPage) {
+        const result = parseBrowserReturn(request, callbackPath, null)
+        if (result.kind === 'invalid') return signInPage('OpenRouter', 'invalid', result.status)
+        if (claimed) return signInPage('OpenRouter', 'invalid', 409)
+        if (result.kind !== 'code') {
+          finish(undefined, new Error(result.kind === 'denied' ? 'OpenRouter authorization failed: access denied' : 'OpenRouter authorization failed'))
+          return signInPage('OpenRouter', result.kind, 400)
         }
-        const code = url.searchParams.get('code')
-        if (!code) return htmlResponse(oauthCallbackHtml('error', 'OpenRouter returned no authorization code.'), 400)
         claimed = true
-        return exchangeOpenRouterAuthorizationCode(code, verifier, options.signal, fetchCtx).then(
-          result => { finish(result); return htmlResponse(oauthCallbackHtml('success', 'Signed in to OpenRouter. You may now close this page.')) },
+        return exchangeOpenRouterAuthorizationCode(result.code, verifier, options.signal, fetchCtx).then(
+          result => { finish(result); return signInPage('OpenRouter', 'received') },
           e => {
-            const msg = e instanceof Error ? e.message : 'Unknown token exchange error'
-            finish(undefined, e instanceof Error ? e : new Error(msg))
-            return htmlResponse(oauthCallbackHtml('error', 'OpenRouter key exchange failed.', msg), 502)
+            finish(undefined, e instanceof Error ? e : new Error('Unknown token exchange error'))
+            return signInPage('OpenRouter', 'failed', 502)
           },
         )
       },

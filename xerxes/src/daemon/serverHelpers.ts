@@ -645,13 +645,13 @@ export function parseNativeSamplingValue(key: NativeSamplingKey, raw: string, ef
   if (key === 'thinking') { const l = raw.toLowerCase(); return ['on', 'true', '1'].includes(l) ? true : ['off', 'false', '0'].includes(l) ? false : undefined; }
   if (key === 'reasoning_effort') return efforts.find(e => e.toLowerCase() === raw.trim().toLowerCase());
   if (key === 'service_tier') { const t = raw.trim().toLowerCase(); return ['auto', 'default', 'flex', 'priority'].includes(t) ? t : undefined; } const v = Number(raw);
-  if (!Number.isFinite(v)) return undefined; if (key === 'temperature') return v >= 0 && v <= 2 ? v : undefined; if (key === 'top_p') return v >= 0 && v <= 1 ? v : undefined;
+  if (!Number.isFinite(v)) return undefined; if (key === 'temperature') return v >= 0 && v <= 2 ? v : undefined; if (key === 'top_p' || key === 'min_p') return v >= 0 && v <= 1 ? v : undefined;
   if (key === 'max_tokens' && openAiLimits) return Number.isSafeInteger(v) && (v === -1 || (v >= 1 && v <= 1_000_000)) ? v : undefined;
   if (key === 'max_tokens' || key === 'top_k' || key === 'thinking_budget') return Number.isInteger(v) && v >= 0 && v <= 100_000 ? v : undefined;
   return v >= -2 && v <= 2 ? v : undefined; }
 export function invalidSamplingMessage(key: NativeSamplingKey, efforts: readonly string[], openAiLimits: boolean): string {
   if (key === 'max_tokens' && openAiLimits) return '`max_tokens` must be a positive integer from 1 to 1000000, or `-1` for no user-set output cap. `0` is not a valid output budget.';
-  if (key === 'temperature') return '`temperature` must be a finite number from 0 to 2.'; if (key === 'top_p') return '`top_p` must be a finite number from 0 to 1.';
+  if (key === 'temperature') return '`temperature` must be a finite number from 0 to 2.'; if (key === 'top_p' || key === 'min_p') return `\`${key}\` must be a finite number from 0 to 1.`;
   if (key === 'thinking') return '`thinking` must be `on` or `off`.';
   if (key === 'reasoning_effort') return efforts.length ? `\`reasoning_effort\` must be one of: ${efforts.join(', ')}.` : '`reasoning_effort` is not available for this model.';
   if (key === 'service_tier') return '`service_tier` must be one of: auto, default, flex, priority.'; return `\`${key}\` must be a valid finite numeric value.`; }

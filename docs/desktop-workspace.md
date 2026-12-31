@@ -9,6 +9,14 @@ their immediate disconnect cancellation until updated.
 
 The desktop client renders locally and uses the same daemon and persisted sessions as the terminal client. Start a development build with `bun run --cwd xerxes build:desktop`, then `bun run --cwd xerxes desktop` (requires Electron and Bun).
 
+## Finding your way around
+
+- **Top bar.** Your threads are tabs: the ones waiting for you come first, then running ones, then the most recent. **Superagent**, **Agents**, **Plugins**, **Schedules** and **Artifacts** sit beside them, or under **Go to** in a narrower window. **All threads** opens the full list with search, filters, pins and other machines. A number on it counts threads that need you or failed but have no tab. The list closes itself after a minute without use; **Settings › General › Hide the threads panel when idle** turns that off.
+- **Conversation and work area.** The conversation stays on the left. On the right, **Changes**, **Files**, **Terminal**, **Browser**, **Agents** and **Activity** always keep the same place, and **More** holds the rest. An open thread shows its changes, or its activity if nothing has changed yet. Click a changed file in the conversation to open its diff there. The filled button in the header is the next Git step: **Commit all**, **Commit staged**, **Publish branch**, **Push** or **Pull**. A commit without a message takes you to the message field first. The conversation takes just under half of the window until you drag the line between the two sides; your width is then kept. On a wide window **Activity** shows background work in its own column.
+- **Terminal** draws text, boxes, block letters and progress bars on the graphics card, so shapes join up and fast output stays smooth. In a light theme, colours too pale to read are darkened. If the graphics card is unavailable it falls back to plain page text.
+- **Darius** works until every check passes. You can pause or stop it at any time, and nothing reaches your project until you apply it. **Activity** lists what it did and what it cost.
+- **Narrow windows** show one side at a time. Open a view from **Views** in the conversation header, and close it to return.
+
 ## Working in the app
 
 - **Local XERXES** accepts screenshots and copied images with **⌘V**. You can also paste files copied in Finder, use the paperclip or drop files anywhere on the composer. Remove a file with **×**. Send with or without text. While XERXES is working, **Enter** queues the message and **⌘Enter** stops the current turn and sends yours. Hub and Satrap chats are text only.
@@ -17,7 +25,7 @@ The desktop client renders locally and uses the same daemon and persisted sessio
 - **Sessions** opens existing conversations and creates new ones. The composer sends real turns; approvals, questions, cancellation, model selection, and session search use the daemon.
   With a configured local Superagent and Autopilot off, Superagent gets the first chance to answer routine questions from private native desktop tasks, including tasks it started. It can only answer the specific pending question. The conversation shows its answer. If it needs your judgment or cannot reply within 45 seconds, the original question appears with **Superagent needs your input**. Screen access, external ACP questions and ordinary tool permissions stay with you.
 - **Plan ready** on a private native task: choose **Ask XERXES to review** to delegate just this card. You can still decide while it reviews; the first decision wins. Continuing restores the existing permission policy. Sending it back gives the task feedback and leaves it in plan mode. **Decided by XERXES** shows the result in chat. With Auto on, a new plan starts a review automatically. Watch-only records a proposal for you instead; with Autopilot off there is no automatic review. A missing plan, an external agent or a request to change modes still needs your decision.
-  A moving outline marks a question, approval, or plan waiting for your reply, even if the agent is still running. It stays still with reduced motion enabled. From Superagent or another workspace page, choose **Review request** in the header to return to the question. The desktop checks reply access automatically. If only the original connection can answer, choose **Recover turn…** to review your options. **Stop only** ends the waiting turn. **Stop and ask again** also sends a new message asking the agent to repeat its question. Neither action resends your earlier answer.
+  An amber outline marks a question, approval, or plan waiting for your reply, even if the agent is still running. From Superagent or another workspace page, choose **Review request** in the header to return to the question. The desktop checks reply access automatically. If only the original connection can answer, choose **Recover turn…** to review your options. **Stop only** ends the waiting turn. **Stop and ask again** also sends a new message asking the agent to repeat its question. Neither action resends your earlier answer.
 - **Agents** opens project specialists. Select one to read or edit its instructions, choose **New** for a manual definition, or press **G** to describe a specialist and generate a draft with the current model. Generation requires a configured provider. Review and save the draft before it becomes available for delegation.
 - **Extensions** shows installed skills and tools, their instructions, and plugin inventory. Plugin installation and enable/disable actions use the runtime. MCP configuration opens the existing settings editor.
 - **Scheduled work** previews cron timing before creation. Schedules can be edited, paused, resumed, inspected, and removed. History comes from persisted runs. Example: `0 8 * * 1-5` runs at 08:00 on weekdays in the selected timezone.
@@ -58,7 +66,7 @@ An earlier Xerxes version can open the profile while every note is 500 character
 
 ## Follow-ups and previews
 
-When you start a new thread, click the project name in the heading or under the composer to switch workspaces and keep your draft. To resume an existing conversation, select it in the sidebar.
+When you start a new thread, click the project name in the heading or under the composer to switch workspaces and keep your draft. To resume an existing conversation, select its tab or find it in **All threads**.
 
 Open the model picker to search **All models** across configured providers. Choose a provider icon to narrow the list. If an agent needs a connection to list its models, choose **Connect** for that agent.
 
@@ -82,7 +90,7 @@ Session ownership is checked before initialization can replace a binding. A sess
 
 The workspace control selects local folders or saved SSH workspaces. **Add remote workspace** can discover host aliases from the local SSH configuration, browse remote folders, and save the selected project. Connecting installs or updates the managed remote runtime, then forwards its Unix socket. The desktop renderer stays local.
 
-Selecting SSH keeps the local conversation alive in a retained view inside the same window. The sidebar exposes **This Mac** and other connected SSH hosts, including their saved chats and live working status. Selecting one returns to its existing view without reloading or cancelling work. Drafts and remembered sessions are scoped to the endpoint as well as the workspace, so identical paths on different machines cannot overwrite one another. Failed SSH setup leaves local navigation available; disconnected endpoints retain their last known chat list.
+Selecting SSH keeps the local conversation alive in a retained view inside the same window. **All threads** lists **This Mac** and other connected SSH hosts, including their saved chats and live working status. Selecting one returns to its existing view without reloading or cancelling work. Drafts and remembered sessions are scoped to the endpoint as well as the workspace, so identical paths on different machines cannot overwrite one another. Failed SSH setup leaves local navigation available; disconnected endpoints retain their last known chat list.
 
 SSH uses existing authentication and known-host records. An unknown host key opens a verification dialog naming the host and its fingerprint; **Trust and connect** saves it to `~/.ssh/known_hosts`, and cancelling ends the attempt without opening a tunnel. Only a first-trust prompt is answered: password and passphrase prompts are never shown as host trust, and a changed key is never replaced automatically. Every step opens its own connection instead of reusing a cached `ControlMaster`, so a working terminal session cannot hide a missing known-host record. No provider credentials are copied to the remote machine. Configure providers there as needed.
 
@@ -101,9 +109,19 @@ In chat or Superagent, tap the microphone or press **⌘⇧D** (**Ctrl+Shift+D**
 
 **Settings → Voice** lets you try dictation without changing a chat, select an input and language, switch between tap and hold, or turn dictation off. Personal spellings and corrections such as `easy dell = EasyDeL` apply on this device. Optional English filler removal also runs locally.
 
-On supported Macs, Apple Speech runs on the device. Words appear at the cursor in the prompt as you speak. Corrections replace tentative words in place. Press **Esc** to restore the previous text and selection. Typing over a live result ends dictation and keeps your edit. If live transcription is unavailable, the recording is processed locally when you finish. The first use may download a language model from Apple. A local error never switches to a provider. Building this option requires the macOS 26 SDK or newer, and running it requires macOS 26 or newer.
+On a Mac, dictation uses **Built-In ASR** unless you choose another method. It runs on the device, and English and Persian work without a download. Words appear at the cursor in the prompt as you speak. Corrections replace tentative words in place. Press **Esc** to restore the previous text and selection. Typing over a live result ends dictation and keeps your edit. If live transcription is unavailable, the recording is processed locally when you finish. A local error never switches to a provider.
+
+With **Language** set to **Automatic**, Built-In ASR hears which language you speak and checks again when you finish. If its first guess was wrong, it writes the text again. It chooses between English, Persian, the languages you have downloaded, and your Mac's own languages when their model is installed. Each recording is written in one language, so a sentence that mixes two is written in one of them. If you clearly speak a language that is not installed, it says which one. In our test it was right on all 763 recorded English and Persian sentences.
+
+To dictate in another language, choose it under **Language** in **Settings → Voice**, then select **Download** (31 to 39 MB for each language group, once, from Hugging Face). Languages in the same group share one download. Russian and Ukrainian come with English, but Automatic uses them only if they are among your Mac's languages. Each file is checked against a fixed checksum before use. **Remove** deletes the download for the selected language. Downloads are stored in `speech-models/tinyasr` in your Xerxes home folder.
+
+Built-In ASR runs Telegram's TinyASR models, covered by the Apache License 2.0. Their training data is covered by CC BY 3.0. The language detector is based on OpenAI's Whisper, and speech is found with Silero VAD. Both are under the MIT License.
+
+**On this Mac · Apple Speech** uses the speech recognizer built into macOS. The first use may download a language model from Apple. Building this option requires the macOS 26 SDK or newer, and running it requires macOS 26 or newer.
 
 **On this device · Parakeet (English)** runs NVIDIA's Parakeet model locally. Choose it in **Settings → Voice**, then select **Download** (731 MB, once, from Hugging Face). Nothing downloads until you ask, and the file is checked against a fixed checksum before use. Audio stays on the device. Words appear as you speak. When you finish, the whole recording is read again to restore punctuation. The model unloads after five idle minutes. **Remove** deletes the download. The model is stored in `speech-models` in your Xerxes home folder and is covered by the NVIDIA Open Model License.
+
+In our test with 394 recorded English sentences from the FLEURS dataset, the word error rate was 5.3% for Parakeet, 8.2% for Apple Speech and 8.7% for Built-In ASR. On 369 Persian sentences Built-In ASR scored 6.7%. It sometimes misses very short phrases such as "Bye", so the wake word and live voice calls use other recognizers. The languages you download have not been measured here.
 
 Recording continues for a fifth of a second after you finish, so the last word is not cut off.
 
@@ -261,3 +279,42 @@ explicitly opened windows retain separate window groups.
 
 The sidebar refreshes live session state every five seconds, including tasks in other workspaces.
 Running tasks use blue; a failed refresh preserves the last known state instead of declaring them idle.
+
+### The model a new thread starts on
+
+A new thread starts on the model you picked last, with its thinking level, whichever provider it belongs to. Older threads keep their own model. Choosing another main provider in **Settings** counts as a newer pick. Outside agents such as Antigravity are chosen per thread.
+
+### Renaming or moving a project folder
+
+If you rename or move a project folder, its threads say that the folder is missing. Choose **Find folder…** and pick the new place. The workspace menu marks such a folder too, with **Find…** next to it. Every thread of that project moves there, along with its notes and schedules. Stop any work that is still running in the project first. An outside agent such as Antigravity starts again in the new folder with your next message. If it cannot reopen its own session there, it starts a fresh one and the thread says so.
+
+## How Darius builds
+
+Darius turns one request into a reviewed change. It works in its own copy of your project, so you can keep editing and committing.
+
+1. **Brief.** One agent describes how the result will be used and how it can fail, one writes the brief, and a third looks for gaps. You see its open questions before you start the build. Answer them or ask for a change in the box at the bottom, edit the brief yourself, or start as it is. While that box holds text, its button is **Update brief**, so a request is never skipped by starting the build.
+2. **Build.** The checks first run on your untouched project, so you can later see which ones the change fixed. The builder then edits and runs the project's checks itself until they pass.
+3. **Verify.** Xerxes runs the approved checks again. The result comes from the command, not from a model.
+4. **Review.** Separate reviewers read the change. If they find a real problem, it goes back to the builder.
+5. **Apply.** Press **Review changes** to read the patch one file at a time, with the files listed by folder. The arrow keys move through the list. Nothing reaches your project until you press **Apply**. If your files changed in the meantime, Darius moves the change onto them and checks it again.
+
+Darius stops and asks only when it needs you:
+
+| It says | What you can do |
+| --- | --- |
+| **Darius needs your permission** | Unlock the named files, or let checks use ports on this computer and the GPU. The build continues where it was. |
+| **Darius has a question** | Answer it, or choose **Let Darius decide**. |
+| **Your files changed** | Rebuild on your latest files. Finished work is kept. |
+| **Build needs attention** | Read why it stopped, then continue or edit the brief. An open build stops by itself after the same failure 12 times in a row, 15 rounds of review objections, or 40 repairs. |
+
+Reviewers' other questions do not stop the build. Darius takes the safest option and lists the question under **What was built**.
+
+### What checks can use
+
+Checks run without internet and cannot change your project. They can use dependencies that are already installed: `node_modules`, `.venv`, and downloaded Cargo and Go packages. JavaScript, Python, Rust, Go and Swift projects are supported. Install new dependencies yourself before you start a build that needs them. A Rust project needs a `Cargo.lock`; run `cargo generate-lockfile` once if it has none. Allowing a build to change `Cargo.toml` also lets cargo update `Cargo.lock`.
+
+A check can also run in one part of your project, for example `npm --prefix web test`, `swift test --package-path macos` or `cargo test --manifest-path api/Cargo.toml`.
+
+Files that Git ignores are not part of a change, so Darius removes any the builder made before it runs the checks. What passes there also passes in your project. Your own uncommitted files always stay, even when the build adds a rule to `.gitignore` that covers them.
+
+Existing tests, manifests and runner settings stay locked unless the brief lists them under **Unlocked files**. Credentials, `.git` and agent instructions can never be unlocked.

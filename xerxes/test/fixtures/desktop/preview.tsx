@@ -2,14 +2,53 @@
 // Licensed under the Apache License, Version 2.0.
 
 /** Isolated desktop stress fixture. Never imported by the production entry. */
+import { FACTORY_STEPS, factoryJob, factoryRows, largeDiff, type FactoryStep } from './factoryJob.js'
+import { connectedHost, connectedReply } from './connectedHost.js'
+import { workingBackground, workingBoard, workingFiles, workingOutputs, workingSwarm, drawnTerminal, workingTerminal, workingUsage } from './workingSession.js'
 import { createRoot } from 'react-dom/client'
 import { useSyncExternalStore } from 'react'
 import { isStyleChoice, restoreAppearance, saveAppearance } from '../../../src/desktop/renderer/appearance.js'
+import { parseUnifiedDiff } from '../../../src/workspace/gitDiff.js'
+import { applyBackdrop, loadBackdrop } from '../../../src/desktop/renderer/backdrop.js'
 import { Shell } from '../../../src/desktop/renderer/App.js'
 import { BlockBuilder, blocksFromStoredMessages } from '../../../src/desktop/renderer/blocks.js'
 import { foldAgentEvent } from '../../../src/desktop/renderer/agentEvents.js'
 import { store, type Snapshot } from '../../../src/desktop/renderer/store.js'
 import type { DaemonEvent, TerminalDetail, XerxesBridge } from '../../../src/desktop/renderer/types.js'
+
+const fixtureDiff = `@@ -14,17 +14,26 @@ export class SessionReconnectController {
+   private attempts = 0
+   private timer: Timer | undefined
+
+-  async reconnect(): Promise<void> {
+-    this.attempts += 1
+-    await this.transport.open()
++  /** Reopens the saved session. A cancelled attempt never replaces it. */
++  async reconnect(signal: AbortSignal): Promise<ReconnectResult> {
++    const attempt = ++this.attempts
++    const saved = await this.store.read(this.sessionId)
++    if (!saved) return { kind: 'missing' }
++    await this.transport.open({ signal, resume: saved.cursor })
++    if (signal.aborted) return { kind: 'cancelled', attempt }
++    this.attempts = 0
++    return { kind: 'restored', cursor: saved.cursor }
+   }
+
+   dispose(): void {
+     clearTimeout(this.timer)
+-    this.transport.close()
++    this.timer = undefined
++    void this.transport.close()
+   }
+@@ -58,6 +67,9 @@ function backoff(attempt: number): number {
+   const base = Math.min(30_000, 250 * 2 ** attempt)
++  // Spread retries so a daemon restart is not met by every window at once.
++  const jitter = Math.random() * base * 0.2
+-  return base
++  return base + jitter
+ }`
+const fixtureDiffLines = parseUnifiedDiff(fixtureDiff.split('\n').map(line => line || ' ').join('\n')).lines
+
 
 // A running sub-agent with a whole saved conversation (agent-0, first in the
 // Activity rail): replies, reasoning, commands, an edit and a failed test.
@@ -162,6 +201,18 @@ function richSuperagentFixture() {
     ].map(step => ({ ...step, turn_id: 'ship' })),
   }
 }
+const workingSession=new URLSearchParams(location.search).get('scenario')==='Working session'
+const workingReply=(method:string):unknown=>{switch(method){
+  case 'git.status':return{ok:true,repository:{root:cwd,branch:'feat/runtime-fleet-and-verification',detached:false,hasHead:true,upstream:'origin/feat/runtime-fleet-and-verification',ahead:3,behind:0,staged:[],unstaged:workingFiles,untracked:[],conflicts:[],truncated:false,counts:{staged:0,unstaged:workingFiles.length,untracked:0,conflicts:0},lines:{added:48210,removed:19764}}}
+  case 'swarm.status':return workingSwarm
+  case 'swarm.board':return workingBoard
+  case 'outputs.list':return workingOutputs(cwd)
+  case 'usage.report':return workingUsage
+  case 'background.activity':return workingBackground(cwd)
+  case 'terminal.attach':return{ok:true,data:new URLSearchParams(location.search).has('drawn')?drawnTerminal:workingTerminal,running:true}
+  case 'terminal.resize':case 'terminal.detach':return{ok:true}
+  default:return undefined
+}}
 const bridge: XerxesBridge={
   async imageData({ path }) {
     return path.endsWith('missing.png') && ++imageAttempts > 1
@@ -170,6 +221,7 @@ const bridge: XerxesBridge={
   },
   onEvent:handler=>{fixtureListeners.add(handler);return()=>{fixtureListeners.delete(handler)}},async call<T>(method:string,params:Record<string,unknown>={}) {
   let result:unknown={ok:false,error:`Fixture does not implement ${method}`}
+  if(workingSession){const reply=workingReply(method);if(reply!==undefined)return reply as T}
   if(method==='complete') {const query=String(params.text||'');result={completions:query.startsWith('./') ? [{label:'src/',value:'./src/',meta:'dir'},{label:'session-reconnect-controller.ts',value:'./src/runtime/transport/connections/recovery/session-reconnect-controller.ts',meta:'file'},{label:'unavailable.txt',value:'./unavailable.txt',meta:'file'}] : skills.filter(s=>s.name.includes(query.replace('/skill ','').replace('/',''))).map(s=>({label:s.name,value:`/skill ${s.name}`,meta:s.description}))}}
   else if (method === 'superagent.open') result = new URLSearchParams(location.search).get('superagent') === 'rich' ? richSuperagentFixture() : superagentThreadFixture()
   else if (method === 'superagent.list') {
@@ -329,6 +381,13 @@ const bridge: XerxesBridge={
     await new Promise(resolve=>setTimeout(resolve,120))
     result={session_id:id,cwd,model:base.model,session:{id,key:id,title:`Review workspace ${id}`,cwd,transcript}}
   }
+  else if(method==='slash' && params.command==='/plugins list')result={ok:true,inventory:[]}
+  else if(method==='slash' && params.command==='/skills catalog')result={ok:true,catalog:[]}
+  else if(method==='slash' && String(params.command).startsWith('/hooks')){
+    const command="'/Users/me/.agents/skills/tidy/scripts/tidy' hook",row=(id:string,event:string,rest={})=>({id,event,matcher:'',command,added:true,origin:'skill',skill:'tidy',state:'on',...rest})
+    result={ok:true,choices:{saved:[],hooks:[row('1','SessionStart'),row('2','PostToolUse',{matcher:'Edit|Write'}),row('3','Stop'),row('4','SessionStart',{command:'other start --agent claude',added:false,origin:'claude-code',state:'other-app'})]},
+      inspection:{errors:[],recent:[{event:'after_tool_call',hookIndex:1,status:'completed',durationMs:221}],hooks:[{event:'on_session_start',agentEvent:'SessionStart',command,matcher:null},{event:'after_tool_call',agentEvent:'PostToolUse',command,matcher:'Edit|Write'},{event:'on_stop',agentEvent:'Stop',command,matcher:null}]}}
+  }
   else if(method==='slash' && params.command==='/reload-mcp')result={ok:false,error:'Fixture MCP configuration is unreadable'}
   else if(method==='slash'){const command=String(params.command||'');if(command.startsWith('/model '))patch({model:command.slice(7)});if(command.startsWith('/thinking '))patch({reasoningEffort:command.slice(10)});result={ok:true,text:command.startsWith('/goal')?base.goal:''}}
   else if(method==='context_breakdown')result={system_prompt_tokens:2100,tools_tokens:10000,messages_tokens:50000,total_tokens:62100,context_limit:262144}
@@ -343,6 +402,7 @@ const bridge: XerxesBridge={
   else if(method==='runtime.status')result={ok:true}
   // Visual-review stubs: the Source control, Terminal, Agent intelligence and Models pages render real content.
   else if(method==='git.status')result={ok:true,repository:{root:cwd,branch:'main',detached:false,hasHead:true,upstream:'origin/main',ahead:1,behind:0,staged:[{path:'src/desktop/layout.ts',status:'A'}],unstaged:[{path:'src/runtime/transport/connections/recovery/session-reconnect-controller.ts',status:'M'}],untracked:[],conflicts:[],truncated:false,counts:{staged:1,unstaged:1,untracked:0,conflicts:0},lines:{added:25,removed:8}}}
+  else if(method==='git.diff')result={ok:true,truncated:false,lines:fixtureDiffLines}
   else if(method==='terminal.open')result={ok:true,terminal_id:'fixture-shell'}
   else if(method==='artifacts.read' && params.id==='planfix001')result={ok:true,artifact:fixtureArtifact()}
   else if(method==='artifacts.read' && params.id==='docs')result={ok:false,error:'Artifact not found'}
@@ -373,7 +433,13 @@ const bridge: XerxesBridge={
     }
   }
   return result as T
-}, openPath:async path=>!path.endsWith('/unavailable'), getWorkspace:async()=>cwd,chooseWorkspace:async()=>{await new Promise(resolve=>setTimeout(resolve,800));if(++fixtureFolderAttempts===1)throw new Error("Fixture folder access denied. Choose an accessible folder.");patch({cwd:'/fixture/second-workspace'});return true},useWorkspace:async dir=>{patch({cwd:dir});return true}}
+}, openPath:async path=>!path.endsWith('/unavailable'), getWorkspace:async()=>cwd,relocateWorkspace:async()=>{await new Promise(resolve=>setTimeout(resolve,400));throw new Error('Work is still running in this project. Stop it, then try again')},chooseWorkspace:async()=>{await new Promise(resolve=>setTimeout(resolve,800));if(++fixtureFolderAttempts===1)throw new Error("Fixture folder access denied. Choose an accessible folder.");patch({cwd:'/fixture/second-workspace'});return true},useWorkspace:async dir=>{patch({cwd:dir});return true}}
+// `?host=connected` gives the desktop-only pages a paired Hub, signed-in accounts and mixed macOS permissions.
+const connected=new URLSearchParams(location.search).get('host')==='connected'
+if(connected){
+  const call=bridge.call.bind(bridge)
+  Object.assign(bridge,connectedHost,{call:async(method:string,params?:Record<string,unknown>)=>connectedReply(method,params)??call(method,params)})
+}
 Object.defineProperty(window,'xerxes',{value:bridge})
 ;(store as unknown as {bridge:XerxesBridge}).bridge=bridge
 localStorage.setItem('xerxes.desktop.setup.v1','done')
@@ -383,9 +449,9 @@ const requestedStyle=new URLSearchParams(location.search).get('style')
 // foreground window without taking focus away from the developer.
 if (new URLSearchParams(location.search).has('verify')) Object.defineProperty(document, 'hasFocus', { value: () => true })
 if(isStyleChoice(requestedStyle))saveAppearance({style:requestedStyle})
-restoreAppearance()
+restoreAppearance(); applyBackdrop(loadBackdrop())
 base.fleet=base.fleet?.map((row,i)=>({...row,status:i===3?"failed":row.status,agentDetails:{model:"fixture/reviewer",toolCount:12+i,summary:i<3?"Reviewing session persistence and cancellation boundaries.":"Checked the workspace behavior and recorded the findings.",error:i===3?"Permission denied while reading the protected workspace file.":"",inputTokens:4200+i*100,outputTokens:800,filesRead:["src/runtime/transport/connections/recovery/session-reconnect-controller.ts"],filesWritten:i<3?[]:["src/desktop/layout.ts"]}}));
-patch({...base,blocks})
+patch({...base,blocks,...(connected?{storageScope:''}:{})})
 function Preview(){return <Shell snap={useSyncExternalStore(store.subscribe,store.getSnapshot)} />}
 createRoot(document.getElementById('root')!).render(<Preview/> )
 const host=window as unknown as {fixture?:{onScenario(handler:(name:string)=>void):void}}
@@ -514,3 +580,27 @@ host.fixture?.onScenario(scenario)
 window.addEventListener('keydown', event => { if(event.altKey && (event.metaKey || event.ctrlKey)) { const names=['Welcome','Populated','Streaming','Reconnecting','Error','Onboarding','Restored labels','Export error','Artifacts','Runtime update']; const name=names[Number(event.code.replace('Digit',''))-1]; if(name){event.preventDefault();scenario(name)} } })
 
 const requestedScenario = new URLSearchParams(location.search).get('scenario'); if(requestedScenario) scenario(requestedScenario)
+if(new URLSearchParams(location.search).has('workspaces')){Object.assign(host.xerxes??window.xerxes,{missingFolders:async(dirs)=>dirs.filter(d=>d.endsWith('/eMLX'))});patch({cwd:'/Users/sam/Documents/Projects/inferrax',workspaceDirectories:['eMLX','Xerxes-Agents','EasyDeL','Palace'].map(n=>'/Users/sam/Documents/Projects/'+n),contexts:[{id:-9,remote:true,alias:'build-server',label:'build-server',workspacePath:'/home/sam/EasyDeL',workspace:'/home/sam/EasyDeL',sessions:[]}]})}
+// `?folder=missing` shows a thread whose project folder was renamed.
+if(new URLSearchParams(location.search).get('folder')==='missing')patch({cwdMissing:true})
+// `?darius=<step>` shows that point of a Darius job, `?darius=play` walks through all of them and `?darius=board` opens the job list.
+const darius=new URLSearchParams(location.search).get('darius')
+if(darius){
+  const call=bridge.call.bind(bridge)
+  const large=new URLSearchParams(location.search).has('large')
+  let shown:FactoryStep=FACTORY_STEPS.find(step=>step===darius)??(darius==='board'?'reviewing':'drafting')
+  const failure=new URLSearchParams(location.search).get('dariusError')??''
+  const show=(step:FactoryStep)=>{shown=step;patch({factory:{selected:true,run:large?{...factoryJob[step],diff:largeDiff}:factoryJob[step],busy:false,error:failure,...(failure?{actionError:failure}:{})}})}
+  const following:Readonly<Record<string,FactoryStep>>={start:'building',revise:'building',apply:'applied'}
+  bridge.call=async<T,>(method:string,params:Record<string,unknown>={})=>{
+    if(method!=='factory.run')return call<T>(method,params)
+    if(params.action==='board')return {ok:true,board:factoryRows,truncated:false} as T
+    const next=following[String(params.action)]
+    if(next)show(next)
+    return {ok:true,run:large?{...factoryJob[shown],diff:largeDiff}:factoryJob[shown]} as T
+  }
+  patch({fleet:[],connection:'online',personalizationSupported:true,navigating:null,acpConnecting:null,acpBinding:null,savedAcpBinding:null,submissionPending:false,blocks:[],approval:null,question:null,goal:'',todos:[],turnActive:false,noWorkspace:false,storageScope:'',currentId:'session-0',sessionKey:'session-0',currentTitle:'Stop discount codes being used twice',changes:[]})
+  show(shown)
+  if(darius==='board')patch({factoryBoard:{open:true,rows:factoryRows,truncated:false,error:''}})
+  if(darius==='play'){let i=0;setInterval(()=>{i=(i+1)%FACTORY_STEPS.length;show(FACTORY_STEPS[i]!)},6000)}
+}

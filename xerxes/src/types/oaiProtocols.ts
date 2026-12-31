@@ -3,7 +3,7 @@
 
 import { isRecord } from '../core/parse.js'
 import type { CompletionRequest, TokenUsage } from '../llms/client.js'
-import { DEFAULT_TEMPERATURE, DEFAULT_TOP_K } from '../llms/samplingDefaults.js'
+import { DEFAULT_MIN_P, DEFAULT_TEMPERATURE, DEFAULT_TOP_K, DEFAULT_TOP_P } from '../llms/samplingDefaults.js'
 import { messageToOpenAi, type ChatMessage, type ContentPart, type MessageContent } from './messages.js'
 import { toolCallFromOpenAi, toolCallToOpenAi, type JsonSchema, type OpenAiCustomToolCall, type OpenAiToolCall, type ToolCall, type ToolChoice, type ToolDefinition } from './toolCalls.js'
 
@@ -85,9 +85,9 @@ function parseSampling(body: Readonly<Record<string, unknown>>, fields: Readonly
     frequency_penalty: finiteNum(body.frequency_penalty, 'frequency_penalty', 0),
     repetition_penalty: finiteNum(body.repetition_penalty, 'repetition_penalty', 1),
     temperature: finiteNum(body.temperature, 'temperature', DEFAULT_TEMPERATURE),
-    top_p: finiteNum(body.top_p, 'top_p', 0.95),
+    top_p: finiteNum(body.top_p, 'top_p', DEFAULT_TOP_P),
     top_k: intInRange(body.top_k, 'top_k', DEFAULT_TOP_K, 0),
-    min_p: finiteNum(body.min_p, 'min_p', 0),
+    min_p: finiteNum(body.min_p, 'min_p', DEFAULT_MIN_P),
     suppress_tokens: intArr(body.suppress_tokens, 'suppress_tokens'),
     n: intInRange(body.n, 'n', 1, 1),
     stream: boolVal(body.stream, 'stream', false),

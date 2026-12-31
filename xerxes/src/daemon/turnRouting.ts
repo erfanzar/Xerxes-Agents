@@ -6,6 +6,7 @@ import { contextCalibrationRatio, estimateContextTokens } from '../context/windo
 import { isRecord } from '../core/parse.js'
 import type { LlmClient } from '../llms/client.js'
 import type { ProviderOverrides } from '../llms/providerRegistry.js'
+import type { RequestSampling } from '../llms/samplingDefaults.js'
 import { parseRoutingConfig } from '../routing/config.js'
 import { PolicyRouter, renderRouteDecision } from '../routing/router.js'
 import type { BudgetState, DataBoundaryMode, DataTrust, StepKind, TaskRequirements } from '../routing/types.js'
@@ -17,6 +18,8 @@ export interface RoutedProvider {
   /** A fixed window belongs only to the selected model. Some providers report it on the first reply. */
   readonly contextLimit?: number | ((model: string) => number | undefined)
   readonly maxOutputTokens?: (model: string) => number | undefined
+  /** Set when this route has its own sampling; absent means the runner's. */
+  readonly sampling?: RequestSampling
 }
 export type TurnRoute =
   | { readonly ok: true; readonly model: string; readonly routeId: string; readonly profile: string; readonly trust: DataTrust; readonly provider: RoutedProvider; readonly reason: string }
@@ -25,6 +28,9 @@ export interface TurnRoutingSession {
   readonly cwd: string; readonly messages: readonly unknown[]; readonly metadata: Record<string, unknown>
   readonly requestScaffold?: { readonly systemPrompt?: string | undefined; readonly toolSchemas?: readonly Readonly<Record<string, unknown>>[] | undefined } | undefined
 }
+export type TurnRouter<S extends TurnRoutingSession> = (
+  session: S, model: string, text: string, fixed?: { readonly profile?: string },
+) => TurnRoute | undefined
 export interface TurnRouterOptions<S extends TurnRoutingSession> {
   readonly runtime: () => Record<string, unknown>; readonly env?: Record<string, string | undefined>
   readonly profiles: { get(name: string): ProviderProfile | undefined }; readonly boundaryMode: (session: S) => DataBoundaryMode
@@ -65,17 +71,28 @@ export function estimateTurnRoutingTokens(session: TurnRoutingSession, model: st
   return Math.ceil(raw * contextCalibrationRatio(session.metadata, model))
 }
 
-export function createTurnRouter<S extends TurnRoutingSession>(options: TurnRouterOptions<S>): (session: S, model: string, text: string) => TurnRoute | undefined {
-  return (session, model, text) => {
+export function createTurnRouter<S extends TurnRoutingSession>(options: TurnRouterOptions<S>): TurnRouter<S> {
+  return (session, model, text, fixed) => {
     const routing = parseRoutingConfig(options.runtime(), options.env ?? process.env)
     if (routing.mode === 'off') return undefined
+    let routes = routing.routes
+    if (fixed) {
+      const profileName = (name: string) => options.profiles.get(name)?.name ?? name
+      const pin = fixed.profile === undefined ? undefined : profileName(fixed.profile)
+      routes = routes.filter(route => route.model === model && (pin === undefined || profileName(route.profile) === pin))
+      if (!routes.length) return { ok: false, reason: `no route matches the selected build model "${model}"${pin === undefined ? '' : ` and profile "${pin}"`}` }
+      // Resolve identity before checking policy. A policy exclusion must not select a different profile for another worker.
+      if (pin === undefined && new Set(routes.map(route => profileName(route.profile))).size > 1) {
+        return { ok: false, reason: `ambiguous provider profiles for build model "${model}"; select a provider profile explicitly` }
+      }
+    }
     const router = new PolicyRouter({
-      mode: routing.mode, routes: routing.routes, boundaryMode: options.boundaryMode(session),
+      mode: routing.mode, routes, boundaryMode: options.boundaryMode(session),
       trustOf: name => { const found = options.profiles.get(name); return found ? deriveDataTrust(found) : undefined },
     })
     const estimatedOutput = options.estimatedOutputTokens?.(session, model)
     const request: TaskRequirements = {
-      kind: turnKind(text), touchesPrivate: options.touchesPrivate?.(session) ?? false,
+      kind: fixed ? 'analysis' : turnKind(text), touchesPrivate: options.touchesPrivate?.(session) ?? false,
       estimatedInputTokens: estimateTurnRoutingTokens(session, model, text),
       ...(estimatedOutput === undefined ? {} : { estimatedOutputTokens: estimatedOutput }), needsTools: true,
     }

@@ -9,6 +9,7 @@ const scope = 'https://www.googleapis.com/auth/gmail.readonly https://www.google
 const calendarScope = 'https://www.googleapis.com/auth/calendar.events.owned'
 function fixture(expectedScope = scope) {
   const vault = new Map<string, string>()
+  const pages: { status: number; html: string }[] = []
   const requests: URLSearchParams[] = []
   const api: { url: string; authorization: string | null }[] = []
   let now = 1000, fail = false, challenge = '', revoked = false
@@ -45,13 +46,33 @@ function fixture(expectedScope = scope) {
       expect(callback.hostname).toBe('127.0.0.1')
       callback.searchParams.set('code', 'one-time-code')
       callback.searchParams.set('state', 'wrong')
-      expect((await fetch(callback)).status).toBe(400)
+      const wrong = await fetch(callback)
+      pages.push({ status: wrong.status, html: await wrong.text() })
+      expect(wrong.status).toBe(400)
       callback.searchParams.set('state', q.get('state') ?? '')
-      expect((await fetch(callback)).ok).toBe(true)
+      const accepted = await fetch(callback)
+      pages.push({ status: accepted.status, html: await accepted.text() })
+      expect(accepted.ok).toBe(true)
     },
   })
-  return { accounts, requests, vault, api, challenge: () => challenge, revoked: () => revoked, expire() { now += 3601 }, fail() { fail = true } }
+  return { accounts, requests, vault, pages, api, challenge: () => challenge, revoked: () => revoked, expire() { now += 3601 }, fail() { fail = true } }
 }
+
+test('Google hands off without claiming success before the exchange, with the real local Xerxes logo', async () => {
+  const f = fixture()
+  await f.accounts.configure('123-test.apps.googleusercontent.com')
+  f.fail()
+  await expect(f.accounts.signIn('gmail')).rejects.toThrow('Google sign-in failed')
+  expect(f.pages.map(p => p.status)).toEqual([400, 200])
+  const png = Buffer.from(await Bun.file(new URL('../../assets/logo-128.png', import.meta.url)).arrayBuffer()).toString('base64')
+  for (const { html } of f.pages) {
+    expect(html.startsWith('<!doctype html>')).toBeTrue()
+    expect(html.includes(`data:image/png;base64,${png}`)).toBeTrue()
+    expect(html).not.toMatch(/<script|one-time-code|private-|is connected|successful|signed in/i)
+  }
+  expect(f.pages[1]?.html).toContain('Return to Xerxes')
+  expect(f.vault.has('gmail')).toBeFalse()
+})
 
 test('Google consent binds state and PKCE; refresh is single-flight; sign out revokes and deletes', async () => {
   const f = fixture(), a = f.accounts

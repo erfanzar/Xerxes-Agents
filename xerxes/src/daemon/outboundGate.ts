@@ -37,11 +37,21 @@ async function admit(request: CompletionRequest, context: OutboundGateContext, s
   if (!verdict.allow) throw new DataBoundaryError('DATA_BOUNDARY_DENIED', `Data boundary: ${verdict.reason}`)
 }
 
-export function gateLlmClient(llm: LlmClient, context: OutboundGateContext | undefined): LlmClient {
-  if (context === undefined) return llm
+/** A revocable surface may only shrink. Check it again after asynchronous
+ * approval and admit the exact reduced payload, never the stale original. */
+export function gateLlmClient(llm: LlmClient, context: OutboundGateContext | undefined, narrow?: (request: CompletionRequest) => CompletionRequest): LlmClient {
+  if (!context && !narrow) return llm
+  const approved = async (input: CompletionRequest, signal?: AbortSignal): Promise<CompletionRequest> => {
+    const request = narrow?.(input) ?? input
+    if (!context) return request
+    await admit(request, context, signal)
+    const current = narrow?.(request) ?? request
+    if (current !== request) await admit(current, context, signal)
+    return current
+  }
   return {
-    async *stream(request, signal) { await admit(request, context, signal); yield* llm.stream(request, signal) },
-    ...(llm.complete ? { complete: async (request: CompletionRequest, signal?: AbortSignal): Promise<LlmCompletion> => { await admit(request, context, signal); return llm.complete!(request, signal) } } : {}),
+    async *stream(request, signal) { yield* llm.stream(await approved(request, signal), signal) },
+    ...(llm.complete ? { complete: async (request: CompletionRequest, signal?: AbortSignal): Promise<LlmCompletion> => llm.complete!(await approved(request, signal), signal) } : {}),
     ...(llm.close ? { close: () => llm.close!() } : {}),
     ...(llm.authFingerprint ? { authFingerprint: (signal?: AbortSignal) => llm.authFingerprint!(signal) } : {}),
   }

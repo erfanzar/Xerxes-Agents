@@ -8,7 +8,7 @@ import { ValidationError } from '../core/errors.js'
 import type { ToolRegistry } from '../executors/toolRegistry.js'
 import { localOnlyActive, localOnlyRefusal } from '../runtime/localOnly.js'
 import { memoryGuardNote } from '../runtime/memoryGuard.js'
-import { ProcessRegistry, terminateProcessSubtree, type ProcessSignal } from '../runtime/processRegistry.js'
+import { ProcessRegistry, sweepProcessGroupAfterExit, terminateProcessSubtree, type ProcessSignal } from '../runtime/processRegistry.js'
 import { parseTerminalOutputCursor } from '../runtime/terminalOutput.js'
 import type { TerminalRegistry } from '../runtime/terminalRegistry.js'
 import type { BoundCommandSandbox, CommandSandboxRunner } from '../security/commandSandbox.js'
@@ -179,13 +179,14 @@ export async function executeCommand(
   }
   const workdir = optionalString(inputs, 'workdir') ?? '.', argv = [command, ...args]
   const taskName = optionalString(inputs, 'description')?.replace(/\s+/g, ' ').trim().slice(0, 120) || argv.join(' ').slice(0, 60)
-  const timeout = requireRange(optionalInteger(inputs, 'timeout_ms', DEFAULT_TIMEOUT_MS), 'timeout_ms', 1, 120_000)
+  const timeout = requireRange(optionalInteger(inputs, 'timeout_ms', DEFAULT_TIMEOUT_MS), 'timeout_ms', 1, sandbox?.isolatedCheck ? 900_000 : 120_000)
   const maxOutputChars = requireRange(optionalInteger(inputs, 'max_output_chars', DEFAULT_MAX_OUTPUT_CHARS), 'max_output_chars', 1, 1_000_000)
   const cwd = await paths.resolve(workdir)
   if (!(await isDirectory(cwd))) throw new ValidationError('workdir', 'must refer to an existing workspace directory', workdir)
   if (signal?.aborted) throw new DOMException('Command interrupted before execution.', 'AbortError')
 
   if (optionalBoolean(inputs, 'run_in_background', false)) {
+    if (sandbox?.isolatedCheck) throw new ValidationError('run_in_background', 'not allowed for an isolated check')
     if (background === undefined) throw new ValidationError('run_in_background', 'is not enabled by this host', true)
     if (stdin !== undefined) throw new ValidationError('stdin', 'cannot be combined with run_in_background; write the input to a file and pass its path', true)
     const [startCommand = command, ...startArgs] = sandbox ? sandbox.wrap(argv) : argv
@@ -201,7 +202,7 @@ export async function executeCommand(
   const cancel = (): void => { cancelRequested = true; requestTermination('SIGTERM') }
   signal?.addEventListener('abort', cancel, { once: true })
 
-  const canAdopt = background !== undefined && ownerSessionId !== undefined
+  const canAdopt = !sandbox?.isolatedCheck && background !== undefined && ownerSessionId !== undefined
   let requestAdoption: (() => void) | undefined
   const adoption = new Promise<'adopt'>(resolve => { requestAdoption = () => resolve('adopt') })
   const timer = setTimeout(() => { if (canAdopt) { requestAdoption?.(); return }; timedOut = true; requestTermination('SIGTERM') }, timeout)
@@ -211,7 +212,7 @@ export async function executeCommand(
   let stdoutDrain: StreamDrain | undefined, stderrDrain: StreamDrain | undefined
   let observedExit: number | null = null, adoptedByBackground = false, fallbackExit: number | undefined
 
-  const mirror = ownerSessionId === undefined ? undefined : terminals?.open({
+  const mirror = ownerSessionId === undefined || sandbox?.isolatedCheck ? undefined : terminals?.open({
     id: `fg_${crypto.randomUUID().replaceAll('-', '').slice(0, 10)}`, kind: 'foreground', ownerSessionId,
     command: argv.join(' ') + (stdin === undefined ? '' : ` < stdin (${stdin.length} chars)`), cwd,
     control: { kill: async sig => { requestTermination(sig) } },
@@ -221,7 +222,7 @@ export async function executeCommand(
   try {
     childStartedAt = Date.now()
     const proc = Bun.spawn(sandbox ? sandbox.wrap(argv) : argv, {
-      cwd, ...(sandbox ? { env: { ...process.env, ...sandbox.env } } : {}),
+      cwd, ...(sandbox ? { env: sandbox.isolatedCheck ? sandbox.env : { ...process.env, ...sandbox.env } } : {}),
       stdin: stdin === undefined ? 'ignore' : new TextEncoder().encode(stdin),
       stdout: 'pipe', stderr: 'pipe', ...(PROCESS_GROUPS_AVAILABLE ? { detached: true } : {}),
     })
@@ -248,6 +249,13 @@ export async function executeCommand(
     }
     const exitCode: number = outcome.kind === 'exit' ? outcome.code : (fallbackExit ?? 137)
     observedExit = exitCode
+    if (sandbox?.isolatedCheck) {
+      // A runner can exit zero while a worker still owns its pipes or keeps
+      // running. Do not issue a receipt until the foreground group is gone.
+      await termination
+      await sweepProcessGroupAfterExit(proc)
+      await confirmGroupExit(proc.pid)
+    }
     await raceBounded(Promise.all([stdoutDrain.done, stderrDrain.done]).then(() => undefined), OUTPUT_SETTLE_MS)
 
     const stdoutResult = stdoutBuffer.summarize(maxOutputChars), stderrResult = stderrBuffer.summarize(maxOutputChars)
@@ -274,6 +282,19 @@ export async function executeCommand(
     if (!adoptedByBackground) { stdoutDrain?.cancel(); stderrDrain?.cancel() }
     mirror?.close(observedExit)
   }
+}
+
+async function confirmGroupExit(pid: number): Promise<void> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try { process.kill(-pid, 0) } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ESRCH') return
+      // Darwin can return EPERM between SIGKILL and reaping the last group
+      // member. Only ESRCH is evidence of exit; a persistent EPERM must fail.
+      if (!(error instanceof Error && 'code' in error && error.code === 'EPERM')) throw error
+    }
+    await Bun.sleep(20)
+  }
+  throw new Error('The isolated check left a running process')
 }
 
 async function isDirectory(path: string): Promise<boolean> {

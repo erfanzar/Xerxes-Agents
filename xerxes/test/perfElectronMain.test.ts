@@ -484,7 +484,10 @@ describe('Electron main & BrowserTab performance posture', () => {
     expect(main).toContain('applyChromiumPerformanceSwitches(app.commandLine)')
     expect(main).toContain('backgroundThrottling: false')
     expect(main).toContain('setBackgroundThrottling(occluded && otherId !== call?.owner)')
-    expect(main).toContain('isBusy: () => Boolean(voiceCall?.owner === id')
+    // Both owners must survive background eviction, regardless of guard order.
+    const busy = main.match(/isBusy: \(\) => Boolean\((.+)\),/)?.[1]?.split(' || ')
+    expect(busy).toContain('voiceCall?.owner === id')
+    expect(busy).toContain("session.factoryStatus === 'working'")
     expect(main).toContain('if (voiceCall && voiceCall.owner !== id) return false')
     expect(main).toContain('spellcheck: false')
     expect(main).toContain('enableWebSQL: false')

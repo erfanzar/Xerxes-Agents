@@ -8,6 +8,8 @@ import { desktopError } from './desktopRpc.js'
 import { localMachineLabel } from './runModeView.js'
 import { SelectField } from './SelectField.js'
 import type { XerxesBridge } from './types.js'
+import { compactTokens, resetIn } from '../../auth/usageView.js'
+import { LimitMeter } from './UsagePanel.js'
 
 export interface AccountRow { id: string; kind: string; label: string; profileName: string; provider: string; model: string; available: boolean }
 export type AgyCredentialMode = 'adc' | 'gemini_api_key' | 'keyring'
@@ -66,13 +68,20 @@ export function ProviderLoginLink({ url, busy, write }: { url: string; busy: boo
   )
 }
 
+function AccountMeter({ window: w }: { window: UsageWindow }): ReactElement {
+  if (!Number.isFinite(w.used_percent)) return <span>{formatAccountUsageWindow(w)}</span>
+  const at = w.resets_at ? Date.parse(w.resets_at) : Number.NaN
+  return <LimitMeter label={w.label} used={w.used_percent} note={w.detail ?? undefined} reset={Number.isFinite(at) ? resetIn({ resetsAt: at }, undefined) : undefined} />
+}
+
 export function AccountRecordedUsage({ report }: { report: RecordedUsage }): ReactElement {
   if (report.status !== 'available') return <span>Recorded usage unavailable on this workspace. No consumption or price estimate was made.</span>
-  const since = typeof report.since === 'number' && Number.isFinite(report.since) ? ` since ${new Date(report.since).toLocaleString()}` : ''
+  const since = typeof report.since === 'number' && Number.isFinite(report.since) ? ` since ${new Date(report.since).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : ''
+  const tokens = (count: number | undefined): string => compactTokens(count ?? 0)
   return (
     <span className="provider-account__recorded">
-      Recorded on this workspace for profile {report.profile} (by profile name, not credential){since}: {report.calls} calls · {report.input_tokens} input · {report.output_tokens} output · {report.cache_read_tokens} cache read · {report.cache_write_tokens} cache write tokens
-      <span>{typeof report.cost_usd === 'number' && Number.isFinite(report.cost_usd) ? `Published-price cost: $${report.cost_usd.toFixed(4)} (not a provider bill)` : 'Price unavailable; no dollar estimate.'}</span>
+      Recorded on this workspace for profile {report.profile} (by profile name, not credential){since}: {report.calls} calls · {tokens(report.input_tokens)} input · {tokens(report.output_tokens)} output · {tokens(report.cache_read_tokens)} cache read · {tokens(report.cache_write_tokens)} cache write tokens
+      <span>{typeof report.cost_usd === 'number' && Number.isFinite(report.cost_usd) ? `Published-price cost: $${report.cost_usd.toFixed(report.cost_usd < 1 ? 4 : 2)} (not a provider bill)` : 'Price unavailable; no dollar estimate.'}</span>
     </span>
   )
 }
@@ -239,7 +248,7 @@ export function ProviderAccountsCenter({ accounts, remote, onAccountLogin, sessi
     if (a.kind === 'api_key' && (!r || r.status === 'unknown') && !r?.recorded) return null
     return (
       <div className="provider-account__usage">
-        {r?.windows?.map(w => <span key={w.label}>{formatAccountUsageWindow(w)}</span>)}
+        {r?.windows && r.windows.length > 0 && <div className="provider-account__meters">{r.windows.map(w => <AccountMeter key={w.label} window={w} />)}</div>}
         {(!r || r.status === 'unknown') && <span>{r?.reason || 'Loading usage…'}</span>}
         {r?.recorded && <AccountRecordedUsage report={r.recorded} />}
       </div>

@@ -2,19 +2,20 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { appendFileSync, closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs'
-import { mkdir, open, readdir, readFile, rename, rm, stat, utimes } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, readFile, rename, rm, stat, utimes } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 
+import type { FactoryBoardRow } from '../client/factoryBoard.js'
 import { ValidationError } from '../core/errors.js'
 import { foldGoalChanges, readGoalChanges } from '../runtime/goalDomain.js'
 import { readGoalWake } from '../runtime/goalWake.js'
 import {
-  joinMetadataSidecar, METADATA_SIDECAR_FIELD, MetadataSidecarStore, recordWithSidecar, sidecarPathFor, splitMetadata,
+  joinMetadataSidecar, METADATA_SIDECAR_FIELD, MetadataSidecarStore, recordWithSidecar, SIDECAR_METADATA_KEYS, sidecarPathFor, splitMetadata,
 } from './metadataSidecar.js'
 import { inspectTranscriptEventLog, type TranscriptEventInspection } from './transcriptEventInspection.js'
 import { RESUME_REPLAY_SENTINEL, repairResumedTranscript, type PendingResumeReplay } from './resumeRepair.js'
 import {
-  decodeTranscriptBuffer, encodeZstdTranscript, readZstdSkippableHeader, type ZstdTranscriptHeader,
+  decodeTranscriptBuffer, decodeTranscriptBufferAsync, encodeZstdTranscript, encodeZstdTranscriptInSlices, readZstdSkippableHeader, type ZstdTranscriptHeader,
 } from './zstdTranscriptCodec.js'
 import {
   encodeTranscriptEvent, readTranscriptEventRecords, transcriptMessageAppendedEvent,
@@ -340,6 +341,7 @@ export class DaemonTranscriptStore {
   private readonly reclaimCoveredJournal: boolean
   private readonly sidecars = new MetadataSidecarStore()
   private readonly listingHeaderCache = new Map<string, { readonly modifiedAtMillis: number; readonly sizeBytes: number; readonly result: DaemonTranscriptHeaderResult }>()
+  private readonly factoryCache = new Map<string, { cwd: string; stamp: string; row: FactoryBoardRow | undefined }>()
   private readonly persistedStateCache = new Map<string, PersistedStateCacheEntry>()
   private readonly noSidecarSessions = new Set<string>()
   private readonly lockStaleMs: number
@@ -426,6 +428,48 @@ export class DaemonTranscriptStore {
       }
     }
     return compact
+  }
+
+  // Factory owns a message-free thread. Only decode changed candidates, never a
+  // chat history or journal. Public listing headers omit privacy metadata (in
+  // particular zstd drops collaboration state); they are NOT authorization.
+  async listFactoryRows(
+    folder: string | undefined, live: ReadonlySet<string>,
+    project: (cwd: string, id: string, key: string, metadata: Readonly<Record<string, unknown>>, checkpoint: unknown) => FactoryBoardRow | undefined,
+  ): Promise<FactoryBoardRow[]> {
+    const entries = await this.listEntries(), rows: FactoryBoardRow[] = []
+    const read = async (entry: DaemonTranscriptEntry) => {
+      const { sessionId, path } = entry
+      if (live.has(sessionId) || path.endsWith('.jsonl')) return
+      const result = await this.readListingHeader(sessionId, entry)
+      if (result.kind !== 'header' || result.header.sessionId !== sessionId || (folder !== undefined && result.header.cwd !== folder)
+        || result.header.messageCount !== 0 || result.header.turnCount < 1) return
+      const { cwd } = result.header
+      const signature = async () => {
+        const s = await lstat(path, { bigint: true })
+        return s.isFile() ? `${s.ino}:${s.size}:${s.ctimeNs}:${s.mtimeNs}` : undefined
+      }
+      const stamp = await signature()
+      if (!stamp) return
+      const cached = this.factoryCache.get(sessionId)
+      if (cached && cached.stamp === stamp && cached.cwd === cwd) return cached.row
+      const raw = decodeTranscriptBuffer(await readFile(path))
+      if (!isRecord(raw) || raw.format !== DAEMON_SESSION_FORMAT || raw.session_id !== sessionId || raw.cwd !== cwd
+        || typeof raw.key !== 'string' || !raw.key.trim() || !isRecord(raw.metadata) || !Array.isArray(raw.messages) || raw.messages.length) return
+      const refs = raw[METADATA_SIDECAR_FIELD]
+      if (refs !== undefined && (!isRecord(refs) || Object.keys(refs).some(key => !SIDECAR_METADATA_KEYS.includes(key)))) return
+      const row = project(cwd, sessionId, raw.key, raw.metadata, raw.factory_v1)
+      if (await signature() !== stamp) return
+      this.factoryCache.set(sessionId, { stamp, cwd, row })
+      if (this.factoryCache.size > MAX_LISTING_HEADER_CACHE) this.factoryCache.delete(this.factoryCache.keys().next().value!)
+      return row
+    }
+    for (let i = 0; i < entries.length; i += 8) {
+      // One vanished or corrupt snapshot must not reveal its previous cached value.
+      const batch = await Promise.allSettled(entries.slice(i, i + 8).map(read))
+      for (const item of batch) if (item.status === 'fulfilled' && item.value) rows.push(item.value)
+    }
+    return rows
   }
 
   async listEntries(): Promise<DaemonTranscriptEntry[]> {
@@ -526,7 +570,7 @@ export class DaemonTranscriptStore {
           workspace: transcript.workspace, updatedAt, generation, eventLogOffset: coveredOffset,
           turnCount: transcript.turnCount, messageCount: messages.length, metadata: transcript.metadata,
         })
-        await atomicWrite(zstPath, encodeZstdTranscript(finalRecord, zstdHeader))
+        await atomicWrite(zstPath, await encodeZstdTranscriptInSlices(finalRecord, zstdHeader))
         if (persisted.hasJson) await rm(path, { force: true })
       } else {
         await atomicWrite(path, serializeTranscriptForSave(transcript, updatedAt, generation, coveredOffset, messages, split))
@@ -583,6 +627,7 @@ export class DaemonTranscriptStore {
 
   async remove(sessionId: string): Promise<boolean> {
     return this.serializeTranscriptWrite(sessionId, async () => {
+      this.factoryCache.delete(sessionId)
       this.listingHeaderCache.delete(sessionId)
       this.persistedStateCache.delete(sessionId)
       this.noSidecarSessions.delete(sessionId)
@@ -674,7 +719,7 @@ export class DaemonTranscriptStore {
       try {
         const snapshotPath = await this.resolveSnapshotPath(sessionId)
         if (!snapshotPath) { if (!this.hasEventLogSync(sessionId)) return undefined; raw = { session_id: sessionId, messages: [] }; orphaned = true }
-        else raw = decodeTranscriptBuffer(await readFile(snapshotPath))
+        else raw = await decodeTranscriptBufferAsync(await readFile(snapshotPath))
       } catch (e) {
         if (!isMissing(e) || !this.hasEventLogSync(sessionId)) return undefined
         raw = { session_id: sessionId, messages: [] }; orphaned = true
@@ -746,7 +791,7 @@ export class DaemonTranscriptStore {
     try {
       const snapshotPath = await this.resolveSnapshotPath(sessionId)
       if (!snapshotPath) return { eventLogOffset: 0, generation: 0, messages: [] as readonly RawMessage[], hasZst: false, hasJson: false }
-      const raw = decodeTranscriptBuffer(await readFile(snapshotPath))
+      const raw = await decodeTranscriptBufferAsync(await readFile(snapshotPath))
       return {
         eventLogOffset: isRecord(raw) ? optNonNegInt(raw.event_log_offset) ?? 0 : 0,
         generation: isRecord(raw) ? intVal(raw.generation) : 0,
@@ -1065,9 +1110,12 @@ function serializeTranscriptForSave(
     metadata: split.metadata,
   }
   delete head[METADATA_SIDECAR_FIELD]
+  // A Factory handoff can contain a full patch. Keep the listable header small.
+  delete head.factory_v1
   const thinkingJson = t.thinkingContent.length === 0 ? '[]' : JSON.stringify(t.thinkingContent.slice(-32))
   const toolsJson = t.toolExecutions.length === 0 ? '[]' : JSON.stringify(t.toolExecutions.slice(-200).map(compactPersistedToolExecution))
   let out = `${JSON.stringify(head).slice(0, -1)},\n  "messages": ${JSON.stringify(messages)},\n  "thinking_content": ${thinkingJson},\n  "tool_executions": ${toolsJson}`
+  if (t.extra.factory_v1 !== undefined) out += `,\n  "factory_v1": ${JSON.stringify(t.extra.factory_v1)}`
   if (Object.keys(split.refs).length > 0) out += `,\n  "${METADATA_SIDECAR_FIELD}": ${JSON.stringify(split.refs)}`
   return `${out}\n}\n`
 }

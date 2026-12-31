@@ -54,7 +54,7 @@ async function frame(name, marker, { screenshot = true } = {}) {
 // Opt-in geometry matrix, independent of the existing screenshot/interaction run.
 async function verifyScale() {
   win.webContents.send('fixture', 'Welcome')
-  await until(shown('.welcome'))
+  await until(shown('.welcome__next'))
   for (const [width, height] of [[1200, 820], [720, 700]]) {
     win.setContentSize(width, height)
     for (const percent of [90, 100, 110, 125, 150, 175]) {
@@ -142,11 +142,11 @@ async function verify() {
   escape()
   assert.equal(await run(`document.querySelector('.chat__head').nextElementSibling?.classList.contains('chat__body')`), true, 'online conversation must start immediately beneath its header')
   win.webContents.send('fixture', 'Welcome')
-  await frame('welcome-dark', '.welcome')
-  await until(`Boolean(${shown('.welcome__desk')}) && /^What (should we work on in .+|are we working on)\\?$/.test(document.querySelector('.welcome h1')?.textContent ?? '') && !document.querySelector('.welcome__signature')`)
+  await frame('welcome-dark', '.welcome__next')
+  await until("!document.querySelector('.welcome__wordmark')")
   const composer = shown('.chat__composer-host textarea[aria-label="Message"]')
-  await until(`(${composer}).getBoundingClientRect().top > (${shown('.welcome')}).getBoundingClientRect().bottom && (${composer}).getBoundingClientRect().bottom < (${shown('.welcome__next')}).getBoundingClientRect().top`)
-  const project = shown('.welcome h1 button[data-workspace-trigger]')
+  await until(`(${composer}).getBoundingClientRect().bottom < (${shown('.welcome__next')}).getBoundingClientRect().top`)
+  const project = shown('.welcome__next button[data-workspace-trigger]')
   await click(project)
   await until(`document.activeElement === (${shown('.wsmenu[aria-label="Choose workspace for new thread"] input')})`)
   await wait(180)
@@ -193,7 +193,7 @@ async function verify() {
   await until(`document.querySelectorAll('.msg__images img').length === 2 && [...document.querySelectorAll('.msg__images img')].every((img,i) => img.complete && img.naturalWidth > 0 && img.alt === 'Attached image '+(i+1))`)
   await frame('two-images', '.msg__images')
   win.webContents.send('fixture', 'Welcome')
-  await until(shown('.welcome'))
+  await until(shown('.welcome__next'))
 
   await click(button('Settings'))
   const settings = '[role="dialog"][aria-label="Settings"]'
@@ -207,7 +207,7 @@ async function verify() {
   await click(button('Show all sections'))
   await until(`document.activeElement === (${filter}) && !(${filter}).value && !(${button('Show all sections')})`)
   const tabs = await run(`Array.from(document.querySelectorAll('.modal__side button.mtab')).map(el => el.textContent.trim())`)
-  assert.deepEqual(tabs, ['General', 'Voice', 'Permissions', 'Terminals', 'macOS permissions', 'Models & providers', 'Agent intelligence', 'Agent presets', 'Channels', 'MCP servers', 'Language servers', 'Hub & phone'])
+  assert.deepEqual(tabs, ['General', 'Personalization', 'Voice', 'Permissions', 'Terminals', 'macOS permissions', 'Models & providers', 'Agent intelligence', 'Agent presets', 'Channels', 'MCP servers', 'Language servers', 'Hub & phone'])
   for (const [index, label] of tabs.entries()) {
     await click(`Array.from(document.querySelectorAll('.modal__side button.mtab')).find(el => el.textContent.trim() === ${JSON.stringify(label)})`)
     await until(`document.querySelector('.settings-topbar__current')?.textContent === ${JSON.stringify(label)}`)
@@ -224,10 +224,10 @@ async function verify() {
   await run(`(${composer}).focus()`)
   await win.webContents.insertText('Draft text kept when visiting workspace pages')
 
-  // Footer buttons carry their short visible names; each page keeps its full title.
-  for (const [label, title, name] of [['Agents', 'Agents', 'specialists'], ['Skills', 'Skills & tools', 'skills-and-tools'], ['Schedules', 'Scheduled jobs', 'schedules']]) {
-    await click(`Array.from(document.querySelectorAll('.t3-side__foot-grid button')).find(el => el.getAttribute('aria-label') === ${JSON.stringify(label)} && !el.disabled)`)
-    await until(`document.querySelector('.workspace-page-nav__title')?.textContent === ${JSON.stringify(title)}`)
+  // The top bar carries short names; each page keeps its full title.
+  for (const [label, title, name] of [['Agents', 'Agents', 'specialists'], ['Plugins', 'Plugins', 'plugins'], ['Schedules', 'Schedules', 'schedules']]) {
+    await click(`Array.from(document.querySelectorAll('.deskbar__nav button')).find(el => el.textContent.trim() === ${JSON.stringify(label)} && !el.disabled)`)
+    await until(`document.querySelector('.desk-page-title')?.textContent === ${JSON.stringify(title)}`)
     await until(`!(${composer}) && !document.querySelector('.desktop-page header.desktop-page__bar')`)
     await frame(`${name}-dark`, '.desktop-page')
     await click(button('Back to conversation'))
@@ -254,6 +254,8 @@ async function verify() {
 
   const thread = shown('.t3-thread')
   const openSessionMenu = `(() => { const el = ${thread}; const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 24, clientY: r.top + r.height / 2 })) })()`
+  // The full thread list opens from the top bar.
+  await click(shown('.deskbar__threads[aria-expanded="false"]'))
   await until(thread)
   await run(openSessionMenu)
   await frame('session-menu-dark', '[role="menu"][aria-label="Session actions"]')
@@ -269,17 +271,21 @@ async function verify() {
   escape()
   await until(`!(${shown('.menu')})`)
 
-  await click(button('Views'))
-  await frame('context-launcher-dark', '[data-right-panel-launcher]')
-  await click(shown('[data-surface="files"]'))
+  await click(shown('.deskbar__threads[aria-expanded="true"]'))
+  await click(`Array.from(document.querySelectorAll('.desktop-rail__tabmain,.work-links__item')).find(el => el.textContent.trim() === 'Files')`)
   await frame('context-rail-dark', '.desktop-rail[aria-label="Task context"]')
   await click(shown('.desktop-rail .rail-add__trigger'))
   await frame('context-menu-dark', '[role="menu"][aria-label="Views"]')
   escape()
   await until(`!(${shown('[role="menu"][aria-label="Views"]')}) && document.activeElement === (${shown('.rail-add__trigger')})`)
   for (const panel of ['subagents', 'docs', 'activity', 'btw', 'background', 'outputs', 'usage', 'terminal', 'browser', 'review']) {
-    await click(shown('.desktop-rail .rail-add__trigger'))
-    await click(shown(`.rail-add__menu [data-surface="${panel}"]`))
+    // Everyday views are fixed tabs; the rest open from More.
+    const fixed = { subagents: 'Agents', activity: 'Activity', terminal: 'Terminal', browser: 'Browser', review: 'Changes' }[panel]
+    if (fixed) await click(`Array.from(document.querySelectorAll('.desktop-rail__tabmain')).find(el => el.textContent.trim().startsWith(${JSON.stringify(fixed)}))`)
+    else {
+      await click(shown('.desktop-rail .rail-add__trigger'))
+      await click(shown(`.rail-add__menu [data-surface="${panel}"]`))
+    }
     await frame(`rail-${panel}-dark`, '.desktop-rail .studio-sheet-content')
     if (panel === 'btw') {
       const input = shown('.side-question__input')
@@ -315,6 +321,7 @@ async function verify() {
 
   await click(button('Superagent'))
   const views = '.supervisor__views button'
+  await until(`document.querySelectorAll('${views}').length > 1`)
   const viewNames = await run(`Array.from(document.querySelectorAll('${views}'), el => el.firstChild.textContent.trim())`)
   for (const name of viewNames.filter(name => name !== 'Inbox')) {
     const target = `Array.from(document.querySelectorAll('${views}')).find(el => el.firstChild.textContent.trim() === ${JSON.stringify(name)})`
@@ -336,7 +343,7 @@ async function verify() {
       await until(`!${issue}.open`)
       const historyTop = await run("document.querySelector('.xevents__history summary').getBoundingClientRect().top")
       await click("document.querySelector('.xevents__history summary')")
-      await until(`document.querySelector('.xthread').innerText.includes('Running echo')`)
+      await until(`document.querySelector('.xthread').innerText.includes('Ran echo')`)
       await wait(120)
       assert.ok(Math.abs(await run("document.querySelector('.xevents__history summary').getBoundingClientRect().top") - historyTop) < 2)
       await click("document.querySelector('.xevents__history summary')")
@@ -370,15 +377,17 @@ async function verify() {
   await frame('supervisor-chat-narrow-light', '.xevent__issue')
   assert.ok(await run(`Array.from(document.querySelectorAll('.xthread, .xevent__issue, .xevent__issue summary')).every(el => el.scrollWidth <= el.clientWidth + 1)`))
   await click(button('Back to conversation'))
-  await click(button('Schedules'))
+  await click(shown('.deskbar .action-menu__trigger'))
+  await click(`Array.from(document.querySelectorAll('.deskbar [role=menuitem]')).find(el => el.textContent.trim() === 'Schedules')`)
   await frame('jobs-narrow-light', '.desktop-page[aria-label="Scheduled jobs"]')
   await click(button('Back to conversation'))
-  await click(button('Views'))
+  await click(shown('.rail-add__trigger'))
+  await click(shown('.rail-add__menu [data-surface="activity"]'))
   await frame('context-narrow-light', '.desktop-rail[aria-label="Task context"]')
-  await click(button('Back to conversation'))
+  await click(button('Close task context'))
   await until(`Boolean(${composer}) && !(${shown('.desktop-rail')})`)
   win.webContents.send('fixture', 'Welcome')
-  await frame('welcome-narrow-light', '.welcome')
+  await frame('welcome-narrow-light', '.welcome__next')
   await until(`(${composer}).getBoundingClientRect().bottom <= innerHeight && (${shown('.welcome__next')}).getBoundingClientRect().bottom <= innerHeight`)
   await click(modelTrigger)
   await frame('picker-narrow-light', '.t3-mpop')

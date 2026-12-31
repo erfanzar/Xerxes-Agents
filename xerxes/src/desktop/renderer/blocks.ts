@@ -575,6 +575,7 @@ export class BlockBuilder {
   }
 
   pushPlanDecision(planDecision: 'continue' | 'revise', feedback: string): void {
+    if (planDecision === 'continue' || !feedback.trim()) return
     this.appendNoticeRun({ kind: 'notice', error: false, planDecision, text: feedback })
   }
 
@@ -706,7 +707,17 @@ export class BlockBuilder {
     if (mutated) this.invalidateSnapshot()
   }
 
-  closeAgentsCard(): void { this.agentsCard = null; this.agentsAnchor = null }
+  /** Ends this turn's card. Members in `carried` still run and move to the next turn's card, so nobody is listed twice. */
+  closeAgentsCard(carried?: ReadonlySet<string>): void {
+    const card = this.agentsCard, at = card && carried?.size ? this.blocks.findIndex(b => b.id === card.id) : -1
+    this.agentsCard = null; this.agentsAnchor = null
+    if (!card || at < 0) return
+    const members = card.members.filter(m => !carried!.has(m.key))
+    if (members.length === card.members.length) return
+    if (members.length === 0) { this.removeCommittedBlock(at); return }
+    this.ensureMutableBlocks()[at] = { ...card, members }
+    this.invalidateSnapshot()
+  }
 
   reset(blocks: Block[] = []): void {
     this.blocks = blocks; this.blocksExposed = false

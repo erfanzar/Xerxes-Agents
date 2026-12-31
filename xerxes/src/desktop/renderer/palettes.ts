@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/** Desktop & VS Code colour themes (25 curated two-mode and single-mode palettes). */
+/** Desktop & VS Code colour themes (26 curated two-mode and single-mode palettes). */
 
 export interface PaletteColors {
   readonly background: string; readonly foreground: string; readonly card: string
@@ -10,6 +10,7 @@ export interface PaletteColors {
   readonly border: string; readonly destructive: string
   readonly sidebarBackground?: string; readonly userBubble?: string
   readonly primaryText?: string; readonly destructiveText?: string
+  readonly working?: string
 }
 
 export type Palette =
@@ -18,6 +19,7 @@ export type Palette =
 
 export const PALETTES: readonly Palette[] = [
   { name: 'xerxes', label: 'Xerxes', description: 'Pure black, crisp light paper, and cobalt blue', light: { background: '#fcfcfc', foreground: '#18181b', card: '#ffffff', muted: '#f4f4f5', mutedForeground: '#66666f', popover: '#ffffff', primary: '#1b4ed8', primaryForeground: '#ffffff', accent: '#f4f4f5', border: '#e4e4e7', destructive: '#ef4444', sidebarBackground: '#fafafa', userBubble: '#f4f4f5', primaryText: '#1b4ed8', destructiveText: '#c4262c' }, dark: { background: '#000000', foreground: '#f5f5f5', card: '#111111', muted: '#141414', mutedForeground: '#8d8d8d', popover: '#111111', primary: '#346bf1', primaryForeground: '#ffffff', accent: '#1a1b1b', border: '#242424', destructive: '#fb414a', sidebarBackground: '#0b0b0b', userBubble: '#141414', primaryText: '#6b93f5', destructiveText: '#fc6a71' } },
+  { name: 'bottle', label: 'Bottle green', description: 'Grey-green ground, white sheets and bottle green', light: { background: '#eceeed', foreground: '#17201c', card: '#f4f6f5', muted: '#e2e7e4', mutedForeground: '#59655f', popover: '#ffffff', primary: '#0d6650', primaryForeground: '#ffffff', accent: '#dee5e1', border: '#d2d9d5', destructive: '#b5382d', sidebarBackground: '#e6eae8', userBubble: '#ffffff', primaryText: '#0d6650', destructiveText: '#a8322a', working: '#1b5fb8' }, dark: { background: '#121816', foreground: '#eef3f0', card: '#202925', muted: '#26302c', mutedForeground: '#97a69e', popover: '#1a211e', primary: '#1f7a5e', primaryForeground: '#ffffff', accent: '#2b3731', border: '#34403a', destructive: '#f08d81', sidebarBackground: '#0e1412', userBubble: '#212a26', primaryText: '#7fd0ae', destructiveText: '#f29a8f', working: '#8bbcf4' } },
   { name: 'paseo', label: 'Paseo', description: 'Quiet teal-obsidian charcoal, crisp paper, and forest emerald', light: { background: '#ffffff', foreground: '#1a1a1e', card: '#fafafa', muted: '#f4f4f5', mutedForeground: '#64646d', popover: '#ffffff', primary: '#20744a', primaryForeground: '#ffffff', accent: '#eceef0', border: '#e4e4e7', destructive: '#b04138', sidebarBackground: '#f4f4f5', userBubble: '#f4f4f5' }, dark: { background: '#181b1a', foreground: '#fafafa', card: '#1e2120', muted: '#232726', mutedForeground: '#a1a5a4', popover: '#222625', primary: '#20744a', primaryForeground: '#ffffff', accent: '#272a29', border: '#252b2a', destructive: '#c64f43', sidebarBackground: '#141716', userBubble: '#222625' } },
   { name: 'zinc', label: 'Zinc', description: 'Quiet neutral zinc graphite with monochrome accents', light: { background: '#ffffff', foreground: '#18181b', card: '#fafafa', muted: '#f4f4f5', mutedForeground: '#63636c', popover: '#ffffff', primary: '#18181b', primaryForeground: '#fafafa', accent: '#eceef0', border: '#e4e4e7', destructive: '#b04138', sidebarBackground: '#f4f4f5', userBubble: '#f4f4f5' }, dark: { background: '#18181b', foreground: '#fafafa', card: '#1f1f22', muted: '#27272a', mutedForeground: '#a1a1aa', popover: '#222226', primary: '#e4e4e7', primaryForeground: '#18181b', accent: '#27272a', border: '#27272a', destructive: '#c44a4a', sidebarBackground: '#131316', userBubble: '#222225' } },
   { name: 'rose', label: 'Rose', description: 'Soft rose vellum and deep plum ink with magenta accents', light: { background: '#fcf6fa', foreground: '#221426', card: '#f7ecf3', muted: '#f4e6f0', mutedForeground: '#765f75', popover: '#f5e8f1', primary: '#ca0277', primaryForeground: '#fffbfe', accent: '#ebd7e6', border: '#dfc8d8', destructive: '#e12d39', sidebarBackground: '#f4e6f0', userBubble: '#eed9e8' }, dark: { background: '#1c151d', foreground: '#fdfafd', card: '#281f29', muted: '#2e212e', mutedForeground: '#9e8c9d', popover: '#312533', primary: '#dc749e', primaryForeground: '#1c151d', accent: '#3e293d', border: '#4c384b', destructive: '#f05252', sidebarBackground: '#241a25', userBubble: '#382538' } },
@@ -83,6 +85,22 @@ export function inkOn(fill: string, fallback: string): string {
   return (l + 0.05) / 0.05 >= 1.05 / (l + 0.05) ? '#0b0d11' : '#ffffff'
 }
 
+/** Move a theme's text colour toward its foreground until it reads at AA on every surface the theme paints. */
+export function readableOn(color: string, toward: string, surfaces: readonly string[]): string {
+  const channels = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)), six = /^#[0-9a-f]{6}$/i
+  if (!six.test(color) || !six.test(toward)) return color
+  const from = channels(color), to = channels(toward)
+  const reads = (candidate: string) => surfaces.every(surface => {
+    const a = luminanceOf(candidate), b = luminanceOf(surface)
+    return a === undefined || b === undefined || (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.55
+  })
+  for (let step = 0; step <= 20; step++) {
+    const candidate = step ? '#' + from.map((v, i) => Math.round(v + (to[i]! - v) * step / 20).toString(16).padStart(2, '0')).join('') : color
+    if (reads(candidate)) return candidate
+  }
+  return toward
+}
+
 export function paletteVariant(palette: Palette, wanted: 'light' | 'dark'): { colors: PaletteColors; mode: 'light' | 'dark' } {
   return 'only' in palette
     ? { colors: palette.only, mode: (luminanceOf(palette.only.background) ?? 0) > 0.4 ? 'light' : 'dark' }
@@ -95,6 +113,7 @@ const translucent = (color: string, opacity: number): string =>
 export function paletteTokens(c: PaletteColors, levels?: { readonly chat: number; readonly panels: number }): Record<string, string> {
   const chat = levels?.chat ?? 1, panels = levels?.panels ?? 1, cards = levels ? Math.min(1, panels + 0.08) : 1
   const nav = c.sidebarBackground ?? c.card
+  const meta = readableOn(c.mutedForeground, c.foreground, [c.background, c.card, c.muted, c.accent, c.popover, nav, ...(c.userBubble ? [c.userBubble] : [])])
   return {
     '--x-screen': translucent(c.background, chat), '--x-backdrop': translucent(c.background, panels),
     '--x-sunken': translucent(c.muted, Math.max(panels, 0.6)), '--x-chrome': translucent(nav, cards),
@@ -104,12 +123,13 @@ export function paletteTokens(c: PaletteColors, levels?: { readonly chat: number
     '--glass-overlay': translucent(c.popover, 0.96), '--x-popover': c.popover, '--x-dialog': c.popover,
     '--x-seam': c.border, '--x-hairline': translucent(c.border, 0.85), '--x-divider': translucent(c.border, 0.5), '--x-separator': c.border,
     '--x-title': c.foreground, '--x-strong': c.foreground, '--x-prose': c.foreground,
-    '--x-secondary': `color-mix(in srgb, ${c.foreground} 70%, ${c.mutedForeground})`,
-    '--x-meta': c.mutedForeground, '--x-caption': c.mutedForeground, '--x-numeric': c.mutedForeground,
-    '--x-accent': c.primary, '--x-focus': c.primary, '--x-working': c.primaryText ?? c.primary,
+    '--x-secondary': `color-mix(in srgb, ${c.foreground} 70%, ${meta})`,
+    '--x-meta': meta, '--x-caption': meta, '--x-numeric': meta,
+    '--x-accent': c.primary, '--x-focus': c.primary, '--x-working': c.working ?? c.primaryText ?? c.primary,
     '--x-accent-soft': translucent(c.primary, 0.12), '--x-on-accent': inkOn(c.primary, c.primaryForeground),
     '--x-inverse': inkOn(c.foreground, c.background), '--x-activity': c.primaryText ?? c.primary,
     '--x-fleet-blue': c.primary, '--x-failed': c.destructive,
+    ...(c.working ? { '--x-dot-working': c.working } : {}),
     ...(c.primaryText ? { '--x-accent-text': c.primaryText, '--x-structure': c.primaryText } : {}),
     ...(c.destructiveText ? { '--x-failed-text': c.destructiveText } : {}),
     ...(c.userBubble ? { '--x-user-bubble': c.userBubble } : {}),

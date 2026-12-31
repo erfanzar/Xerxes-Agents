@@ -123,7 +123,7 @@ export function Dictation({ control, input, onText, onPreview, onPhase, onSettin
   if (prefs.engine === 'off') return null
   const recording = step && typeof step === 'object' ? step : null, host = button.current?.closest('.composer-wrap, .voice-test'), mac = isMacPlatform()
   const label = recording ? 'Finish dictation' : step ? 'Cancel dictation' : 'Dictate'
-  const hint = recording ? 'Finish dictation · Esc to discard' : `${label} · ${mac ? '⌘⇧D' : 'Ctrl+Shift+D'} · ${prefs.engine === 'apple' ? 'On this Mac' : prefs.engine === 'parakeet' ? 'On this device' : 'Configured provider'}`
+  const hint = recording ? 'Finish dictation · Esc to discard' : `${label} · ${mac ? '⌘⇧D' : 'Ctrl+Shift+D'} · ${prefs.engine === 'apple' ? 'On this Mac' : prefs.engine === 'parakeet' || prefs.engine === 'tinyasr' ? 'On this device' : 'Configured provider'}`
   return <span className="dictation">
     <button ref={button} type="button" disabled={liveVoice} className={compact ? 'cchip composer__icon' : 'cchip'} aria-label={label} aria-pressed={Boolean(step)} title={liveVoice ? 'End live voice to dictate' : hint} aria-keyshortcuts={mac ? 'Meta+Shift+D' : 'Control+Shift+D'}
       onPointerDown={e => { if (e.button !== 0 || !e.isPrimary) return; e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); press('pointer') }}

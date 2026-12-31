@@ -29,11 +29,51 @@ test('key exchange posts the pi-ai shape and stores a never-expiring credential'
   expect(cred).toEqual({ access: 'sk-or-v1-permanent', refresh: '', expires: Number.MAX_SAFE_INTEGER })
 })
 
-test('exchange failures surface the provider error detail', async () => {
+test('exchange failures identify a known invalid code without echoing arbitrary provider details', async () => {
   await expect(exchangeOpenRouterAuthorizationCode('bad', 'verifier', undefined, {
     fetchImplementation: async () => Response.json({ error: { message: 'invalid code' } }, { status: 400 }),
-  } as never)).rejects.toThrow(/invalid code/)
+  })).rejects.toThrow(/invalid code/)
+  for (const body of [{ error_description: 'private-description' }, { message: 'private-message' }, { error: 'private-error' }, { error: { message: 'invalid code: private-code' } }]) {
+    const exchange = exchangeOpenRouterAuthorizationCode('code', 'verifier', undefined, {
+      fetchImplementation: async () => Response.json(body, { status: 400 }),
+    })
+    await expect(exchange).rejects.toThrow(/HTTP 400/)
+    await expect(exchange).rejects.not.toThrow(/private-/)
+  }
 })
+
+test('OpenRouter callback hides exchange details and retains the HTTP failure in the app', () => withTempDir(async home => {
+  const session = new OpenRouterOAuthSession({ xerxesHome: home })
+  let page: Promise<Response> | undefined
+  const login = session.login({ timeoutMs: 2_000, openUrl: value => {
+    page = fetch(`${new URL(value).searchParams.get('callback_url')}?code=private-code`)
+  }, fetchImplementation: async () => Response.json({ message: 'private-detail' }, { status: 403 }) })
+  await expect(login).rejects.toThrow(/HTTP 403/)
+  await expect(login).rejects.not.toThrow(/private-/)
+  const response = await page
+  expect(response?.status).toBe(502)
+  const html = await response?.text()
+  expect(html).not.toMatch(/private-|denied|signed in/i)
+  expect(html).toContain('OpenRouter')
+}))
+
+test('OpenRouter does not consume an ambiguous callback or exchange either code', () => withTempDir(async home => {
+  const session = new OpenRouterOAuthSession({ xerxesHome: home }), ready = Promise.withResolvers<string>()
+  let exchanges = 0
+  const login = session.login({ timeoutMs: 2_000, openUrl: value => ready.resolve(new URL(value).searchParams.get('callback_url') ?? ''),
+    fetchImplementation: async () => { exchanges++; return Response.json({ key: 'fixture-key' }) },
+  }).catch((error: unknown) => String(error))
+  const callback = await ready.promise
+  for (const q of ['error=access_denied&code=private-code', 'error=access_denied&error=other', 'code=a&code=b']) {
+    const invalid = await fetch(`${callback}?${q}`)
+    expect(invalid.status).toBe(400)
+    expect(await invalid.text()).toContain('Invalid or expired request')
+  }
+  expect(await (await fetch(`${callback}?error=access_denied`)).text()).toContain('OpenRouter access wasn’t granted')
+  expect(await login).toContain('access denied')
+  expect(exchanges).toBe(0)
+  expect(await session.stored()).toBeUndefined()
+}))
 
 test('login exchanges a manually pasted code and persists the key', () => withTempDir(async home => {
   const session = new OpenRouterOAuthSession({ xerxesHome: home, now: () => NOW })

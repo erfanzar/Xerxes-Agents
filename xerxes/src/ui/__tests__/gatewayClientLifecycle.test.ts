@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { connect, createServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -620,4 +621,18 @@ it('allows bounded multi-request compaction recovery beyond the ordinary RPC dea
   priv.rawRequest = wire
   await client.request('slash.exec', { command: 'compact' })
   expect(wire).toHaveBeenCalledWith('slash', { command: '/compact' }, 1_800_000)
+})
+
+it('notices a daemon that vanished while a request was still being sent', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'xerxes-tui-lost-')), path = join(dir, 'd.sock'), accepted = Promise.withResolvers<Socket>()
+  const server = createServer(peer => { peer.on('error', () => {}); accepted.resolve(peer) }).listen(path)
+  try {
+    await new Promise(done => server.once('listening', done))
+    const socket = connect(path), { client } = makeRawClient('lost-session', undefined, PROJ), lost = vi.fn()
+    client.on('close', lost); attachFakeSocket(client, socket)
+    const peer = await accepted.promise
+    // More than the system buffers, so part of it is still waiting when the daemon goes.
+    socket.write('x'.repeat(5_000_000)); peer.destroy()
+    await vi.waitFor(() => expect(lost).toHaveBeenCalledTimes(1))
+  } finally { server.close(); rmSync(dir, { recursive: true, force: true }) }
 })

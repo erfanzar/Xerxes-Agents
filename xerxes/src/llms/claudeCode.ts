@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { claudeCodeLogin, claudeExecutable } from '../auth/claudeCodeLogin.js'
 import type { AnthropicOAuthSession } from '../auth/anthropicOAuth.js'
 import { screenshotParts } from '../context/screenshotSuperseder.js'
-import { ConfigurationError, ProviderError } from '../core/errors.js'
+import { ConfigurationError, ProviderError, StreamTruncatedError } from '../core/errors.js'
 import { fitImage } from '../core/imageFit.js'
 import { asRecord as maybeRecord, finiteNumber } from '../core/parse.js'
 const asRecord = (v: unknown): Record<string, unknown> => maybeRecord(v) ?? {}
@@ -954,6 +954,8 @@ export class ClaudeCodeClient implements LlmClient {
     let stopReason = ''
     let lastDelta = Date.now()
     let responseEnded = false
+    let sawResult = false
+    let assistantFailure: ProviderError | undefined
     let continued = false
     const nativeCalls: ToolCall[] = []
     const building = new Map<number, { id: string; name: string; json: string }>()
@@ -1015,15 +1017,24 @@ export class ClaudeCodeClient implements LlmClient {
             }
           }
         } else if (event.type === 'assistant') {
-          if (event.error || event.is_api_error_message) continue
           const message = asRecord(event.message)
           const blocks = Array.isArray(message.content) ? message.content.map(asRecord) : []
+          if (event.error || event.is_api_error_message) {
+            // CLI snapshots can be the only report of an API rejection on EOF.
+            // Prefer a subsequent result (the CLI may recover internally).
+            const detail = blocks.filter(b => b.type === 'text').map(b => String(b.text ?? '')).join('')
+            assistantFailure = claudeCodeFailure(detail || String(event.error ?? 'Claude Code API error'), finiteNumber(event.api_error_status))
+            continue
+          }
+          assistantFailure = undefined
+          if (typeof message.stop_reason === 'string') stopReason = message.stop_reason
           if (native && !nativeCalls.length && !building.size) {
             for (const b of blocks) if (b.type === 'tool_use') finishNative(String(b.id ?? ''), String(b.name ?? ''), b.input)
             if (nativeCalls.length && message.stop_reason === 'tool_use') { nativeEnded = true; break }
           }
           if (!sawText) fallbackText += blocks.filter(b => b.type === 'text').map(b => String(b.text ?? '')).join('')
         } else if (event.type === 'result') {
+          sawResult = true
           usage = usageOf(event.usage)
           const limits = claudeCodeModelLimits(event.modelUsage)
           if (limits) reportModelCapability(CLAUDE_CODE_PROVIDER, request.model, limits)
@@ -1034,6 +1045,7 @@ export class ClaudeCodeClient implements LlmClient {
       if (extractor.done || continued || nativeEnded) child.kill()
       const code = await child.exited
       if (failure) throw failure
+      if (!sawResult && assistantFailure) throw assistantFailure
       if (!sawText && fallbackText) {
         const visible = extractor.push(fallbackText)
         if (visible) yield { content: visible }
@@ -1043,6 +1055,15 @@ export class ClaudeCodeClient implements LlmClient {
       if (code !== 0 && !usage && !extractor.done && !continued && !nativeEnded) {
         const detail = (await child.stderr).trim().split('\n').slice(-4).join('\n')
         throw claudeCodeFailure(detail || `Claude Code exited with status ${code}.`)
+      }
+      // Exit code 0 is not a completion marker. We deliberately stop reading
+      // early only for an extracted batch or a completed native tool round.
+      if (!sawResult && !responseEnded && !stopReason && !extractor.done && !nativeEnded) {
+        throw new StreamTruncatedError(CLAUDE_CODE_PROVIDER, 'stream ended before message_stop or result')
+      }
+      if (stopReason === 'refusal' || stopReason === 'sensitive') {
+        yield { finishReason: stopReason, ...(usage ? { usage } : {}) }
+        return
       }
       const toolCalls: ToolCall[] = [...nativeCalls, ...extractor.parsedCalls.map((c, i) => ({
         id: `call_cc_${Date.now().toString(36)}_${i}`,

@@ -17,6 +17,7 @@ import { collabState, hasQueuedSteers, lookupSubmission, recordSubmission, submi
 import type { ExternalImportableSession } from "./externalSessionImporter.js";
 import { imageUrlContentParts, type TurnImage } from "./images.js";
 import { resolveProjectDirectory } from "./paths.js";
+import { isFolder, PROJECT_MISSING_CODE, projectMissingMessage } from "./projectMove.js";
 import { inflightToolContext, type DaemonEvent, type DaemonSession, type SubmitTurnOptions } from "./runtime.js";
 import {
   ANTIGRAVITY_COMPOSED_TURN_REFUSAL, ANTIGRAVITY_REMOTE_REFUSAL, AcpTurnTranscriptRecorder, LOCAL_PROVIDER_BINDING,
@@ -436,6 +437,8 @@ export async function handleAcpRpc(
         ...(initialModeId ? { initialModeId } : {}), ...(mcpServers.length > 0 ? { mcpServers } : {}),
         ...(permissionMode ? { permissionMode } : {}), ...(resumeSessionId ? { resumeSessionId } : {}), ...(sandbox ? { sandbox: true } : {}),
       });
+      // Starting a program in a missing folder fails as if the program itself were missing.
+      if (!res.ok && !isFolder(cwd)) return { ok: false, code: PROJECT_MISSING_CODE, error: projectMissingMessage(cwd) };
       if (!res.ok) return compact({ ok: false, error: res.error, auth_required: res.auth_required ? true : undefined, auth_methods: res.auth_methods, install_hint: res.install_hint || undefined });
 
       const finalBinding = agentId !== "xerxes" && matched
@@ -1095,16 +1098,17 @@ export async function handleArtifactsRpc(
 
   const id = typeof params.id === "string" ? params.id.trim() : "";
   if (!id.startsWith("agy:")) return artifactsRpc(host.artifactStore, method, session.id, params);
-  if (!agyLoc) return fail(`no artifact ${id} in this session`);
+  if (!agyLoc) return fail("No Antigravity session is linked to this thread. Open the original Antigravity thread to view this artifact.");
+  const unavailable = "This file is not available in the linked Antigravity session. If it’s still being saved, retry in a moment.";
   try {
     if (method === "artifacts.read") {
       const artifact = await host.agyBrainBridge.readArtifact(session.id, agyLoc, id, persistedPins);
-      return artifact ? { ok: true, artifact: agyArtifactWire(artifact) } : fail(`no artifact ${id} in this session`);
+      return artifact ? { ok: true, artifact: agyArtifactWire(artifact) } : fail(unavailable);
     }
     if (method === "artifacts.update") return fail("Antigravity artifacts are read-only in Xerxes. Edit them in Antigravity.");
     if (typeof params.pinned !== "boolean") return fail("pinned must be a boolean");
     const pinned = await host.agyBrainBridge.pinArtifact(session.id, agyLoc, id, params.pinned, persistedPins);
-    if (!pinned) return fail(`no artifact ${id} in this session`);
+    if (!pinned) return fail(unavailable);
     const nextPins = host.agyBrainBridge.getSessionPinnedArtifactIds(session.id);
     if (nextPins.length > 0) session.metadata.agy_pinned_artifacts = nextPins; else delete session.metadata.agy_pinned_artifacts;
     await host.runtime.flushSessions().catch(() => undefined);

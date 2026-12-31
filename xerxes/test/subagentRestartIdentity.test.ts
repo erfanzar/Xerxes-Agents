@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
+import { stripTurnContext } from '../src/context/assembly.js'
 import type { AgentDefinition } from '../src/agents/definitions.js'
 import { persistedSubagentDeliveryValues, persistedSubagentSnapshotValues, replacePersistedSubagentDeliveries, replacePersistedSubagentSnapshots } from '../src/agents/subagentPersistence.js'
 import { recoverSubagentSnapshots } from '../src/daemon/subagentCoordinator.js'
@@ -15,7 +16,7 @@ const worker: AgentDefinition = { name: 'worker', description: 'restart identity
 
 class EchoClient implements LlmClient {
   async *stream(request: CompletionRequest): AsyncGenerator<LlmDelta> {
-    const prompt = request.messages.findLast(message => message.role === 'user')?.content; yield { content: `done:${typeof prompt === 'string' ? prompt : ''}` }
+    const prompt = request.messages.findLast(message => message.role === 'user')?.content; yield { content: `done:${typeof prompt === 'string' ? stripTurnContext(prompt) : ''}` }
   }
 }
 

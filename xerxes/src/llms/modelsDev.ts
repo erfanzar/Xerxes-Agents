@@ -200,30 +200,39 @@ export function reportModelCapability(provider: string, model: string, capabilit
   const k = reportKey(provider, model); reported.set(k, { ...reported.get(k), ...capability })
 }
 export const reportedModelCapability = (provider: string, model: string): LiveModelCapability | undefined => reported.get(reportKey(provider, model))
-export const clearReportedCapabilities = (): void => { reported.clear(); endpointImageInput.clear() }
+export const clearReportedCapabilities = (): void => { reported.clear(); endpointImageInput.clear(); endpointDynamicTools.clear() }
 
 // Image support belongs to the server, not only the model: one server can run a vision model text-only.
 const endpointImageInput = new Map<string, boolean>()
-const imageKey = (baseUrl: string | undefined, model: string): string | undefined => {
+const serverModelKey = (baseUrl: string | undefined, model: string): string | undefined => {
   const ep = endpointKey(baseUrl)
   return ep === undefined ? undefined : `${ep}\u0000${model.trim()}`
 }
-/** Record what a server's model list states; undefined forgets an earlier statement. */
-export function reportImageInput(baseUrl: string | undefined, model: string, imageInput: boolean | undefined): void {
-  const k = imageKey(baseUrl, model)
+// So does accepting tool definitions in the middle of a conversation.
+const endpointDynamicTools = new Map<string, boolean>()
+function reportServerFlag(flags: Map<string, boolean>, baseUrl: string | undefined, model: string, value: boolean | undefined): void {
+  const k = serverModelKey(baseUrl, model)
   if (k === undefined) return
-  if (imageInput === undefined) endpointImageInput.delete(k)
-  else endpointImageInput.set(k, imageInput)
+  if (value === undefined) flags.delete(k)
+  else flags.set(k, value)
 }
-export function reportedImageInput(baseUrl: string | undefined, model: string): boolean | undefined {
-  const k = imageKey(baseUrl, model)
-  return k === undefined ? undefined : endpointImageInput.get(k)
+function reportedServerFlag(flags: ReadonlyMap<string, boolean>, baseUrl: string | undefined, model: string): boolean | undefined {
+  const k = serverModelKey(baseUrl, model)
+  return k === undefined ? undefined : flags.get(k)
 }
+/** Record what a server's model list states; undefined forgets an earlier statement. */
+export const reportImageInput = (baseUrl: string | undefined, model: string, imageInput: boolean | undefined): void =>
+  reportServerFlag(endpointImageInput, baseUrl, model, imageInput)
+export const reportedImageInput = (baseUrl: string | undefined, model: string): boolean | undefined => reportedServerFlag(endpointImageInput, baseUrl, model)
+/** Whether the server's model list says it reads `{ role: 'system', tools }` messages; undefined forgets an earlier statement. */
+export const reportDynamicTools = (baseUrl: string | undefined, model: string, dynamicTools: boolean | undefined): void =>
+  reportServerFlag(endpointDynamicTools, baseUrl, model, dynamicTools)
 
 export function wireCapability(query: ModelsDevQuery & { readonly provider: string }): LiveModelCapability {
   const known = providerCapability(query), bare = reportKey(query.provider, query.model).split('\u0000')[1] ?? query.model
-  const imageInput = reportedImageInput(query.baseUrl, query.model) ?? reportedImageInput(query.baseUrl, bare)
-  return imageInput === undefined ? known : { ...known, imageInput }
+  const flag = (flags: ReadonlyMap<string, boolean>) => reportedServerFlag(flags, query.baseUrl, query.model) ?? reportedServerFlag(flags, query.baseUrl, bare)
+  const imageInput = flag(endpointImageInput), dynamicTools = flag(endpointDynamicTools)
+  return { ...known, ...(imageInput === undefined ? {} : { imageInput }), ...(dynamicTools === undefined ? {} : { dynamicTools }) }
 }
 
 function providerCapability(query: ModelsDevQuery & { readonly provider: string }): LiveModelCapability {

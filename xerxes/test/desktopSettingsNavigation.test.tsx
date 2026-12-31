@@ -4,7 +4,7 @@
 import { expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { CommandPalette, SettingsModal } from '../src/desktop/renderer/Overlays.js'
+import { CommandPalette, SettingsModal, matchingSettingsTabs } from '../src/desktop/renderer/Overlays.js'
 import { cardDestination } from '../src/desktop/renderer/XChoice.js'
 import { store } from '../src/desktop/renderer/store.js'
 import type { SettingsTab } from '../src/desktop/renderer/types.js'
@@ -32,6 +32,11 @@ test('Desktop Settings orients the current section in both the rail and breadcru
   expect(html).toContain('data-active-tab="models"')
   expect(html).toMatch(/aria-current="page" class="mtab is-on".*?<span class="mtab__label">Models &amp; providers<\/span>/)
   expect(html).toMatch(/<nav class="settings-topbar__crumb"[^>]*>.*?<span class="settings-topbar__group">Models &amp; agents<\/span>.*?<span class="settings-topbar__current" aria-current="page">Models &amp; providers<\/span><\/nav>/)
+})
+
+test('General has a switch for hiding the idle threads panel, on by default', () => {
+  expect(renderSettings('general')).toMatch(/role="switch" aria-checked="true" aria-label="Hide the threads panel when idle"/)
+  expect(matchingSettingsTabs('auto-hide').map(tab => tab.id)).toContain('general')
 })
 
 test('General offers a single keyboard stop for each named appearance group', () => {

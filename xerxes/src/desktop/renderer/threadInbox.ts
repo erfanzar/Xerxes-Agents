@@ -18,6 +18,10 @@ export interface ThreadMetaEntry {
   readonly status?: string
   readonly turnStartedAt?: number
   readonly activeAt?: number
+  /** Work this thread was last seen doing. Only the window that owns a Darius job can tell when that job ends. */
+  readonly busy?: 'turn' | 'job'
+  /** The work ended and nobody has opened the thread since. */
+  readonly unseen?: 'done' | 'waiting'
   readonly updatedAt: number
 }
 export type ThreadMetaMap = Readonly<Record<string, ThreadMetaEntry>>
@@ -47,7 +51,7 @@ export interface InboxUndoEntry {
 }
 
 const DEFAULT_INBOX_STATE: ThreadInboxState = {
-  viewMode: 'folders', projectScope: [], hiddenWorkspaces: [], pinnedIds: [], settledIds: [], snoozed: {}, snoozedOpen: false, settledOpen: false,
+  viewMode: 'folders', projectScope: [], hiddenWorkspaces: [], pinnedIds: [], settledIds: [], snoozed: {}, snoozedOpen: false, settledOpen: true,
 }
 
 interface StorageLike { getItem(key: string): string | null; setItem(key: string, value: string): void }
@@ -91,7 +95,7 @@ export function parseThreadInboxState(value: unknown): ThreadInboxState {
     settledIds: uniqueStrings(r.settledIds, 500),
     snoozed,
     snoozedOpen: r.snoozedOpen === true,
-    settledOpen: r.settledOpen === true,
+    settledOpen: r.settledOpen !== false,
   }
 }
 
@@ -127,7 +131,7 @@ const metaListeners = new Set<() => void>()
 const getThreadMeta = (): ThreadMetaMap => (cachedMeta ??= loadThreadMetaMap())
 const emitMeta = (): void => { for (const fn of metaListeners) fn() }
 
-export function resetThreadInboxCacheForTests(): void { cachedState = null; cachedMeta = null }
+export function resetThreadInboxCacheForTests(): void { seenProgress.clear(); cachedState = null; cachedMeta = null }
 export function subscribeThreadMeta(listener: () => void): () => void { metaListeners.add(listener); return () => { metaListeners.delete(listener) } }
 
 const strField = (v: unknown, max = 512): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined)
@@ -148,6 +152,7 @@ export function parseThreadMetaMap(value: unknown): ThreadMetaMap {
       ...(title ? { title } : {}), ...(cwd ? { cwd } : {}), ...(host ? { host } : {}),
       ...(provider ? { provider } : {}), ...(branch ? { branch } : {}), ...(status ? { status } : {}),
       ...(turnStartedAt !== undefined ? { turnStartedAt } : {}), ...(activeAt !== undefined ? { activeAt } : {}),
+      ...(rec.busy === 'turn' || rec.busy === 'job' ? { busy: rec.busy } : {}), ...(rec.unseen === 'done' || rec.unseen === 'waiting' ? { unseen: rec.unseen } : {}),
       updatedAt: numField(rec.updatedAt) ?? Date.now(),
     }
     if (++count >= MAX_THREAD_META_ENTRIES) break
@@ -201,6 +206,7 @@ export function recordThreadMetaObservations(
       ...(title ? { title } : {}), ...(cwd ? { cwd } : {}), ...(host ? { host } : {}),
       ...(provider ? { provider } : {}), ...(branch ? { branch } : {}), ...(status ? { status } : {}),
       ...(turnStartedAt !== undefined ? { turnStartedAt } : {}), ...(activeAt !== undefined ? { activeAt } : {}),
+      ...(prev?.busy ? { busy: prev.busy } : {}), ...(prev?.unseen ? { unseen: prev.unseen } : {}),
       updatedAt: prev?.updatedAt ?? now,
     }
     if (prev && prev.title === candidate.title && prev.cwd === candidate.cwd && prev.host === candidate.host
@@ -219,6 +225,8 @@ export function recordThreadMetaObservations(
     const retained = keys.sort((a, b) => {
       const pinned = Number(pinnedSet.has(b)) - Number(pinnedSet.has(a))
       if (pinned) return pinned
+      const tracked = Number(!!(entries[b]!.busy || entries[b]!.unseen)) - Number(!!(entries[a]!.busy || entries[a]!.unseen))
+      if (tracked) return tracked
       const l = order.get(a), r = order.get(b)
       if (l === undefined && r === undefined) return entries[b]!.updatedAt - entries[a]!.updatedAt
       if (l === undefined) return 1
@@ -230,6 +238,65 @@ export function recordThreadMetaObservations(
   }
   cachedMeta = next; saveThreadMetaMap(next, storage); emitMeta()
   return next
+}
+
+export interface ThreadProgress {
+  readonly id: string
+  readonly busy: 'turn' | 'job' | null
+  readonly waiting?: boolean
+  /** Open in this window. */
+  readonly open: boolean
+}
+
+// Lists refresh at different times in different windows. For a thread that is not open here, only a
+// change this window saw counts, so an old list cannot undo what the window showing it knows.
+const seenProgress = new Map<string, string>()
+
+/** Remembers which threads finished while nobody was looking. Opening one in a focused window clears it. */
+export function recordThreadProgress(
+  rows: readonly ThreadProgress[], focused: boolean, now: number = Date.now(), storage: StorageLike | undefined = defaultStorage(), seen: Map<string, string> = seenProgress,
+): ThreadMetaMap {
+  const current = getThreadMeta()
+  let next: Record<string, ThreadMetaEntry> | null = null
+  for (const row of rows) {
+    const prev: ThreadMetaEntry | undefined = (next ?? current)[row.id]
+    const state = row.busy ?? (row.waiting ? 'waiting' : 'idle'), changed = seen.get(row.id) !== state
+    seen.set(row.id, state)
+    if (!row.open && (!changed || prev?.busy === 'job')) continue
+    let busy: ThreadMetaEntry['busy'] = prev?.busy, unseen: ThreadMetaEntry['unseen'] = prev?.unseen
+    if (row.busy) { busy = row.busy; unseen = undefined }
+    // A question pauses a turn without ending it.
+    else if (busy && (row.open || !row.waiting)) { busy = undefined; unseen = row.waiting ? 'waiting' : 'done' }
+    if (row.open && focused) unseen = undefined
+    if (busy === prev?.busy && unseen === prev?.unseen) continue
+    const { busy: _busy, unseen: _unseen, ...rest }: ThreadMetaEntry = prev ?? { id: row.id, updatedAt: now }
+    const entry: ThreadMetaEntry = { ...rest, ...(busy ? { busy } : {}), ...(unseen ? { unseen } : {}), updatedAt: now }
+    next = { ...(next ?? current), [row.id]: entry }
+  }
+  if (!next) return current
+  cachedMeta = next; saveThreadMetaMap(next, storage); emitMeta()
+  return next
+}
+
+const jobLock = (id: string): string => `xerxes.desktop.job:${id}`
+
+/** Held by the window that runs a job. The browser releases it even if that window crashes. */
+export function holdJob(id: string): () => void {
+  let release = (): void => {}
+  const closed = new Promise<void>(resolve => { release = resolve })
+  void globalThis.navigator?.locks?.request(jobLock(id), () => closed)
+  return release
+}
+
+/** Jobs marked as running that no window runs any more, for example after a crash. They wait for the owner. */
+export function recordAbandonedJobs(held: readonly string[], now: number = Date.now(), storage: StorageLike | undefined = defaultStorage()): ThreadMetaMap {
+  const lost = Object.values(getThreadMeta()).filter(m => m.busy === 'job' && !held.includes(jobLock(m.id)))
+  return recordThreadProgress(lost.map(m => ({ id: m.id, busy: null, waiting: true, open: true })), false, now, storage, new Map())
+}
+
+/** What a thread's row should say when the list itself only knows it is not running a turn. */
+export function threadProgressStatus(entry: ThreadMetaEntry | undefined): 'working' | 'waiting' | 'done' | undefined {
+  return entry?.unseen ?? (entry?.busy === 'job' ? 'working' : undefined)
 }
 
 function useStorageSync(key: string, onReload: () => void): void {
@@ -324,23 +391,26 @@ export interface InboxPartition<T> {
   readonly settled: readonly T[]
 }
 
-export function partitionInboxThreads<T extends { readonly id: string; readonly status?: string; readonly offline?: boolean }>(
+export function partitionInboxThreads<T extends { readonly id: string; readonly status?: string; readonly offline?: boolean; readonly current?: boolean; readonly unseen?: boolean }>(
   rows: readonly T[],
   state: ThreadInboxState,
   now: number = Date.now(),
 ): InboxPartition<T> {
   const pinOrder = new Map<string, number>(state.pinnedIds.map((id, i) => [id, i]))
-  const pinned: T[] = [], active: T[] = [], snoozed: T[] = [], settled: T[] = []
+  const pinned: T[] = [], finished: T[] = [], active: T[] = [], snoozed: T[] = [], settled: T[] = []
   for (const row of rows) {
     // Derive settled from live state so a new turn brings the thread back automatically.
-    const activeTurn = !row.offline && (row.status === 'working' || row.status === 'running' || row.status === 'waiting')
+    // The open thread stays listed whatever its state, so the list always shows where you are.
+    const activeTurn = row.current || !row.offline && (row.status === 'working' || row.status === 'running' || row.status === 'waiting')
     if (pinOrder.has(row.id)) pinned.push(row)
     else if (activeTurn) active.push(row)
     else if (isSnoozedActive(state.snoozed, row.id, now)) snoozed.push(row)
+    else if (row.unseen) finished.push(row)
     else settled.push(row)
   }
   pinned.sort((a, b) => (pinOrder.get(a.id) ?? 0) - (pinOrder.get(b.id) ?? 0))
-  return { pinned, active, snoozed, settled }
+  // Finished work stays on top until it is opened.
+  return { pinned, active: [...finished, ...active], snoozed, settled }
 }
 
 export function monogramForProject(name: string, seed?: string): { readonly text: string; readonly color: ProjectMonogramColor } {

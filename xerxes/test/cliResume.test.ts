@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { stripTurnContext } from '../src/context/assembly.js'
 import { decodeTranscriptBuffer } from '../src/session/zstdTranscriptCodec.js'
 import { withTempDir } from './support/tempWorkspace.js'
 
@@ -73,14 +74,15 @@ async function resumeWithAWrite(permissionMode: string | undefined, check: (run:
       expect(messages).toEqual(expect.arrayContaining([
         expect.objectContaining({ role: 'user', content: 'remember this persisted context' }),
         expect.objectContaining({ role: 'assistant', content: 'I remembered it.' }),
-        expect.objectContaining({ role: 'user', content: 'continue the saved work' }),
+        // This chat was saved before chats carried a start snapshot, so the first new message brings one.
+        expect.objectContaining({ role: 'user', content: expect.stringMatching(/^<turn-context>[\s\S]*# Session start\n- Date: [\s\S]*<\/turn-context>\n\ncontinue the saved work$/) }),
       ]))
       const tools = Array.isArray(requests[0]?.tools) ? requests[0].tools : []
       expect(tools).toEqual(expect.arrayContaining([expect.objectContaining({ function: expect.objectContaining({ name: 'WriteFile' }) })]))
       expect(tools).not.toEqual(expect.arrayContaining([expect.objectContaining({ function: expect.objectContaining({ name: 'AskUserQuestionTool' }) })]))
       expect(run.persisted.turn_count).toBe(2)
       expect(run.persisted.messages).toEqual(expect.arrayContaining([
-        { role: 'user', content: 'continue the saved work' },
+        { role: 'user', content: expect.stringMatching(/\n\ncontinue the saved work$/), text: 'continue the saved work' },
         { role: 'assistant', content: 'resumed reply', turn_outcome: { version: 1, reason: 'completed', turn_id: expect.any(String) } },
       ]))
       await check({ project: run.project, stderr: run.stderr })

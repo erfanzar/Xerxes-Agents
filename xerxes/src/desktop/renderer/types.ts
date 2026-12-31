@@ -77,6 +77,10 @@ export interface XerxesBridge {
   getWorkspaceDirectories?(): Promise<string[]>
   removeWorkspace?(dir: string): Promise<string[]>
   restoreWorkspace?(dir: string): Promise<string[]>
+  /** Asks for the new place of a folder that was renamed or moved, and moves its threads there. Null when cancelled. */
+  /** The folders in this list that are not on this computer any more. */
+  missingFolders?(dirs: readonly string[]): Promise<string[]>
+  relocateWorkspace?(dir: string): Promise<string | null>
   openWorkspaceWindow?(dir?: string, resumeSessionId?: string, options?: WorkspaceWindowOptions): Promise<unknown>
   freshDraft?(): Promise<FreshDraft | null>
   startsFresh?(): Promise<boolean>
@@ -182,6 +186,8 @@ export interface SessionRow {
   readonly current: boolean; readonly kind: 'main' | 'subagent'
   readonly turns: number; readonly messages: number; readonly cwd: string; readonly untitled: boolean
   readonly parentId?: string
+  /** The last turn ended with an error. */
+  readonly failed?: true
   readonly agentDetails?: {
     readonly group?: AgentGroupInfo; readonly provisional?: boolean; readonly requestKey?: string
     readonly baseAgent?: string; readonly providerProfile?: string; readonly reasoningEffort?: string

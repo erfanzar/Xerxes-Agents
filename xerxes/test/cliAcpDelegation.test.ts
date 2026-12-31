@@ -21,7 +21,7 @@ test('ACP CLI advertises the native delegation surface', () => withTempDir(async
   child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })}\n${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'shutdown', params: {} })}\n`)
   child.stdin.end()
   const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
-  expect(exitCode).toBe(0); expect(stderr).toBe('')
+  expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: '' })
   const frames = stdout.trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>)
   const tools = Array.isArray(frames.find(f => f.id === 1)?.result) ? frames.find(f => f.id === 1)!.result : []
   expect(tools).toEqual(expect.arrayContaining(['AgentTool', 'SpawnAgents', 'AwaitAgents', 'SkillTool'].map(name => expect.objectContaining({ function: expect.objectContaining({ name }) }))))

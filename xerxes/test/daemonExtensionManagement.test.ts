@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { InMemoryDaemonRuntime } from '../src/daemon/runtime.js'
 import { DaemonServer } from '../src/daemon/server.js'
 import { ManagedPlugins } from '../src/extensions/managedPlugins.js'
+import { workspaceShellHooks } from '../src/extensions/workspaceHooks.js'
 import { PluginSecretStore } from '../src/extensions/pluginSecrets.js'
 import { InMemoryDaemonClient } from './support/daemonHarness.js'
 import { withTempDir } from './support/tempWorkspace.js'
@@ -71,3 +72,43 @@ test('plugin secrets are set over RPC without the value ever appearing in a repl
       expect(JSON.stringify(client.frames)).not.toContain('super-secret-value'); expect(await Bun.file(secretsPath).text()).not.toContain('super-secret-value')
     } finally { manager.close(); client.close(); await server.stop() }
   }, 'plugin-secret-rpc-'))
+
+test('daemon lists skills to install and moves hooks over from Claude Code', () =>
+  withTempDir(async root => {
+    const home = join(root, 'home'), claude = join(root, 'claude'), skillDirectory = join(home, 'skills')
+    const saved = { XERXES_HOME: process.env.XERXES_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }
+    Object.assign(process.env, { XERXES_HOME: home, CLAUDE_CONFIG_DIR: claude })
+    await mkdir(join(skillDirectory, 'pdf'), { recursive: true }); await mkdir(claude)
+    await writeFile(join(skillDirectory, 'pdf/SKILL.md'), '---\nname: pdf\ndescription: PDF files\n---\nWork with PDF files.')
+    await writeFile(join(claude, 'settings.json'), JSON.stringify({ hooks: { PostToolUse: [{ matcher: 'Edit|Write', hooks: [{ type: 'command', command: 'check' }] }] } }))
+    const hooksFor = workspaceShellHooks({ home, allowWorkspace: false, reportError: () => undefined })
+    const runtime = new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: root, sessionDirectory: join(root, 'sessions'), hookRunnerForSession: s => hooksFor(s.cwd), reloadHooks: () => hooksFor.reload() })
+    const server = new DaemonServer({ socketPath: join(root, 'daemon.sock'), runtime, skillDirectory, skillDirectories: [skillDirectory] })
+    const client = new InMemoryDaemonClient(server, 'catalog')
+    const slash = async (command: string) => await client.call('slash', { command }) as Record<string, any>
+    try {
+      await client.call('initialize', { session_key: 'catalog', project_dir: root })
+      const { catalog } = await slash('/skills catalog')
+      expect(catalog).toHaveLength(100)
+      expect(catalog.filter((row: { installed: boolean }) => row.installed).map((row: { name: string }) => row.name)).toEqual(['pdf'])
+      expect(await slash('/skills add pdf')).toMatchObject({ ok: false, error: "You already have a skill named 'pdf'" })
+      expect(await slash('/skills add ../x')).toMatchObject({ ok: false })
+      expect((await slash('/hooks list')).inspection.hooks).toEqual([])
+      const [found] = (await slash('/hooks available')).choices.hooks
+      expect(found).toMatchObject({ event: 'PostToolUse', matcher: 'Edit|Write', command: 'check', added: false })
+      expect((await slash(`/hooks add ${found.id}`)).choices.hooks[0].added).toBe(true)
+      expect((await slash('/hooks list')).inspection.hooks).toMatchObject([{ event: 'after_tool_call', agentEvent: 'PostToolUse', command: 'check' }])
+      expect((await slash(`/hooks remove ${found.id}`)).choices.saved).toEqual([])
+      expect((await slash('/hooks list')).inspection.hooks).toEqual([])
+      expect(await slash('/hooks add')).toMatchObject({ ok: false })
+      const notices = () => client.frames.filter(f => f.params?.type === 'notification').length
+      const before = notices()
+      expect(await client.call('slash', { command: '/skills catalog', quiet: true })).toMatchObject({ ok: true })
+      expect(notices()).toBe(before)
+      await slash('/skills catalog')
+      expect(notices()).toBe(before + 1)
+    } finally {
+      client.close(); await server.stop(); await runtime.shutdown()
+      for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value
+    }
+  }))

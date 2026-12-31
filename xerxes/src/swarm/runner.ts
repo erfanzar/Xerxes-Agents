@@ -80,7 +80,7 @@ export function createRunTurnWorkerRunner(options: CreateRunTurnWorkerRunnerOpti
         agentId: input.member.name, sessionId: `${input.sessionId}:swarm:${input.member.name}`, model: input.member.model,
         state, systemPrompt: baseSystem ? `${baseSystem.trim()}\n\n${input.systemPromptOverlay}` : input.systemPromptOverlay,
         systemPromptRequestOnly: true, tools: withoutGoogleTools(registry.definitions(input.member.name)),
-        userMessage: input.prompt, userOrigin: 'agent', permissionMode: options.permissionMode ?? 'accept-all',
+        userMessage: input.prompt, userOrigin: 'agent', subagent: true, permissionMode: options.permissionMode ?? 'accept-all',
         ...(options.maxToolTurns === undefined ? {} : { maxToolTurns: options.maxToolTurns }),
       }
       const dependencies: TurnDependencies = {

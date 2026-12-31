@@ -36,7 +36,9 @@ import type {
   SpawnedAgentStatus,
 } from '../operators/subagents.js'
 import { bootstrap, bootstrapSubagentsForAgent } from '../runtime/bootstrap.js'
+import { withSessionStart } from '../context/sessionStart.js'
 import { buildLeanSystemPrompt, leanLoadedToolNames, leanToolSurface, localDay, readLeanProjectInstructions } from '../runtime/leanPrompt.js'
+import type { HookRunner } from '../extensions/hooks.js'
 import { skillPromptSection, type SkillRegistry } from '../extensions/skills.js'
 import type { RunHistory } from '../runtime/runHistory.js'
 import { runWithActiveSession } from '../runtime/sessionContext.js'
@@ -68,13 +70,13 @@ import { recordModelUsage } from '../runtime/modelUsageLedger.js'
 import type { RunSafety } from '../runtime/runSafety.js'
 import type { DataTrust } from '../security/boundaryTypes.js'
 import { subagentBoundaryPort, type DataBoundary } from '../security/dataBoundary.js'
-import { isGoogleToolName, runAsDelegate } from '../mcp/googleIsolation.js'
+import { isPrivateToolName, runAsDelegate } from '../mcp/googleIsolation.js'
 
 export type { SubagentRetryOptions } from '../agents/subagentManager.js'
 
 export type SourceProviderClient = Pick<
   NativeSubagentHostOptions,
-  'llm' | 'contextLimit' | 'maxTokens' | 'maxOutputTokens' | 'temperature' | 'topK' | 'topP'
+  'llm' | 'contextLimit' | 'maxTokens' | 'maxOutputTokens' | 'temperature' | 'topK' | 'topP' | 'minP'
 > & { readonly route: string; readonly profile?: string }
 
 export interface NativeSubagentHostOptions {
@@ -103,7 +105,7 @@ export interface NativeSubagentHostOptions {
   readonly skillRegistry?: SkillRegistry
   readonly validateProviderSelection?: (profile: string, model: string, effort?: string, signal?: AbortSignal) => Promise<void>
   readonly validateInheritedSelection?: (model: string, effort?: string, signal?: AbortSignal) => Promise<void>
-  readonly resolveProviderProfile?: (profile: string, model: string, expectedRoute?: string) => Pick<NativeSubagentHostOptions, 'llm' | 'contextLimit' | 'maxTokens' | 'maxOutputTokens' | 'temperature' | 'topK' | 'topP'>
+  readonly resolveProviderProfile?: (profile: string, model: string, expectedRoute?: string) => Pick<NativeSubagentHostOptions, 'llm' | 'contextLimit' | 'maxTokens' | 'maxOutputTokens' | 'temperature' | 'topK' | 'topP' | 'minP'>
   readonly llm: LlmClient
   readonly maxTokens?: number
   readonly maxOutputTokens?: (model: string) => number | undefined
@@ -111,12 +113,15 @@ export interface NativeSubagentHostOptions {
   readonly reasoningEffort?: string
   readonly permissionMode: PermissionMode
   readonly temperature?: number
+  /** Helper agents follow the same hooks as the chat that started them. */
+  readonly hookRunnerFor?: (cwd: string) => HookRunner
   readonly toolExecutor: ToolExecutor
   readonly tools: readonly ToolDefinition[]
   readonly promptProfileFor?: (model: string) => 'lean' | 'full'
   readonly currentTools?: () => readonly ToolDefinition[]
   readonly topK?: number
   readonly topP?: number
+  readonly minP?: number
   readonly transcriptStore?: DaemonTranscriptStore
 }
 
@@ -990,9 +995,9 @@ function assertExpectedRoute(expected: string | undefined, current: string | und
 
 function applyProviderOverlay(
   options: NativeSubagentHostOptions,
-  overlay: Pick<NativeSubagentHostOptions, 'llm' | 'contextLimit' | 'maxTokens' | 'maxOutputTokens' | 'temperature' | 'topK' | 'topP'>,
+  overlay: Pick<NativeSubagentHostOptions, 'llm' | 'contextLimit' | 'maxTokens' | 'maxOutputTokens' | 'temperature' | 'topK' | 'topP' | 'minP'>,
 ): NativeSubagentHostOptions {
-  const { maxTokens: _m, maxOutputTokens: _o, contextLimit: _c, temperature: _t, topK: _k, topP: _p, ...shared } = options
+  const { maxTokens: _m, maxOutputTokens: _o, contextLimit: _c, temperature: _t, topK: _k, topP: _p, minP: _n, ...shared } = options
   return { ...shared, ...overlay }
 }
 
@@ -1083,6 +1088,7 @@ async function runNativeSubagent(
 
   let output = ''
   const previousMessageCount = state.messages.length
+  let firstText = request.prompt
   const previousTurnCount = state.turnCount
   let lastCheckpointAt = Date.now()
   let partialAssistantContent = ''
@@ -1097,17 +1103,18 @@ async function runNativeSubagent(
         if (!skill) throw new ValidationError('skills', `preloaded skill '${name}' is unavailable; inspect /skills diagnostics`, name)
         return skillPromptSection(skill)
       })
-      const basePrompt = lean
-        ? [buildLeanSystemPrompt({ cwd, model, date: localDay(new Date()), toolNames: tools.map(t => t.function.name), loadableToolNames: leanSurface?.loadableNames ?? [], projectInstructions: await readLeanProjectInstructions(cwd) }), request.systemPrompt].filter(Boolean).join('\n\n')
-        : (await bootstrap({
-            ...(request.config._agentPromptMode === 'replace' ? { baseSystemPrompt: request.systemPrompt } : {}),
-            cwd,
-            subagents: bootstrapSubagentsForAgent(options.agentDefinitions, request.task.agentDefName),
-            // The skills index tells the child to use SkillTool, so only children that can call it get it.
-            ...(options.skills && tools.some(t => t.function.name === 'SkillTool') ? { skills: options.skills } : {}),
-            model,
-            tools,
-          })).systemPrompt
+      const booted = lean ? undefined : await bootstrap({
+        ...(request.config._agentPromptMode === 'replace' ? { baseSystemPrompt: request.systemPrompt } : {}),
+        cwd,
+        subagents: bootstrapSubagentsForAgent(options.agentDefinitions, request.task.agentDefName),
+        // The skills index tells the child to use SkillTool, so only children that can call it get it.
+        ...(options.skills && tools.some(t => t.function.name === 'SkillTool') ? { skills: options.skills } : {}),
+        model,
+        tools,
+      })
+      const basePrompt = booted ? booted.systemPrompt
+        : [buildLeanSystemPrompt({ cwd, model, toolNames: tools.map(t => t.function.name), loadableToolNames: leanSurface?.loadableNames ?? [], projectInstructions: await readLeanProjectInstructions(cwd) }), request.systemPrompt].filter(Boolean).join('\n\n')
+      firstText = withSessionStart(request.prompt, state.messages, localDay(new Date()), booted?.boundedGitInfo)
       const maxTokens = options.maxTokens ?? options.maxOutputTokens?.(model)
       let leanRoundNames: readonly string[] = tools.map(t => t.function.name)
       const childSystemPrompt = lean
@@ -1127,8 +1134,12 @@ async function runNativeSubagent(
         ...(options.topK === undefined ? {} : { topK: options.topK }),
         tools,
         ...(options.topP === undefined ? {} : { topP: options.topP }),
-        userMessage: request.prompt,
+        ...(options.minP === undefined ? {} : { minP: options.minP }),
+        userMessage: firstText,
+        ...(firstText === request.prompt ? {} : { userDisplayText: request.prompt }),
+        subagent: true,
       }, {
+        ...(options.hookRunnerFor ? { hookRunner: options.hookRunnerFor(cwd) } : {}),
         drainSteer: () => request.drainSteer(),
         ...childMidTurnCompaction(compactionInput, childSystemPrompt, tools),
         ...(lean ? {
@@ -1208,8 +1219,8 @@ async function runNativeSubagent(
         await iterator.return(undefined)
       }
     } catch (error) {
-      if (!state.messages.slice(previousMessageCount).some(m => m.role === 'user' && m.content === request.prompt)) {
-        state.messages.push({ role: 'user', content: request.prompt })
+      if (!state.messages.slice(previousMessageCount).some(m => m.role === 'user' && m.content === firstText)) {
+        state.messages.push({ role: 'user', content: firstText, ...(firstText === request.prompt ? {} : { displayText: request.prompt }) })
       }
       if (state.turnCount === previousTurnCount) state.turnCount = previousTurnCount + 1
       try {
@@ -1407,7 +1418,7 @@ function subagentTools(definitions: readonly ToolDefinition[], config: Readonly<
   const excluded = new Set(stringList(config._toolsExcluded))
   return definitions.filter(d => {
     const name = d.function.name
-    if (SUBAGENT_BLOCKED_TOOLS.has(name) || excluded.has(name) || isGoogleToolName(name)) return false
+    if (SUBAGENT_BLOCKED_TOOLS.has(name) || excluded.has(name) || isPrivateToolName(name)) return false
     if (whitelist.length && !toolListAdmits(whitelist, name)) return false
     return !Array.isArray(config._toolsAllowed) || toolListAdmits(allowed, name)
   })

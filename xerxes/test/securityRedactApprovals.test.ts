@@ -9,6 +9,7 @@ import { expect, test } from 'bun:test'
 import { AuditEmitter, InMemoryCollector, TurnStartEvent } from '../src/audit/index.js'
 import { DaemonInteractionBoard } from '../src/daemon/interactions.js'
 import { ApprovalRecord, ApprovalScope, ApprovalStore, approvalArgumentsHash } from '../src/security/approvals.js'
+import { redactCredentials } from '../src/security/promptScanner.js'
 import { REDACTED, redactPayload, redactString } from '../src/security/redact.js'
 import type { PermissionRequest } from '../src/streaming/events.js'
 import { withTempDir } from './support/tempWorkspace.js'
@@ -27,6 +28,9 @@ test('redaction removes credential, token, PII, and sensitive-field values witho
   const text = 'api_key=abcdefgh12345678 Authorization: Bearer secret-token@example.com sk-abcdefghijklmnop user@example.com'
   expect(redactString(text)).not.toContain('abcdefgh12345678')
   expect(redactString(text)).not.toContain('user@example.com')
+  for (const redact of [redactString, redactCredentials]) {
+    expect(redact('Authorization: Bearer user-1:grant2:final-secret-part')).not.toMatch(/user-1|grant2|final-secret/)
+  }
   const payload = { api_key: 'secret', nested: { authorization: 'Bearer no-leak', email: 'person@example.com' } }
   expect(redactPayload(payload)).toEqual({ api_key: REDACTED, nested: { authorization: REDACTED, email: REDACTED } })
   expect(payload.api_key).toBe('secret')

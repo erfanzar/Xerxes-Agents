@@ -1,5 +1,6 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
+import type { RetryProgress } from '../client/retryProgress.js'
 import type {
   AcpAgentProvider as AcpExternalAgentProvider,
   AcpAgentTransport as AcpExternalAgentTransport,
@@ -438,7 +439,7 @@ export type GatewayEvent =
   | {
       payload?: {
         kind?: string; mode?: string; permission_mode?: SessionInfo['permission_mode']; prompt_tokens?: number
-        reasoning_effort?: string; compacted?: boolean; telemetry_delta?: { llm_ms?: number; ttft_ms?: number }; text?: string; usage?: Usage
+        reasoning_effort?: string; compacted?: boolean; retryProgress?: RetryProgress; telemetry_delta?: { llm_ms?: number; ttft_ms?: number }; text?: string; usage?: Usage
       }
       session_id?: string; type: 'status.update'
     }

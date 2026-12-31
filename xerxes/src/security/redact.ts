@@ -11,7 +11,7 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = Object.freeze([
   rule('api_key_field', /(api[_-]?key)([\s:="']+)([A-Za-z0-9._~+/-]{8,}={0,2})/gi, `$1$2${REDACTED}`),
   rule('openai_token', /\bsk-[A-Za-z0-9_-]{16,}\b/g),
   rule('anthropic_token', /\bsk-ant-[A-Za-z0-9_-]{16,}\b/g),
-  rule('bearer_header', /(authorization:\s*bearer)(\s+)([A-Za-z0-9._~+/-]+={0,2})/gi, `$1$2${REDACTED}`),
+  rule('bearer_header', /(authorization:\s*bearer)(\s+)([A-Za-z0-9._~+/:-]+={0,2})/gi, `$1$2${REDACTED}`),
   rule('password_field', /(password)([\s:="']+)(\S+)/gi, `$1$2${REDACTED}`),
   rule('jwt_token', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g),
   rule('phone_us', /\b(?:\+1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g),

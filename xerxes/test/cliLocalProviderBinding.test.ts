@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { stripTurnContext } from '../src/context/assembly.js'
 import { localCapabilitySnapshot } from '../src/daemon/localReasoningCapabilities.js'
 import type { CompletionRequest, LlmClient } from '../src/llms/client.js'
 import { catalogReasoningLevels } from '../src/llms/reasoningLevels.js'
@@ -38,7 +39,7 @@ for (const configured of [false, true]) test(`production daemon ${configured ? '
     const calls: string[] = [], models: string[] = [], received: CompletionRequest[] = []
     const provider: LlmClient = { async *stream(request, signal) {
       received.push(request); models.push(request.model)
-      const lastUser = request.messages.findLastIndex(m => m.role === 'user'), text = String(request.messages[lastUser]?.content ?? '')
+      const lastUser = request.messages.findLastIndex(m => m.role === 'user'), text = stripTurnContext(String(request.messages[lastUser]?.content ?? ''))
       if (text.startsWith('You are the context-compaction engine')) { calls.push('compaction'); yield { content: '## User requests\nVerify local routing.\n## Progress\nThe historical checks passed.' }; return }
       if (text === 'Trigger overflow recovery' && !overflowed) { overflowed = true; calls.push('overflow'); throw new Error('maximum context length exceeded: PRIVATE_FIXTURE_DIAGNOSTIC') }
       if (text.startsWith('Historical data')) { calls.push('history'); yield { content: 'Historical detail to summarize. '.repeat(1500) }; return }

@@ -6,6 +6,7 @@ import {
   DEFAULT_MAX_ARCHIVED_TERMINAL_TASKS,
   DEFAULT_MAX_RETAINED_TERMINAL_TASKS,
 } from '../src/agents/subagentManager.js'
+import { stripTurnContext } from '../src/context/assembly.js'
 import { persistedSubagentSnapshotValues } from '../src/agents/subagentPersistence.js'
 import { DaemonSubagentEventBus } from '../src/daemon/subagentEvents.js'
 import { createNativeSubagentHost } from '../src/daemon/subagentHost.js'
@@ -21,7 +22,7 @@ const worker = makeAgentDefinition('worker', { description: 'retention test', sy
 class EchoClient implements LlmClient {
   async *stream(request: CompletionRequest): AsyncGenerator<LlmDelta> {
     const prompt = request.messages.findLast(message => message.role === 'user')?.content
-    yield { content: `done:${typeof prompt === 'string' ? prompt : ''}` }
+    yield { content: `done:${typeof prompt === 'string' ? stripTurnContext(prompt) : ''}` }
   }
 }
 

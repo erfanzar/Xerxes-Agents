@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 import type { ReactElement } from 'react'
+import { factoryThreadStatus } from '../../client/factory.js'
 import type { ToolItem } from './types.js'
 import { store, type Snapshot } from './store.js'
 import { T3Icon } from './T3Icons.js'
@@ -19,6 +20,8 @@ export function railStateOf(snap: Snapshot): RailState {
   if (snap.turnActive) return { tone: 'working', label: 'Working' }
   if (snap.submissionPending) return { tone: 'working', label: 'Starting' }
   if (snap.failed) return { tone: 'failed', label: 'Failed' }
+  const job = factoryThreadStatus(snap.factory?.run)
+  if (job !== 'idle') return job === 'working' ? { tone: 'working', label: 'Working' } : { tone: 'needs', label: 'Needs you' }
   return snap.planMode ? { tone: 'plan', label: 'Planning' } : { tone: 'idle', label: 'Idle' }
 }
 
@@ -33,7 +36,10 @@ function runningToolOf(snap: Snapshot): ToolItem | null {
 export function orbStateOf(snap: Snapshot): AgentOrbState {
   if (snap.approval || (snap.question && snap.question.replyState !== 'reviewing')) return 'needs'
   if (snap.networkRetrying || (snap.submissionPending && !snap.turnActive)) return 'connecting'
-  if (!snap.turnActive) return 'breathing'
+  if (!snap.turnActive) {
+    const job = factoryThreadStatus(snap.factory?.run)
+    return job === 'working' ? 'solving' : job === 'waiting' ? 'needs' : 'breathing'
+  }
   const running = runningToolOf(snap)
   if (running) return toolOrbState(running)
   const last = snap.blocks[snap.blocks.length - 1]

@@ -15,11 +15,12 @@ export function tuneHubSqlite(db: Database, options: HubSqliteOptions = {}): Dat
   const busyTimeout = options.busyTimeoutMs ?? 5000
   const cacheKiB = options.cacheSizeKiB ?? 16_000
   db.exec(
+    // First, so that switching to WAL waits for another process instead of failing at once.
+    `PRAGMA busy_timeout = ${busyTimeout};` +
     `PRAGMA journal_mode = WAL;` +
     `PRAGMA synchronous = NORMAL;` +
     `PRAGMA temp_store = MEMORY;` +
     `PRAGMA cache_size = -${cacheKiB};` +
-    `PRAGMA busy_timeout = ${busyTimeout};` +
     (options.foreignKeys ? 'PRAGMA foreign_keys = ON;' : ''),
   )
   return db

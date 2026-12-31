@@ -18,7 +18,7 @@ test('every hands-free switch defaults on; old saved off defaults turn on once, 
   expect(readVoicePreferences()).toMatchObject(allOn)
   withSavedVoice({ wake: true, backgroundWake: false, screenLook: false, overlayCaptions: false }, () => expect(readVoicePreferences()).toMatchObject(allOn))
   withSavedVoice({ defaultsVersion: 2, wake: true, backgroundWake: false, screenLook: false, overlayCaptions: true }, () => {
-    expect(readVoicePreferences()).toMatchObject({ wake: true, backgroundWake: false, screenLook: false, overlayCaptions: true, defaultsVersion: 2 })
+    expect(readVoicePreferences()).toMatchObject({ wake: true, backgroundWake: false, screenLook: false, overlayCaptions: true, defaultsVersion: 3 })
   })
   // Wake off silences background wake, but its own setting survives turning wake back on.
   withSavedVoice({ defaultsVersion: 2, wake: false, backgroundWake: true }, () => expect(readVoicePreferences()).toMatchObject({ wake: false, backgroundWake: false }))

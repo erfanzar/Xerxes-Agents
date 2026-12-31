@@ -1350,7 +1350,7 @@ test("daemon resumes only initialize resume IDs and lists saved sessions separat
     await client.next(eventFrame("status_update"));
     const resumed = await client.rpc("initialize", { resume_session_id: firstSessionId, session_key: "ignored-slot", project_dir: directory, });
     expect(resumed.result).toMatchObject({
-      ok: true, daemon_protocol: 35, daemon_build_id: expect.any(String), daemon_version: "0.10.8", provider_account_isolation_v1_supported: true,
+      ok: true, daemon_protocol: 35, daemon_build_id: expect.any(String), daemon_version: "1.0.0", provider_account_isolation_v1_supported: true,
       session: { id: firstSessionId, key: firstSessionId, messages: 2 }
     });
     await client.next(eventFrame("init_done")); await client.next(eventFrame("status_update"))
@@ -1583,6 +1583,39 @@ test("daemon slash config, sampling, agents, and platforms use native backing st
     expect(((await client.next((frame) => frame.id === 12)).result?.canon as Record<string, string>)["/effort"]).toBe("/reasoning");
     client.send({ jsonrpc: "2.0", id: 13, method: "complete", params: { text: "/eff" } });
     expect(((await client.next((frame) => frame.id === 13)).result?.completions as Array<{ label: string }>).map((entry) => entry.label)).toContain("reasoning");
+  } finally {
+    client.close(); await server.stop(); await rm(directory, { recursive: true, force: true })
+  }
+});
+
+test("daemon /sampling changes, describes and clears one value for the profile this chat uses", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "xerxes-bun-route-sampling-")); const socketPath = join(directory, "daemon.sock")
+  const rebuilt: Array<Readonly<Record<string, unknown>>> = [], defaults = { temperature: 0.2, top_p: 0.9, top_k: 20, min_p: 0 };
+  const profiles = new ProfileStore(join(directory, "profiles.json"));
+  for (const [name, port, setActive] of [["other", 2, false], ["lab", 1, true]] as const) profiles.save({ name, provider: "openai", baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: "k", model: name + "-model", sampling: { reasoning_effort: "high" }, setActive });
+  const runtime = new InMemoryDaemonRuntime(undefined, {
+    currentProjectDirectory: directory, sessionDirectory: join(directory, "sessions"),
+    runtimeSettings: { base_url: "http://127.0.0.1:1/v1", model: "lab-model", provider: "openai", provider_profile: "lab", ...defaults },
+    turnRunnerFactory: (settings) => { rebuilt.push({ ...settings }); return undefined },
+  });
+  const server = new DaemonServer({ skillDirectories: [], socketPath, profileStore: profiles, runtime }), client = SocketTestClient.inMemory(server);
+  const sampling = async (args = "") => (await client.rpc("slash", { command: `/sampling ${args}`, quiet: true })).result;
+  try {
+    await client.rpc("initialize", { session_key: "route-sampling", project_dir: directory });
+    expect(await sampling()).toMatchObject({ ok: true, sampling: defaults, defaults, profile: "lab" });
+    expect(await sampling("temperature 0.6")).toMatchObject({ ok: true, sampling: { ...defaults, temperature: 0.6 }, defaults });
+    expect(rebuilt.at(-1)).toMatchObject({ temperature: 0.6 }); expect(profiles.get("lab")?.sampling).toEqual({ reasoning_effort: "high", temperature: 0.6 });
+    // Clearing one value leaves the others, such as the reasoning effort, alone.
+    expect(await sampling("temperature default")).toMatchObject({ ok: true, sampling: defaults });
+    expect(rebuilt.at(-1)).toMatchObject({ temperature: 0.2 }); expect(profiles.get("lab")?.sampling).toEqual({ reasoning_effort: "high" });
+    expect(await sampling("min_p 1.5")).toMatchObject({ ok: false });
+
+    // A chat pinned to another profile changes that profile only.
+    const session = runtime.listSessions()[0]!; session.metadata.provider_profile = "other"; session.model = "other-model";
+    const before = rebuilt.length;
+    expect(await sampling("top_k 30")).toMatchObject({ ok: true, sampling: { ...defaults, top_k: 30 }, profile: "other" });
+    expect(await sampling()).toMatchObject({ sampling: { ...defaults, top_k: 30 }, defaults });
+    expect(rebuilt).toHaveLength(before); expect(profiles.get("other")?.sampling.top_k).toBe(30); expect(profiles.get("lab")?.sampling).not.toHaveProperty("top_k");
   } finally {
     client.close(); await server.stop(); await rm(directory, { recursive: true, force: true })
   }
@@ -4732,6 +4765,52 @@ test('terminal.open gives the desktop a live shell: replayed history, pushed out
     expect((closed.params!.payload as Record<string, unknown>).terminal_id).toBe(terminalId);
     expect(await call('terminal.detach', { terminal_id: terminalId })).toEqual({ ok: true });
   } finally { client.close(); await ptySessions.disposeAll(); await server.stop(); await rm(directory, { recursive: true, force: true }) }
+}));
+
+test('search reads compressed chats that are not open, and forgets a deleted one', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'xr-search-zst-')), sessionDirectory = join(directory, 'sessions'); await mkdir(sessionDirectory, { recursive: true })
+  const { encodeZstdTranscript } = await import('../src/session/zstdTranscriptCodec.js')
+  const save = async (id: string, day: string, content: string) => {
+    const head = { session_id: id, key: id, agent_id: 'default', cwd: directory, updated_at: `2026-05-0${day}T00:00:00.000Z`, turn_count: 1, message_count: 1, metadata: { title: `chat ${day}`, project_root: directory } }
+    await writeFile(join(sessionDirectory, `${id}.json.zst`), encodeZstdTranscript({ ...head, messages: [{ role: 'user', content }] }, head as never))
+  }
+  await save('aaaabbbbccc1', '1', 'the quartz marker'); await save('aaaabbbbccc2', '2', 'another quartz marker')
+  await writeFile(join(sessionDirectory, 'aaaabbbbccc4.json.zst'), 'damaged')
+  const server = new DaemonServer({ skillDirectories: [], socketPath: join(directory, 'rpc.sock'), runtime: new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: directory, sessionDirectory }) })
+  const client = SocketTestClient.inMemory(server)
+  const find = async (params: Record<string, unknown>) => ((await client.rpc('session.search', { query: 'quartz', ...params })).result?.results as Array<Record<string, unknown>>).map(row => [row.session_id, row.title])
+  try {
+    expect(await find({})).toEqual([['aaaabbbbccc2', 'chat 2'], ['aaaabbbbccc1', 'chat 1']])
+    expect(await find({ limit: 1 })).toEqual([['aaaabbbbccc2', 'chat 2']])
+    expect(await find({ session_id: 'aaaabbbbccc1' })).toEqual([['aaaabbbbccc1', 'chat 1']])
+    expect((await client.rpc('session.delete', { session_id: 'aaaabbbbccc2' })).result).toMatchObject({ ok: true })
+    expect(await find({})).toEqual([['aaaabbbbccc1', 'chat 1']])
+  } finally { client.close(); await server.stop(); await rm(directory, { recursive: true, force: true }) }
+});
+
+test('typing in a terminal never waits behind a slow request, and keeps its own order', () => process.platform === 'win32' ? undefined : withEnv({ SHELL: '/bin/sh' }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'xr-rpc-lane-'));
+  const terminals = new TerminalRegistry(), ptySessions = new PtySessionManager({ terminals, workspaceRoot: directory });
+  const runtime = new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: directory, sessionDirectory: join(directory, 'sessions') });
+  const server = new DaemonServer({ skillDirectories: [], socketPath: join(directory, 'rpc.sock'), runtime, terminalRegistry: terminals, ptySessions });
+  const client = SocketTestClient.inMemory(server); let id = 0
+  const send = (method: string, params: Record<string, unknown> = {}) => { client.send({ jsonrpc: '2.0', id: ++id, method, params: { session_key: 'lane', ...params } }); return id };
+  const answer = async (request: number) => (await client.next(frame => frame.id === request)).result as Record<string, any>;
+  const slow = Promise.withResolvers<void>()
+  try {
+    await answer(send('session.open')); const { terminal_id } = await answer(send('terminal.open'))
+    const listed = runtime.listSavedSessions.bind(runtime)
+    runtime.listSavedSessions = async (...args) => { await slow.promise; return listed(...args) }
+    const held = send('session.search', { query: 'anything' }), queued = send('session.open')
+    const keys = [...'echo a$((1+1))b\r'].map(chars => send('terminal.control', { terminal_id, action: 'write', chars }))
+    for (const key of keys) expect(await answer(key)).toMatchObject({ ok: true })
+    let output = ''
+    for (let tries = 0; tries < 200 && !output.includes('a2b'); tries += 1) { output = (await answer(send('terminal.inspect', { terminal_id }))).terminal.output; await Bun.sleep(10) }
+    expect(output).toContain('a2b')
+    let settled = false; const waiting = answer(queued).then(() => { settled = true }); await Bun.sleep(5)
+    expect(settled).toBe(false)
+    slow.resolve(); expect(await answer(held)).toMatchObject({ ok: true }); await waiting
+  } finally { slow.resolve(); client.close(); await ptySessions.disposeAll(); await server.stop(); await rm(directory, { recursive: true, force: true }) }
 }));
 
 test('terminal.run types a command into an idle user shell, opens one when every shell is busy, and refuses empty input', () => process.platform === 'win32' ? undefined : withEnv({ SHELL: '/bin/sh' }, async () => {

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { AcpActiveBanner, AcpConfigOptionPicker, activeAcpConfigOptionLabel, extraAcpConfigOptions } from '../src/desktop/renderer/AcpRuntimePicker.js'
+import { AcpActiveBanner, AcpConfigOptionPicker, MissingFolderBanner, activeAcpConfigOptionLabel, extraAcpConfigOptions } from '../src/desktop/renderer/AcpRuntimePicker.js'
 import { ApprovalCard, QuestionCard, UrlConsentCard } from '../src/desktop/renderer/App.js'
 import { BlockBuilder } from '../src/desktop/renderer/blocks.js'
 import { AGY_SCHEDULE_READ_ONLY_NOTICE, AcpCustomizePanel, ScheduleActivity } from '../src/desktop/renderer/DesktopPanels.js'
@@ -109,17 +109,17 @@ describe('Desktop & VS Code ACP Compatibility + Antigravity Wire Hygiene', () =>
     const updates: (readonly PickerProfile[])[] = []
     const read = () => store.loadPickerProfiles(new AbortController().signal, rows => updates.push(rows))
     await read()
-    expect(updates[0]?.map(p => p.models.length)).toEqual([1, 1, 1])
+    expect(updates[0]).toEqual([])
     const rows = updates.at(-1)!
-    expect(rows.map(p => p.name)).toEqual(['b', 'a', 'slow'])
+    expect(rows.map(p => p.name)).toEqual(['b', 'a'])
     expect(rows[1]?.models.map(m => m.id)).toEqual(['shared', 'large'])
     expect(rows[1]?.models[1]?.label).toBe('Large model')
-    expect(rows[2]).toMatchObject({ warning: 'Timed out', models: [{ id: 'fallback' }] })
+    expect(rows.some(p => p.warning)).toBe(false)
     expect(bridge.calls.some(c => ['provider_select', 'set_model', 'acp.connect', 'acp.disconnect'].includes(c.method))).toBe(false)
     await read()
-    expect(bridge.calls.filter(c => c.method === 'fetch_models' && c.params?.profile_name).map(c => c.params?.profile_name)).toEqual(['a', 'b', 'slow', 'slow'])
+    expect(bridge.calls.filter(c => c.method === 'fetch_models' && c.params?.profile_name).map(c => c.params?.profile_name)).toEqual(['a', 'b', 'slow', 'a', 'b', 'slow'])
     expect(await store.pickProfileModel(rows[1]!, 'shared')).toBe(true)
-    expect(bridge.calls.find(c => c.method === 'set_model')?.params).toEqual({ session_key: store.getSnapshot().sessionKey, provider_profile: 'a', model: 'shared', session_only: true })
+    expect(bridge.calls.find(c => c.method === 'set_model')?.params).toEqual({ session_key: store.getSnapshot().sessionKey, provider_profile: 'a', model: 'shared', session_only: true, remember: true })
     expect(store.getSnapshot().model).toBe('shared')
   })
 
@@ -430,6 +430,28 @@ describe('Desktop & VS Code ACP Compatibility + Antigravity Wire Hygiene', () =>
     store.clearAcpError()
     expect(store.getSnapshot().acpAuthRequired).toBe(false)
     expect(store.getSnapshot().acpAuthMethods).toEqual([])
+  })
+
+  test('B.8b a missing project folder is named and located, never retried', async () => {
+    const { store, bridge } = await setupStore({ 'acp.connect': () => ({ ok: false, code: 'project-missing', error: "This thread's folder is missing: /workspace/xerxes" }) })
+    expect(await store.connectAcpAgent('antigravity')).toBe(false)
+    expect(store.getSnapshot()).toMatchObject({ cwdMissing: true, acpError: null, acpConnecting: false })
+    expect(render(createElement(MissingFolderBanner, { cwd: '/work/old name' }))).toMatch(/role="alert"[^]*<strong>old name<\/strong> is missing[^]*\/work\/old name/)
+    expect(render(createElement(MissingFolderBanner, { cwd: '/work/old name' }))).not.toContain('Retry')
+
+    bridge.push('status_update', { cwd_missing: false })
+    expect(store.getSnapshot().cwdMissing).toBe(false)
+    bridge.push('status_update', { cwd_missing: true })
+    expect(store.getSnapshot().cwdMissing).toBe(true)
+
+    expect(store.canLocateFolder()).toBe(false)
+    const asked: string[] = []
+    const host = { relocateWorkspace: async (dir: string) => { asked.push(dir); if (asked.length > 1) throw new Error('Work is still running in this project. Stop it, then try again'); return '/new' } }
+    Object.assign(bridge, host); Object.assign((globalThis as unknown as { window: { xerxes: object } }).window.xerxes, host)
+    expect(store.canLocateFolder()).toBe(true)
+    expect(await store.locateFolder()).toBe('')
+    expect(await store.locateFolder()).toContain('still running')
+    expect(asked).toEqual([store.getSnapshot().cwd, store.getSnapshot().cwd])
   })
 
   test('B.9 Live tool_update, multi-file diffs[], rich content_blocks, and ACP usage cost', async () => {

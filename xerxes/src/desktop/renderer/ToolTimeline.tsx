@@ -390,8 +390,10 @@ export const ToolTimelineGroup = memo(function ToolTimelineGroup({ blocks, activ
             <span className="tool-timeline__mark-wrap" aria-hidden="true"><XerxesThinkingMark size={13} active={running} className="tool-timeline__mark" /></span>
             <span className="tool-timeline__headline tool-timeline__headline--live">
               <span className="tool-timeline__working">Working</span>
-              <span className="tool-timeline__sep" aria-hidden="true">·</span>
-              <span className="tool-timeline__phrase">{stats.headline}</span>
+              {livePreview.length === 0 && <>
+                <span className="tool-timeline__sep" aria-hidden="true">·</span>
+                <span className="tool-timeline__phrase">{stats.headline}</span>
+              </>}
             </span>
           </>
         ) : (

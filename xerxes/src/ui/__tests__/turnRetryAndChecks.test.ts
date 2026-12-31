@@ -28,6 +28,14 @@ const ragged = { code: 'csv_ragged', severity: 'error', path: 'totals.csv', mess
 afterEach(() => { turnController.fullReset(); resetUiState() })
 
 describe('a provider attempt that fails mid-reply', () => {
+  it('keeps the streamed prefix when the native retry sends only the recovered suffix', () => {
+    const { appended, daemon } = harness()
+    daemon('turn_begin'); daemon('text_part', { text: 'Here is the result' })
+    daemon('status_update', { kind: 'network_retry', cause: 'interrupted', attempt: 1, delay: 1000 })
+    daemon('status_update', { kind: 'provider_wait' }); daemon('status_update', { kind: 'provider_ready' })
+    daemon('text_part', { text: ': done.' }); daemon('turn_end', { stop_reason: 'completed' })
+    expect(appended.filter(m => m.role === 'assistant' && m.text).map(m => m.text)).toEqual(['Here is the result: done.'])
+  })
   it('drops the partial reply before a retry instead of appending the next attempt to it', () => {
     const { appended, daemon } = harness(), partial = 'Looking at the invoices, the first thing I notice is that March has two'
     daemon('turn_begin'); daemon('text_part', { text: partial })
@@ -45,6 +53,27 @@ describe('a provider attempt that fails mid-reply', () => {
     const texts = appended.filter(m => m.role === 'assistant' && m.text).map(m => m.text)
     expect(texts).toContain('Looking at the invoices'); expect(texts).toContain('[Error: The model server closed the connection mid-reply.]')
   })
+})
+
+it('does not archive classified retries, and resets their state on readiness and turn boundaries', () => {
+  const { appended, daemon } = harness()
+  const retry = (attempt: number) => daemon('status_update', { kind: 'network_retry', cause: 'interrupted', text: 'private upstream error', attempt, delay: 4_000 })
+  daemon('turn_begin')
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    daemon('text_part', { text: `Abandoned draft ${attempt}` }); retry(attempt)
+  }
+  daemon('status_update', { kind: 'provider_wait' })
+  expect(getTurnState().retryProgress).toMatchObject({ reason: 'Reply interrupted', attempt: 4, delayMs: 4_000 })
+  expect(getTurnState().streamSegments).toEqual([])
+  daemon('status_update', { kind: 'provider_ready' })
+  expect(getTurnState()).toMatchObject({ networkRetrying: false, retryProgress: null })
+  retry(5); daemon('turn_end', { stop_reason: 'cancelled', cancelled: true }); retry(6)
+  expect(getTurnState()).toMatchObject({ networkRetrying: false, retryProgress: null })
+  expect(appended.every(m => !m.text.includes('retry') && !m.text.includes('Abandoned draft'))).toBe(true)
+  daemon('turn_begin'); retry(1); daemon('turn_end', { stop_reason: 'completed' })
+  expect(getTurnState()).toMatchObject({ networkRetrying: false, retryProgress: null })
+  daemon('turn_begin'); retry(1); daemon('turn_begin')
+  expect(getTurnState()).toMatchObject({ networkRetrying: false, retryProgress: null })
 })
 
 describe('retry notices', () => {

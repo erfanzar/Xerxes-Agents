@@ -8,7 +8,7 @@ import { cleanTranscript, defaultNames, dictionaryText, wordRows } from './speec
 export { cleanTranscript } from './speechText.js'
 
 export interface VoicePreferences {
-  engine: 'apple' | 'parakeet' | 'provider' | 'off'; language: string; dictionary: string; rules?: string; wake?: boolean
+  engine: 'apple' | 'parakeet' | 'tinyasr' | 'provider' | 'off'; language: string; dictionary: string; rules?: string; wake?: boolean
   backgroundWake?: boolean; wakeName?: WakeName; screenLook?: boolean; overlayCaptions?: boolean; defaultsVersion?: number
   microphone: string; removeFillers: boolean; shortcut: 'auto' | 'hold' | 'toggle'
 }
@@ -17,8 +17,11 @@ export const preferencesKey = 'xerxes.voice.v1'
 export const voiceChange = 'xerxes:voice-settings'
 export const recordingLimitMs = 300_000
 export const holdThresholdMs = 350
-/** Settings saved before this version stored the old "off" hands-free defaults rather than a choice. */
-const VOICE_DEFAULTS_VERSION = 2
+/** Settings saved before version 2 stored the old "off" hands-free defaults rather than a choice, and before
+ * version 3 the old Apple Speech default. */
+const VOICE_DEFAULTS_VERSION = 3
+const ENGINES: readonly VoicePreferences['engine'][] = ['apple', 'parakeet', 'tinyasr', 'provider', 'off']
+export const defaultEngine = (): VoicePreferences['engine'] => isMacPlatform() ? 'tinyasr' : 'provider'
 
 // Previous versions saved the full factory dictionary even on unrelated settings changes.
 // Match that snapshot as a whole so custom dictionaries (including empty ones) stay intact.
@@ -37,12 +40,16 @@ export function readVoicePreferences(): VoicePreferences {
   const legacy = typeof prefs.rules === 'string' ? prefs.rules : ''
   // Hands-free switches default on. Older saves recorded the previous off defaults, so turn them on once;
   // anything saved from now on carries the version and is respected as the owner's choice.
-  const current = prefs.defaultsVersion === VOICE_DEFAULTS_VERSION
+  const version = typeof prefs.defaultsVersion === 'number' ? prefs.defaultsVersion : 0, current = version >= 2
   const enabled = (value: unknown): boolean => !current || value !== false
   const wake = enabled(prefs.wake)
+  const language = typeof prefs.language === 'string' ? prefs.language : ''
+  // Every save recorded the engine, so an older Apple Speech entry is most likely the old default. Move it to
+  // Built-In ASR once, unless it was set to a language that Built-In ASR would first have to download.
+  const upgrade = prefs.engine === 'apple' && version < 3 && isMacPlatform() && /^(?:$|en\b|fa\b)/u.test(language)
   return {
-    engine: prefs.engine === 'off' || prefs.engine === 'provider' || prefs.engine === 'apple' || prefs.engine === 'parakeet' ? prefs.engine : isMacPlatform() ? 'apple' : 'provider',
-    language: typeof prefs.language === 'string' ? prefs.language : '',
+    engine: !upgrade && prefs.engine && ENGINES.includes(prefs.engine) ? prefs.engine : defaultEngine(),
+    language: upgrade ? '' : language,
     dictionary: legacy ? dictionaryText(wordRows(saved, legacy)) : saved,
     rules: '', // Retain the marker for an intentionally emptied list.
     wake,

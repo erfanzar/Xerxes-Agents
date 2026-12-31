@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { stripTurnContext } from '../src/context/assembly.js'
 import { AgentSettingsStore } from '../src/agents/settingsStore.js'
 import { ProfileStore } from '../src/bridge/profiles.js'
 import { hashSkillFile, saveTrustedHashes } from '../src/extensions/skillsGuard.js'
@@ -94,7 +95,7 @@ test('one-shot CLI waits for detached subagents and synthesizes their delivered 
     const messages = Array.isArray(body.messages) ? body.messages : []
     if (JSON.stringify(messages).includes('[sub-agent events]')) return completionResponse('Integrated CHILD_OK.')
     const userMsgs = messages.flatMap(m => typeof m === 'object' && m !== null && (m as { role?: unknown }).role === 'user' && typeof (m as { content?: unknown }).content === 'string' ? [(m as { content: string }).content] : [])
-    if (userMsgs.includes('Inspect independently and return CHILD_OK.')) return completionResponse('Child independently found CHILD_OK.')
+    if (userMsgs.some(m => stripTurnContext(m) === 'Inspect independently and return CHILD_OK.')) return completionResponse('Child independently found CHILD_OK.')
     if (messages.some(m => typeof m === 'object' && m !== null && (m as { role?: unknown }).role === 'tool' && (m as { name?: unknown }).name === 'SpawnAgents')) {
       return sseResponse([{ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 0 } }])
     }

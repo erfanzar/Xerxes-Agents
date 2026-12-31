@@ -111,13 +111,13 @@ test('provenance names the winning layer when three layers set one key', () => w
     { kind: ConfigSourceKind.USER_FILE, source: configPath, value: 'file-model' },
   ])
   expect(provenance.sourceOf('llm.max_tokens')).toMatchObject({ kind: ConfigSourceKind.USER_FILE, source: configPath, value: 4000 })
-  expect(provenance.sourceOf('llm.top_p')).toEqual({ path: 'llm.top_p', kind: ConfigSourceKind.DEFAULT, source: BUILT_IN_DEFAULT_SOURCE, value: 0.95, shadowed: [] })
+  expect(provenance.sourceOf('llm.top_p')).toEqual({ path: 'llm.top_p', kind: ConfigSourceKind.DEFAULT, source: BUILT_IN_DEFAULT_SOURCE, value: 0.9, shadowed: [] })
   expect(provenance.sourceOf('llm.no_such_setting')).toBeUndefined()
   expect(provenance.sourceOf('llm.api_key')?.shadowed[0]?.value).toBe('[redacted]')
   expect(formatConfigProvenance(provenance)).not.toContain('sk-file-secret'); expect(formatConfigProvenance(provenance)).not.toContain('sk-environment-secret')
   expect(provenance.sourceOf('llm.api_key_env_var')?.value).toBe('OPENAI_API_KEY')
   expect(provenance.explain('llm.model')).toBe(`llm.model = override-model from explicit override: command line (overrides environment variable: XERXES_LLM_MODEL, user config file: ${configPath})`)
-  expect(provenance.explain('llm.top_p')).toBe('llm.top_p = 0.95 from built-in default')
+  expect(provenance.explain('llm.top_p')).toBe('llm.top_p = 0.9 from built-in default')
   const report = provenance.report()
   expect(report.layers).toEqual([
     { kind: ConfigSourceKind.USER_FILE, source: configPath, keyCount: 1 },
