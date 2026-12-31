@@ -1543,6 +1543,9 @@ export class DaemonServer {
     socket.on("data", (chunk) => this.receive(connection, chunk));
     socket.on("drain", () => this.flushSocketOutput(connection));
     socket.on("error", () => socket.destroy());
+    // Bun 1.3.12 never closes a socket whose peer vanished while output was unsent. `pending` means the connection is already
+    // gone; a peer that only finished sending is not pending, and still gets its reply.
+    socket.on("end", () => setImmediate(() => { if (socket.pending && !socket.destroyed) socket.destroy(); }));
     socket.on("close", () => {
       connection.outputQueue.length = 0;
       connection.outputQueueHead = 0;
