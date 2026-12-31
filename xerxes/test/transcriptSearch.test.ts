@@ -3,7 +3,7 @@
 
 import { expect, test } from 'bun:test'
 
-import { TranscriptSearchIndex, extractSearchableText } from '../src/session/transcriptSearch.js'
+import { TranscriptSearchIndex, extractSearchableText, scanTranscript } from '../src/session/transcriptSearch.js'
 
 test('search spans sessions, requires every term, and answers newest first', () => {
   const index = new TranscriptSearchIndex()
@@ -58,9 +58,49 @@ test('re-indexing replaces a session and removal drops it entirely', () => {
   expect(index.stats().sessions).toBe(0)
 })
 
+test('background indexing answers at once, extends a grown chat, and rebuilds an edited one', async () => {
+  const index = new TranscriptSearchIndex(), chat = Array.from({ length: 5_000 }, (_, i) => ({ role: 'user', content: `line ${i} marker` }))
+  const show = () => index.search('marker', { sessionId: 'aaaaaaaa', perSession: 9_999, limit: 9_999 }).length
+  index.indexSoon({ sessionId: 'aaaaaaaa', messages: chat })
+  expect(index.has('aaaaaaaa')).toBe(true)
+  expect(show()).toBe(5_000)
+
+  chat.push({ role: 'assistant', content: 'one more marker' })
+  index.indexSoon({ sessionId: 'aaaaaaaa', messages: chat, title: 'renamed' })
+  chat.push({ role: 'user', content: 'written after the snapshot marker' })
+  expect(show()).toBe(5_001)
+  expect(index.search('one more')[0]).toMatchObject({ messageIndex: 5_000, role: 'assistant', title: 'renamed' })
+  expect(index.stats()).toMatchObject({ indexedMessages: 5_001, searchableMessages: 5_001 })
+
+  index.indexSoon({ sessionId: 'aaaaaaaa', messages: [{ role: 'user', content: 'compacted' }] })
+  await Bun.sleep(20)
+  expect(show()).toBe(0)
+  expect(index.stats().indexedMessages).toBe(1)
+
+  index.indexSoon({ sessionId: 'aaaaaaaa', messages: chat })
+  expect(index.remove('aaaaaaaa')).toBe(true)
+  await Bun.sleep(20)
+  expect(index.has('aaaaaaaa')).toBe(false)
+})
+
 test('an over-long message is truncated visibly rather than silently', () => {
   const index = new TranscriptSearchIndex()
   index.index({ sessionId: 'aaaaaaaa', updatedAt: '2026-07-01T00:00:00.000Z', messages: [{ role: 'user', content: `${'a '.repeat(9_000)}needleatend` }] })
   expect(index.stats().truncatedMessages).toBe(1)
   expect(index.search('needleatend')).toEqual([])
+})
+
+test('scanning a saved chat finds what the index would, and lets other work run', async () => {
+  const messages = [{ role: 'user', content: 'fix the Retry backoff' }, { role: 'assistant', content: 'retrying backoffs is not a whole-word match' }, { role: 'tool', content: 42 }, { role: 'user', content: 'backoff, then retry' }, ...Array.from({ length: 40_000 }, () => ({ role: 'tool', content: 'filler text '.repeat(40) }))]
+  const document = { sessionId: 'aaaaaaaa', title: 'saved', updatedAt: '2026-07-01T00:00:00.000Z', messages }, index = new TranscriptSearchIndex()
+  index.index(document)
+  let ticks = 0; const timer = setInterval(() => { ticks += 1 }, 1)
+  const { hits, stats } = await scanTranscript(document, 'retry BACKOFF')
+  clearInterval(timer)
+  expect(ticks).toBeGreaterThan(0)
+  expect(hits.map(h => h.messageIndex)).toEqual([0, 3])
+  expect(hits).toEqual([...index.search('retry BACKOFF')])
+  expect(stats).toEqual(index.stats())
+  expect((await scanTranscript(document, 'backoff', { limit: 1 })).hits).toHaveLength(1)
+  expect((await scanTranscript(document, '  ')).hits).toEqual([])
 })

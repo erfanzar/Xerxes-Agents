@@ -10,6 +10,7 @@ import { desktopCall, desktopError, text, type RpcRecord } from './desktopRpc.js
 import { Icon } from './Icon.js'
 import { userShells, type ShellRow } from './terminalShells.js'
 import { openTerminalLink } from './terminalLinks.js'
+import { drawOnGpu } from './terminalRenderer.js'
 import { store, type Snapshot } from './store.js'
 
 const DARK_ANSI = { black: '#1b1f27', red: '#f28b82', green: '#81c995', yellow: '#fdd663', blue: '#6ea8fe', magenta: '#c58af9', cyan: '#78d9ec', white: '#d6dce8', brightBlack: '#5c6373', brightRed: '#f6aea9', brightGreen: '#a8dab5', brightYellow: '#fde293', brightBlue: '#9ec5fe', brightMagenta: '#d7aefb', brightCyan: '#a1e4f2', brightWhite: '#ffffff' }
@@ -28,11 +29,17 @@ function terminalTheme(host: HTMLElement): ITheme {
   }
 }
 
+/** Programs pick colours for a dark terminal. On paper their pale text is darkened until it can be read; in the dark it is left alone. */
+const readableContrast = (): number => document.documentElement.getAttribute('data-theme') === 'light' ? 4.5 : 1
+
 const terminalAttachCounts = new Map<string, number>()
-interface XtermModules { readonly Terminal: typeof import('@xterm/xterm').Terminal; readonly FitAddon: typeof import('@xterm/addon-fit').FitAddon }
+interface XtermModules {
+  readonly Terminal: typeof import('@xterm/xterm').Terminal; readonly FitAddon: typeof import('@xterm/addon-fit').FitAddon
+  readonly WebglAddon: typeof import('@xterm/addon-webgl').WebglAddon; readonly Unicode11Addon: typeof import('@xterm/addon-unicode11').Unicode11Addon
+}
 let xtermModulesPromise: Promise<XtermModules> | null = null
-const loadXtermModules = (): Promise<XtermModules> => xtermModulesPromise ??= Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')])
-  .then(([x, f]) => ({ Terminal: x.Terminal, FitAddon: f.FitAddon })).catch(err => { xtermModulesPromise = null; throw err })
+const loadXtermModules = (): Promise<XtermModules> => xtermModulesPromise ??= Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit'), import('@xterm/addon-webgl'), import('@xterm/addon-unicode11')])
+  .then(([x, f, g, u]) => ({ Terminal: x.Terminal, FitAddon: f.FitAddon, WebglAddon: g.WebglAddon, Unicode11Addon: u.Unicode11Addon })).catch(err => { xtermModulesPromise = null; throw err })
 const shellsOf = (r: RpcRecord): ShellRow[] => userShells(Array.isArray(r.terminals) ? r.terminals as RpcRecord[] : [])
 
 export function TerminalPanel({ snap }: { snap: Snapshot }): ReactElement {
@@ -128,6 +135,8 @@ export function TerminalPanel({ snap }: { snap: Snapshot }): ReactElement {
 
 function XtermView({ snap, terminalId, visible, onExit, clears = 0, onFocusPane, order = 1 }: { snap: Snapshot; terminalId: string; visible: boolean; onExit: (id: string) => void; clears?: number; onFocusPane?: () => void; order?: number }): ReactElement {
   const host = useRef<HTMLDivElement>(null), term = useRef<XTerm | null>(null), fit = useRef<FitAddon | null>(null)
+  const shown = useRef(visible), draw = useRef<((on: boolean) => void) | null>(null)
+  shown.current = visible
   const [linkError, setLinkError] = useState<string | null>(null), [pendingLink, setPendingLink] = useState<string | null>(null), [openingLink, setOpeningLink] = useState(false)
   const call = useCallback((method: string, params: RpcRecord = {}) => desktopCall(window.xerxes, snap.sessionKey, method, { terminal_id: terminalId, ...params }), [snap.sessionKey, terminalId])
 
@@ -139,10 +148,11 @@ function XtermView({ snap, terminalId, visible, onExit, clears = 0, onFocusPane,
     let alive = true, disposeMounted: (() => void) | null = null
     setLinkError(null); setPendingLink(null)
 
-    void loadXtermModules().then(({ Terminal, FitAddon: FitAddonCtor }) => {
+    void loadXtermModules().then(({ Terminal, FitAddon: FitAddonCtor, WebglAddon, Unicode11Addon }) => {
       if (!alive) return
       const xterm = new Terminal({
-        allowProposedApi: false, convertEol: false, cursorBlink: true, fontFamily: terminalFont(el), fontSize: 12.5,
+        // The width table below is still a proposed API in xterm 6.
+        allowProposedApi: true, convertEol: false, cursorBlink: true, fontFamily: terminalFont(el), fontSize: 13, minimumContrastRatio: readableContrast(),
         lineHeight: 1, letterSpacing: 0, scrollback: 5000, macOptionIsMeta: true, theme: terminalTheme(el),
         linkHandler: { allowNonHttpProtocols: false, activate: (_ev, uri) => {
           setLinkError(null); const url = externalUrlOf(uri)
@@ -150,7 +160,13 @@ function XtermView({ snap, terminalId, visible, onExit, clears = 0, onFocusPane,
           if (alive) setPendingLink(url)
         } },
       })
-      const fitter = new FitAddonCtor(); xterm.loadAddon(fitter); xterm.open(el); term.current = xterm; fit.current = fitter
+      const fitter = new FitAddonCtor(); xterm.loadAddon(fitter)
+      // Current emoji take two cells. The built-in table predates them and shifts everything after one.
+      xterm.loadAddon(new Unicode11Addon()); xterm.unicode.activeVersion = '11'
+      xterm.open(el); term.current = xterm; fit.current = fitter
+      let release: (() => void) | null = null
+      draw.current = on => { if (!on) { release?.(); release = null } else release ??= drawOnGpu(xterm, () => new WebglAddon()) }
+      draw.current(shown.current)
       let exited = false, attached = false, branchTimer: ReturnType<typeof setTimeout> | undefined, resizeTimer: ReturnType<typeof setTimeout> | undefined
       const pending: string[] = [], notifyExit = () => { exited = true; xterm.write('\r\n\x1b[2m[process exited]\x1b[0m\r\n'); onExit(terminalId) }
       const unsubscribe = window.xerxes.onEvent(ev => {
@@ -185,11 +201,11 @@ function XtermView({ snap, terminalId, visible, onExit, clears = 0, onFocusPane,
       }
       const observer = new ResizeObserver(syncSize); observer.observe(el); requestAnimationFrame(syncSize)
       const themeWatch = new MutationObserver(() => {
-        xterm.options.theme = terminalTheme(el); const font = terminalFont(el)
+        xterm.options.theme = terminalTheme(el); xterm.options.minimumContrastRatio = readableContrast(); const font = terminalFont(el)
         if (xterm.options.fontFamily !== font) { xterm.options.fontFamily = font; fitter.fit() }
       })
       themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette', 'data-style', 'data-terminal-font'] })
-      disposeMounted = () => { clearTimeout(resizeTimer); clearTimeout(branchTimer); observer.disconnect(); themeWatch.disconnect(); input.dispose(); unsubscribe(); xterm.dispose(); term.current = null; fit.current = null }
+      disposeMounted = () => { draw.current?.(false); draw.current = null; clearTimeout(resizeTimer); clearTimeout(branchTimer); observer.disconnect(); themeWatch.disconnect(); input.dispose(); unsubscribe(); xterm.dispose(); term.current = null; fit.current = null }
     }).catch(f => { if (alive) setLinkError(f instanceof Error ? f.message : String(f)) })
 
     return () => {
@@ -199,7 +215,7 @@ function XtermView({ snap, terminalId, visible, onExit, clears = 0, onFocusPane,
     }
   }, [call, terminalId, onExit])
 
-  useEffect(() => { if (visible) requestAnimationFrame(() => { try { fit.current?.fit() } catch {} term.current?.focus() }) }, [visible])
+  useEffect(() => { draw.current?.(visible); if (visible) requestAnimationFrame(() => { try { fit.current?.fit() } catch {} term.current?.focus() }) }, [visible])
   useEffect(() => { if (clears > 0) term.current?.clear() }, [clears])
 
   return <div className="term__view" hidden={!visible} style={{ order }} onClick={() => { onFocusPane?.(); term.current?.focus() }}>

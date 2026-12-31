@@ -321,7 +321,8 @@ describe('Part 2 — Automatic ACP Skill & Runtime Feature Discovery + Strict Is
     expectNone(acpPageHtml, ['catalog-page', 'immortals-coordinator', 'Trust all'])
 
     const nativePageHtml = render(createElement(DesktopPage, { snap: sampleSnapshot({ acpBinding: null }), panel: 'extensions', onClose: noop }))
-    expectMarkupContainsAll(nativePageHtml, ['catalog-page', '>Skills<', '>Tools<', '>Plugins<', '>Learned<', 'Manage MCP servers'])
+    expectMarkupContainsAll(nativePageHtml, ['catalog-page', '>Skills<', '>Tools<', '>Plugins<', '>Learned<', 'MCP servers', 'Featured connectors', '>Linear<', 'Search plugins'])
+    expectNone(acpPageHtml, ['plugins-library', 'Featured connectors'])
     expect(nativePageHtml).not.toContain('acp-customize-page')
   })
 

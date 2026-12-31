@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 import { clearProjectIconCacheForTests, extractDeclaredIconHref, resolveProjectIconDataUrl } from '../src/desktop/main/projectFavicon.js'
 import { loadDesktopWorkspaces, rememberDesktopWorkspace, removeDesktopWorkspace, saveDesktopWorkspace } from '../src/desktop/main/workspaceSettings.js'
-import { recentWorkspaces } from '../src/desktop/renderer/workspaceGroups.js'
+import { parentFolder, recentWorkspaces, workspacesByHost } from '../src/desktop/renderer/workspaceGroups.js'
 import { FailedCard, FilesChangedCard, Shell, Sidebar, Stream } from '../src/desktop/renderer/App.js'
 import { DesktopPage, DesktopRail, RAIL_PANELS } from '../src/desktop/renderer/DesktopPanels.js'
 import { ImportChatModal } from '../src/desktop/renderer/ImportChatModal.js'
@@ -26,7 +26,7 @@ import { FAVORITE_EFFORTS_KEY, T3ModelPicker, compactModelTriggerName, favoriteE
 import { T3Sidebar, brandProviderOf, groupSectionsByMachine } from '../src/desktop/renderer/T3Sidebar.js'
 import { TerminalDrawer, TERMINAL_DRAWER_DEFAULT_HEIGHT, TERMINAL_DRAWER_MAX_HEIGHT, TERMINAL_DRAWER_MIN_HEIGHT, clampTerminalDrawerHeight } from '../src/desktop/renderer/TerminalDrawer.js'
 import { ThreadDetailsCard } from '../src/desktop/renderer/ThreadDetailsCard.js'
-import { formatSnoozeRemaining, hideWorkspaceInState, isSnoozedActive, monogramForProject, parseThreadInboxState, partitionInboxThreads, recordThreadMetaObservations, resetThreadInboxCacheForTests, setSettledInState, setSnoozedInState, snoozePresets, togglePinInState, unhideWorkspaceInState } from '../src/desktop/renderer/threadInbox.js'
+import { formatSnoozeRemaining, hideWorkspaceInState, isSnoozedActive, monogramForProject, parseThreadInboxState, partitionInboxThreads, recordThreadMetaObservations, recordAbandonedJobs, recordThreadProgress, threadProgressStatus, resetThreadInboxCacheForTests, setSettledInState, setSnoozedInState, snoozePresets, togglePinInState, unhideWorkspaceInState } from '../src/desktop/renderer/threadInbox.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
 import { withTempDir } from './support/tempWorkspace.js'
 
@@ -137,6 +137,9 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       { cwd: '/latest', host: 'This Mac' }, { cwd: '/old', host: 'This Mac' }, { cwd: '/other/project', host: 'This Mac' },
       { cwd: '/repo', host: 'build', contextId: 21 },
     ])
+    expect(['/Users/sam/Projects/app', '/home/sam/app/', '/srv/app', '/app', '/Users/sam'].map(parentFolder)).toEqual(['~/Projects', '~', '/srv', '/', '/Users'])
+    expect(workspacesByHost([{ cwd: '/a', host: 'build' }, { cwd: '/b', host: 'This Mac' }, { cwd: '/c', host: 'build' }], 'This Mac').map(g => [g.host, g.rows.map(r => r.cwd)]))
+      .toEqual([['This Mac', ['/b']], ['build', ['/a', '/c']]])
     expect(recentWorkspaces('/repo', 'build', [], [], [
       { id: 9, remote: false, label: 'This Mac', workspace: '/repo', sessions: [] },
     ], [])).toEqual([{ cwd: '/repo', host: 'This Mac', contextId: 9 }])
@@ -147,11 +150,11 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     const inbox = parseThreadInboxState({ viewMode: 'inbox', settledOpen: false })
     expect(renderSidebar({ allRows: [row], inbox })).not.toContain('One old task')
     const result = renderSidebar({ allRows: [row], inbox, filter: 'old' })
-    expectMarkupContainsAll(result, ['Settled threads', 'Pin One old task'])
+    expectMarkupContainsAll(result, ['Earlier threads', 'Pin One old task'])
     expect(result).not.toContain('Restore thread')
     const resumed = renderSidebar({ allRows: [{ ...row, status: 'working' }], inbox })
     expectMarkupContainsAll(resumed, ['Active threads', 'One old task'])
-    expect(resumed).not.toContain('Settled threads')
+    expect(resumed).not.toContain('Earlier threads')
   })
 
   test('T3Sidebar renders Inbox cards, Pinned/Snoozed/Settled shelves, Undo banner, and icon footer', () => {
@@ -165,7 +168,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
         { id: 't-done', key: 'k-done', title: 'Shipped release', status: 'idle', age: '1d', current: false, turns: 4, cwd: '/workspace/Xerxes-Agents' },
       ],
     })
-    expectMarkupContainsAll(html, ['data-app-sidebar="true"', 'data-sidebar-view="inbox"', 'Xerxes', 'Code', 'Pinned architecture spec', 'Match T3 Code UI', 'Follow up tomorrow', 'Shipped release', 'Snoozed', 'Settled', 'Settled “Shipped release”', 'Undo', 'aria-label="Superagent"', 'aria-label="Skills"', 'aria-label="Schedules"', 'aria-label="Settings"'])
+    expectMarkupContainsAll(html, ['data-app-sidebar="true"', 'data-sidebar-view="inbox"', 'Threads', 'Pinned architecture spec', 'Match T3 Code UI', 'Follow up tomorrow', 'Shipped release', 'Snoozed', 'Earlier', 'Settled “Shipped release”', 'Undo', 'aria-label="Settings"'])
     expectNoHex(html)
   })
 
@@ -201,18 +204,18 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     ] })
     expect(html).toContain('Open This Mac · Xerxes-Agents (/workspace/Xerxes-Agents)')
     expect(html.match(/>Match T3 Code UI</g)).toHaveLength(1)
-    expect(html.indexOf('Settled threads')).toBeLessThan(html.indexOf('Match T3 Code UI'))
+    expect(html.indexOf('Earlier threads')).toBeLessThan(html.indexOf('Match T3 Code UI'))
     expectMarkupContainsAll(html, ['data-sidebar-view="folders"', 'data-machine-grouped="true"', 'data-machine-group="This Mac"', 'data-machine-group="v5p-128-dev"', 'data-project-folder="/workspace/Xerxes-Agents"', 'data-project-folder="/srv/demoapp"', 'Match T3 Code UI', 'Swarm Bug Review', 'data-brand-provider="xerxes"'])
     expectNoHex(html)
   })
 
-  test('Shell under data-style="vibes" renders T3 Breadcrumb Header, PanelLayoutControls, restored Xerxes Welcome, unified Model Trigger and inline ThreadDetailsCard only when wide enough (>=1550px)', () => {
+  test('Shell under data-style="vibes" renders T3 header and panels, blank Code composer with unified model trigger and inline ThreadDetailsCard only when wide enough (>=1550px)', () => {
     stampStyle('vibes')
     const snap = makeSnapshot({ blocks: [], turnActive: false, sessions: [{ id: 'prev-1', key: 'prev-1', title: 'Earlier refactor', cwd: '/workspace/Xerxes-Agents', status: 'idle', turns: 2, messages: 4, age: '1h', untitled: false, current: false, kind: 'main' }] })
     const laptopHtml = render(createElement(Shell, { snap }))
-    expectMarkupContainsAll(laptopHtml, ['data-app-sidebar="true"', 'data-workspace-header="true"', 'aria-label="Workspace breadcrumb"', 'data-panel-layout-controls="true"', 'aria-label="Toggle terminal drawer"', 'aria-label="Views"', 'welcome__wordmark', 'What should we work on in', 'aria-label="Where this task runs"', 'aria-label="Switch branch, current branch main" aria-haspopup="dialog" aria-expanded="false"', 'data-t3-model-trigger="true"'])
-    expect(laptopHtml.match(/aria-label="Switch workspace, Xerxes-Agents"/g)).toHaveLength(3)
-    expect(laptopHtml).toMatch(/<button[^>]+class="welcome__project"[^>]+data-workspace-trigger/)
+    expectMarkupContainsAll(laptopHtml, ['data-app-sidebar="true"', 'data-workspace-header="true"', 'aria-label="Workspace breadcrumb"', 'data-panel-layout-controls="true"', 'aria-label="Toggle terminal drawer"', 'aria-label="Open a view"', 'data-code-home="true"', 'aria-label="Where this task runs"', 'aria-label="Switch branch, current branch main" aria-haspopup="dialog" aria-expanded="false"', 'data-t3-model-trigger="true"'])
+    expect(laptopHtml.match(/aria-label="Switch workspace, Xerxes-Agents"/g)).toHaveLength(2)
+    expectNone(laptopHtml, ['welcome__wordmark', 'welcome__project', 'What should we work on in'])
     expect(laptopHtml).toMatch(/<button[^>]+class="t3-breadcrumb__project"[^>]+data-workspace-trigger/)
     expect(laptopHtml).toMatch(/<button[^>]+class="welcome__ctx welcome__ctx--btn"[^>]+data-workspace-trigger/)
     expectMarkupContainsAll(laptopHtml, ['aria-label="Toggle thread details"', 'data-thread-details-toggle="true" aria-pressed="false"'])
@@ -326,7 +329,8 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     expect(subagentRoleIcon(mkSub('4', 'Worker Alpha'))).toBe('bot')
 
     const railHtml = render(createElement(DesktopRail, { panel: 'subagents', activeKey: 'subagents', tabs: [{ panel: 'terminal' }, { panel: 'background' }, { panel: 'files' }, { panel: 'subagents' }], snap: makeSnapshot(), close: noop, activityDetails: null }))
-    expectMarkupContainsAll(railHtml, ['t3-icon', 'aria-label="Close Subagents"'])
+    expectMarkupContainsAll(railHtml, ['t3-icon', 'data-fixed="true"', '>Agents<', 'aria-label="Close Background"'])
+    for (const fixed of ['Close Subagents', 'Close Files', 'Close Terminal']) expect(railHtml).not.toContain(fixed)
     expectNoHex(railHtml)
 
     const subagentsHtml = render(createElement(SubagentsSection, { rows: [mkSub('sa-1', 'Explore architecture', 'working', '12s', 1, 1), mkSub('sa-2', 'Verify tests', 'completed', '1m', 2, 4), mkSub('sa-3', 'Build failure check', 'failed', '2m', 1, 2)], sessionKey: 'key-1', online: true }))
@@ -367,7 +371,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     const snap = makeSnapshot()
     for (const page of ['agents', 'extensions', 'schedules', 'artifacts'] as const) {
       const html = render(createElement(DesktopPage, { panel: page, snap }))
-      expect(html).toContain('class="desktop-page__note"')
+      expect(html).toContain(page === 'extensions' ? 'aria-label="Search plugins"' : 'class="desktop-page__note"')
       expectNoHex(html)
     }
     const supervisorConnectHtml = render(createElement(ConnectHub, { onOpenSettings: noop }))
@@ -411,7 +415,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       allRows: [{ id: 'local-1', key: 'local-1', title: 'Local task', status: 'idle', age: '5m', current: true, turns: 1, cwd: '/workspace/Xerxes-Agents', host: 'This Mac', provider: 'xerxes' }],
     })
     expect(localOnlyHtml).not.toContain('· This Mac')
-    expect(localOnlyHtml).toContain('data-brand-provider="xerxes"')
+    expect(localOnlyHtml).toContain('Local task')
     expectNoHex(localOnlyHtml)
   })
 
@@ -494,5 +498,85 @@ test('large sidebars keep stable metadata across unchanged polls and admit newly
     expect(writes).toBe(2)
     expect(recordThreadMetaObservations(rows, 5000, storage)).toBe(active)
     expect(writes).toBe(2)
+  } finally { resetThreadInboxCacheForTests() }
+})
+
+test('a finished thread stays on top of Active until it is opened in a focused window', () => {
+  resetThreadInboxCacheForTests()
+  const storage = { getItem: () => null, setItem: () => {} }
+  const note = (busy: 'turn' | 'job' | null, options: { open?: boolean; focused?: boolean; waiting?: boolean } = {}) =>
+    recordThreadProgress([{ id: 'a', busy, open: options.open === true, ...(options.waiting ? { waiting: true } : {}) }], options.focused !== false, 1, storage).a
+  try {
+    // Threads that never ran stay where they are, and cost nothing to track.
+    expect(note(null)).toBeUndefined()
+    note('turn')
+    expect(note(null, { waiting: true })?.unseen).toBeUndefined() // a question is not an end
+    expect(note(null)).toMatchObject({ unseen: 'done' })
+    // The mark survives ordinary metadata updates, and new work replaces it.
+    expect(recordThreadMetaObservations([{ id: 'a', title: 'Build', status: 'idle', activeAt: 5 }], 2, storage).a?.unseen).toBe('done')
+    const rows = [{ id: 'run', status: 'working' }, { id: 'a', status: 'idle', unseen: true }, { id: 'old', status: 'idle' }]
+    const lists = partitionInboxThreads(rows, parseThreadInboxState(null))
+    expect([lists.active.map(r => r.id), lists.settled.map(r => r.id)]).toEqual([['a', 'run'], ['old']])
+    // Showing it behind another app is not the same as reading it.
+    expect(note(null, { open: true, focused: false })?.unseen).toBe('done')
+    expect(note(null, { open: true })?.unseen).toBeUndefined()
+    expect(note(null)?.unseen).toBeUndefined()
+  } finally { resetThreadInboxCacheForTests() }
+})
+
+test('a Darius job ends only when its own window says so', () => {
+  resetThreadInboxCacheForTests()
+  const storage = { getItem: () => null, setItem: () => {} }
+  const note = (busy: 'job' | null, open: boolean, focused = false, waiting = false) => recordThreadProgress([{ id: 'j', busy, open, waiting }], focused, 1, storage).j
+  try {
+    note('job', true)
+    // Another window lists the same thread as idle for the whole build.
+    expect(note(null, false)).toMatchObject({ busy: 'job' })
+    expect(note(null, false)?.unseen).toBeUndefined()
+    expect(threadProgressStatus(recordThreadProgress([], false).j)).toBe('working')
+    expect(note(null, true, false, true)).toMatchObject({ unseen: 'waiting' })
+    expect(note(null, true, true, true)?.unseen).toBeUndefined()
+  } finally { resetThreadInboxCacheForTests() }
+})
+
+test('the list says Done, Failed or Needs input for threads that ended unopened', () => {
+  resetThreadInboxCacheForTests()
+  try {
+    const ids = ['done', 'failed', 'asks'], row = (id: string) => ({ id, key: id, title: `Thread ${id}`, status: 'idle', age: '1m', current: false, turns: 1, cwd: '/workspace/app', ...(id === 'failed' ? { failed: true } : {}) })
+    recordThreadProgress(ids.map(id => ({ id, busy: 'turn' as const, open: false })), true)
+    recordThreadProgress(ids.map(id => ({ id, busy: null, open: id === 'asks', waiting: id === 'asks' })), false)
+    const html = renderSidebar({ inbox: parseThreadInboxState({ viewMode: 'inbox' }), allRows: ids.map(row) })
+    expectMarkupContainsAll(html, ['>Done<', '>Failed<', '>Needs input<'])
+    expect(html).not.toContain('t3-settled-row')
+  } finally { resetThreadInboxCacheForTests() }
+})
+
+test('an old list in another window cannot undo what the window showing the thread knows', () => {
+  resetThreadInboxCacheForTests()
+  let writes = 0
+  const storage = { getItem: () => null, setItem: () => { writes++ } }, owner = new Map<string, string>(), other = new Map<string, string>()
+  const inOther = (busy: 'turn' | null) => recordThreadProgress([{ id: 'x', busy, open: false }], true, 1, storage, other).x
+  const inOwner = (busy: 'job' | null, focused = false) => recordThreadProgress([{ id: 'x', busy, open: true }], focused, 1, storage, owner).x
+  try {
+    inOther('turn'); inOwner('job')
+    expect(inOther('turn')).toMatchObject({ busy: 'job' })
+    expect(inOwner(null)).toMatchObject({ unseen: 'done' })
+    // The other list still says working. The two windows must not take turns correcting each other.
+    const settled = writes
+    for (let i = 0; i < 3; i++) { expect(inOther('turn')?.unseen).toBe('done'); inOwner(null) }
+    expect(inOther(null)?.unseen).toBe('done')
+    expect(writes).toBe(settled)
+    expect(inOwner(null, true)?.unseen).toBeUndefined()
+    expect(inOther(null)?.unseen).toBeUndefined()
+  } finally { resetThreadInboxCacheForTests() }
+})
+
+test('a job whose window is gone asks for the owner instead of working forever', () => {
+  resetThreadInboxCacheForTests()
+  const storage = { getItem: () => null, setItem: () => {} }
+  try {
+    recordThreadProgress(['kept', 'lost'].map(id => ({ id, busy: 'job' as const, open: true })), false, 1, storage)
+    const next = recordAbandonedJobs(['xerxes.desktop.job:kept'], 2, storage)
+    expect([threadProgressStatus(next.kept), threadProgressStatus(next.lost)]).toEqual(['working', 'waiting'])
   } finally { resetThreadInboxCacheForTests() }
 })

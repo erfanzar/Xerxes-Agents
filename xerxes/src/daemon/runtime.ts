@@ -12,6 +12,7 @@ import { readContextControls, type ContextControls } from '../context/controls.j
 import type { PersonalizationStore, ProfileContext } from '../memory/personalization.js';
 import { ValidationError } from '../core/errors.js';
 import { optionalCompactionThreshold } from '../context/compactionThreshold.js';
+import { warmMessageTokenStats } from '../context/tokenCounter.js';
 import { XERXES_VERSION } from '../core/version.js';
 import type { HookRunner } from '../extensions/hooks.js';
 import { inspectWorkspaceHooks, type WorkspaceHookInspection } from '../extensions/workspaceHooks.js';
@@ -35,12 +36,15 @@ import {
 import type { JsonRpcPayload } from '../protocol/jsonRpc.js';
 import { FILE_READS_METADATA_KEY, fileReadsForMetadata, hydrateFileReadsFromMetadata } from '../tools/fileState.js';
 import { imageUrlContentParts, type TurnImage } from './images.js';
+import type { FactoryWorkerControl } from './factoryWorker.js';
+import type { FactoryBoardRow } from '../client/factoryBoard.js';
 import { DEFAULT_PERMISSION_MODE } from '../streaming/permissions.js';
 import { steerMessage, steerText, type SteerAuthor, type SteerInput } from '../streaming/steer.js';
 import type { LlmClient } from '../llms/client.js';
 import type { XerxesActor } from '../types/messages.js';
 import { applyInteractionRecords, authorSummary } from './collaboration.js';
 import { resolveProjectDirectory, xerxesHome } from './paths.js';
+import { movedExtra, movedMetadata, movedPath } from './projectMove.js';
 import type { DaemonInteractionBoard } from './interactions.js';
 import { claimDirectSubagentConversation, isSubagentConversationActive } from './subagentConversations.js';
 
@@ -207,6 +211,7 @@ export interface PersonalTurn {
 }
 
 export interface TurnRunControls {
+  readonly factory?: FactoryWorkerControl;
   readonly localOwnerTurn?: true;
   readonly workflowEvidence?: WorkflowEvidence;
   readonly suppressWorkflowCapture?: true;
@@ -254,6 +259,9 @@ export interface SubagentRetryResult {
 }
 
 export interface DaemonRuntime {
+  /** Without a folder, the jobs of every project. */
+  listSavedFactoryRows?(cwd: string | undefined, live: ReadonlySet<string>): Promise<FactoryBoardRow[]>;
+  runFactoryWorker?(worker: FactoryWorkerControl, cwd: string, text: string, signal: AbortSignal, images: readonly TurnImage[]): AsyncIterable<DaemonEvent>;
   lspSettings?(): LspSettingsView | undefined;
   saveLspSettings?(request: unknown, signal?: AbortSignal): Promise<LspSettingsView | undefined>;
   releaseLsp?(sessionKey: string, name: string): Promise<boolean>;
@@ -269,6 +277,7 @@ export interface DaemonRuntime {
   dropWorkspace?(cwd: string): void;
   deleteSavedSession?(sessionId: string): Promise<boolean>;
   removeSavedTranscript?(sessionId: string): Promise<boolean>;
+  moveProject?(from: string, to: string): Promise<{ readonly moved: number; readonly failed: number }>;
   hasRunningSubagents?(sessionId: string): boolean;
   evictSession(sessionKey: string): void;
   flushSessions(mode?: 'append' | 'rewrite', rewriteSessionKey?: string, onlySessionKey?: string): Promise<void>;
@@ -294,6 +303,10 @@ export interface DaemonRuntime {
   attachSwarmHooks?(hooks: RuntimeSwarmHooks): void;
   defaultLlmClient?(): LlmClient | undefined;
   inspectHooks?(sessionKey: string): WorkspaceHookInspection | undefined;
+  /** Run the hooks that want to know before a session is summarized. */
+  beforeCompact?(session: DaemonSession, model: string, manual: boolean): Promise<void>;
+  /** Read the hook configuration again. Returns false if this host has none. */
+  reloadHooks?(): boolean;
   shutdown?(): Promise<void>;
   steerTurn(sessionKey: string, content: string, images?: readonly TurnImage[], author?: SteerAuthor): boolean;
   discardPendingSteers?(sessionKey: string): number;
@@ -320,6 +333,7 @@ export interface InMemoryDaemonRuntimeOptions {
   readonly currentProjectDirectory?: string;
   readonly hookRunner?: HookRunner;
   readonly hookRunnerForSession?: (session: DaemonSession) => HookRunner;
+  readonly reloadHooks?: () => void;
   readonly model?: string;
   readonly permissionMode?: string;
   readonly interactions?: DaemonInteractionBoard;
@@ -448,6 +462,39 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
       if (active) this.evictSession(active.sessionKey);
       return deleted || active !== undefined;
     } finally { this.exclusiveSessionWrites.delete(sessionId); }
+  }
+
+  /** Point every thread of a renamed or moved project at its new folder. The messages stay as they are. */
+  async moveProject(from: string, to: string): Promise<{ readonly moved: number; readonly failed: number }> {
+    const inside = (path: string): boolean => movedPath(path, from, to) !== undefined;
+    let moved = 0, failed = 0;
+    const attempt = async (sessionId: string, move: () => Promise<unknown>): Promise<void> => {
+      try { await move(); moved += 1; }
+      catch (error) { failed += 1; console.warn(`Could not move session ${sessionId} to ${to}: ${errorMessage(error)}`); }
+    };
+    const moveLive = async (session: DaemonSession): Promise<void> => {
+      session.cwd = movedPath(session.cwd, from, to) ?? session.cwd;
+      session.metadata = movedMetadata(session.metadata, from, to);
+      session.extra = movedExtra(session.extra, from, to);
+      await attempt(session.id, () => this.saveSession(session));
+    };
+    const live = [...this.sessions.values()].filter(s => inside(s.cwd) || inside(sessionProjectDirectory(s)));
+    if (live.some(s => s.activeTurnId || this.hasRunningSubagents(s.id))) throw new Error('Work is still running in this project');
+    for (const session of live) await moveLive(session);
+    for (const entry of await this.transcriptStore.listEntries()) {
+      if (this.sessionsById.has(entry.sessionId)) continue;
+      const row = await this.savedSessionRow(entry, undefined);
+      if (!row || !inside(row.cwd)) continue;
+      const saved = await this.transcriptStore.load(entry.sessionId, { currentProjectDirectory: to, workspaceRoot: this.workspaceRoot });
+      // Another window can open the thread while this loop reads. Its live copy is then the one to change.
+      const opened = this.sessionsById.get(entry.sessionId);
+      if (opened) { if (inside(opened.cwd)) await moveLive(opened); continue; }
+      if (saved) await attempt(entry.sessionId, () => this.transcriptStore.save(
+        { ...saved, cwd: movedPath(saved.cwd, from, to) ?? saved.cwd, metadata: movedMetadata(saved.metadata, from, to), extra: movedExtra(saved.extra, from, to) },
+        { mode: 'append', expectedGeneration: saved.generation ?? 0, expectedMessageCount: saved.messages.length },
+      ));
+    }
+    return { moved, failed };
   }
 
   evictSession(sessionKey: string): void {
@@ -597,6 +644,12 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
     }
   }
 
+  /** Private projection only; never join it into a SavedDaemonSession. */
+  async listSavedFactoryRows(cwd: string | undefined, live: ReadonlySet<string>): Promise<FactoryBoardRow[]> {
+    const { projectFactoryRow } = await import('./factoryBoard.js');
+    return this.transcriptStore.listFactoryRows(cwd, live, projectFactoryRow);
+  }
+
   async listSavedSessions(limit = 0, options: SavedSessionListOptions = {}): Promise<readonly SavedDaemonSession[]> {
     const projectDirectory = options.projectDirectory ? resolve(options.projectDirectory) : undefined;
     const entries = [...await this.transcriptStore.listEntries()].sort((a, b) => b.modifiedAtMillis - a.modifiedAtMillis);
@@ -705,6 +758,7 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
       session.metadata.provider_profile = this.runtimeSettings.provider_profile;
       session.modelPinned = true;
     }
+    if (effectiveTranscript) await warmMessageTokenStats(session.messages);
     const claimant = this.sessionIdClaims.get(session.id);
     if (claimant !== undefined && claimant !== key) {
       throw new ValidationError('session_id', 'is already being opened for another session key; retry once that open settles', key);
@@ -765,7 +819,7 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
       }
       const hooks = this.options.hookRunnerForSession?.(session) ?? this.options.hookRunner;
       if (hooks?.hasHooks('on_session_start')) {
-        void hooks.run('on_session_start', { cwd: session.cwd, resumed: effectiveTranscript !== undefined, session_id: session.id });
+        hooks.startSession(session.id, { cwd: session.cwd, resumed: effectiveTranscript !== undefined });
       }
       return session;
     } finally {
@@ -967,9 +1021,17 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
     const session = this.sessionStatus(sessionKey);
     return session ? (this.inFlightTurnRunners.get(session.id) ?? this.turnRunner).toolInventory?.(session) : undefined;
   }
+  async beforeCompact(session: DaemonSession, model: string, manual: boolean): Promise<void> {
+    const hooks = this.options.hookRunnerForSession?.(session) ?? this.options.hookRunner;
+    if (hooks?.hasHooks('on_compact')) await hooks.run('on_compact', { session_id: session.id, cwd: session.cwd, message_count: session.messages.length, model, trigger: manual ? 'manual' : 'context_limit' });
+  }
+  reloadHooks(): boolean {
+    this.options.reloadHooks?.();
+    return this.options.reloadHooks !== undefined;
+  }
   inspectHooks(sessionKey: string): WorkspaceHookInspection | undefined {
-    const session = this.sessionStatus(sessionKey);
-    if (!session) return undefined;
+    // Before the first chat is open, show what a chat in the current project would run.
+    const session = this.sessionStatus(sessionKey) ?? freshSession(sessionKey, 'default', this.currentProjectDirectory, this.model(), this.workspaceRoot);
     const runner = this.options.hookRunnerForSession?.(session) ?? this.options.hookRunner;
     return runner ? inspectWorkspaceHooks(runner) : undefined;
   }
@@ -1040,8 +1102,31 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
     };
   }
 
+  /** Private, ephemeral turns: no transcript, agent address, turn queue, or permission upgrade. */
+  async *runFactoryWorker(factory: FactoryWorkerControl, cwd: string, text: string, signal: AbortSignal, images: readonly TurnImage[]): AsyncGenerator<DaemonEvent> {
+    const { owner } = factory, runner = this.turnRunner;
+    if (runner instanceof EchoTurnRunner) throw new Error('Choose a configured Xerxes model before using Darius Immortals.');
+    if (this.sessions.get(owner.sessionKey) !== owner || owner.activeTurnId) throw new Error('The build thread is no longer available.');
+    const worker = freshSession(`factory:${crypto.randomUUID()}`, owner.agentId, cwd, owner.model, this.workspaceRoot, true);
+    worker.activeTurnId = crypto.randomUUID();
+    worker.interactionMode = owner.interactionMode;
+    if (owner.permissionMode) worker.permissionMode = owner.permissionMode;
+    if (owner.reasoningEffort) worker.reasoningEffort = owner.reasoningEffort;
+    try {
+      yield* runner.run(worker, text, signal, { factory, images, origin: 'agent', suppressWorkflowCapture: true });
+    } finally {
+      owner.totalApiCalls = (owner.totalApiCalls ?? 0) + (worker.totalApiCalls ?? 0);
+      owner.totalInputTokens += worker.totalInputTokens;
+      owner.totalOutputTokens += worker.totalOutputTokens;
+      if (worker.usageComplete === false) owner.usageComplete = false;
+      if (worker.apiCallsComplete === false) owner.apiCallsComplete = false;
+      runner.dropSession?.(worker.id);
+    }
+  }
+
   async submitTurn(sessionKey: string, text: string, emit: (event: DaemonEvent) => void, options: SubmitTurnOptions = {}): Promise<void> {
     options.signal?.throwIfAborted();
+    if (this.sessions.get(sessionKey)?.extra.factory_v1) throw new Error('Use the build conversation or open a new Harness thread.');
     if (options.origin !== undefined && !['human', 'schedule', 'monitor', 'agent'].includes(options.origin)) throw new Error('Invalid turn origin');
     if (options.origin && options.origin !== 'human' && options.goalRound !== undefined) throw new Error('Background turn cannot claim goal-round authority');
     if (this.abortControllers.has(sessionKey)) throw new Error('A turn is already active for this session');
@@ -1292,12 +1377,14 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
     const fingerprint = computeSessionSaveFingerprint(session, persistedMetadata);
     if (mode === 'append' && !session.activeTurnId && (session.transcriptGeneration ?? 0) > 0
       && fingerprintsEqual(this.savedSessionFingerprints.get(session), fingerprint)) return;
+    // The save yields while it serializes, so it works on the messages as they are now.
+    const messages = session.messages.slice();
     await this.transcriptStore.save({
       agentId: session.agentId,
       ...(session.apiCallsComplete === undefined ? {} : { apiCallsComplete: session.apiCallsComplete }),
       cwd: session.cwd, extra: session.extra, format: 'bun-v2',
       generation: session.transcriptGeneration ?? 0, interactionMode: session.interactionMode,
-      key: session.sessionKey, messages: session.messages, metadata: persistedMetadata,
+      key: session.sessionKey, messages, metadata: persistedMetadata,
       pendingResumeReplays: [], planMode: session.planMode, schemaVersion: undefined,
       sessionId: session.id, thinkingContent: session.thinkingContent, toolExecutions: session.toolExecutions,
       ...(session.totalApiCalls === undefined ? {} : { totalApiCalls: session.totalApiCalls }),
@@ -1309,7 +1396,7 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
       mode, coversEventLog: !session.activeTurnId,
       expectedGeneration: session.transcriptGeneration ?? 0,
       expectedMessageCount: session.persistedMessageCount ?? 0,
-      onSavedGeneration: generation => { session.transcriptGeneration = generation; session.persistedMessageCount = session.messages.length; },
+      onSavedGeneration: generation => { session.transcriptGeneration = generation; session.persistedMessageCount = messages.length; },
     });
     if (!session.activeTurnId && (session.transcriptGeneration ?? 0) > 0) {
       this.savedSessionFingerprints.set(session, { ...fingerprint, generation: session.transcriptGeneration ?? 0 });

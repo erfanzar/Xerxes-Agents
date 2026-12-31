@@ -3,6 +3,7 @@
 
 import { expect, test } from 'bun:test'
 
+import { stripTurnContext } from '../src/context/assembly.js'
 import { BUILTIN_AGENTS } from '../src/agents/definitions.js'
 import { DaemonSubagentEventBus } from '../src/daemon/subagentEvents.js'
 import { createNativeSubagentHost } from '../src/daemon/subagentHost.js'
@@ -13,7 +14,7 @@ import type { SpawnedAgentSnapshot } from '../src/operators/subagents.js'
 class DeterministicClient implements LlmClient {
   readonly requests: string[] = []
   async *stream(request: { messages?: readonly { content?: unknown }[] }): AsyncGenerator<{ content: string }> {
-    this.requests.push(String(request.messages?.at(-1)?.content ?? '')); yield { content: 'retry complete' }
+    this.requests.push(stripTurnContext(String(request.messages?.at(-1)?.content ?? ''))); yield { content: 'retry complete' }
   }
 }
 

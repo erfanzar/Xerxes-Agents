@@ -91,6 +91,16 @@ test('checked integration applies text, binary, rename and new files while prese
   await expect(f.port.apply(f.id, review.reviewId, check.destinationState!)).rejects.toThrow('Destination changed')
 }))
 
+test('a change that empties a folder can be applied', () => withFixture(async f => {
+  await Bun.write(join(f.root, 'old/deep/only.txt'), 'owner\n')
+  await f.git(['add', '.']); await f.git(['commit', '-m', 'one file in its own folder'])
+  const tree = await f.port.create({ taskId: 'empty', taskName: 'Empty' })
+  await rm(join(tree.path, 'old'), { recursive: true })
+  const { applied } = await applyOnce({ port: f.port, id: tree.branch.replace('xerxes/agent-', '') })
+  expect(applied.status).toBe('applied')
+  expect(await readdir(f.root)).not.toContain('old')
+}))
+
 test.each([false, true])('partial apply failure restores owned writes and preserves concurrent changes (concurrent=%s)', concurrent => withFixture(async f => {
   const review = await f.port.inspect(f.id), check = await f.port.checkApply(f.id, review.reviewId)
   const injected: WorkspaceGit = async (args, cwd, env, raw) => {

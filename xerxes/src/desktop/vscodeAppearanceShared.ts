@@ -19,7 +19,7 @@ export type VscodeUiScale = typeof VSCODE_UI_SCALES[number]
 export const VSCODE_SESSION_DENSITIES = ['compact', 'comfortable', 'detailed'] as const
 export type VscodeSessionDensity = typeof VSCODE_SESSION_DENSITIES[number]
 export const VSCODE_PALETTE_NAMES = [
-  'xerxes', 'obsidian', 'paseo', 'zinc', 'rose', 'grove', 'ocean', 'copper', 'iris', 'claude',
+  'xerxes', 'obsidian', 'bottle', 'paseo', 'zinc', 'rose', 'grove', 'ocean', 'copper', 'iris', 'claude',
   'nous', 'github', 'catppuccin', 'everforest', 'solarized', 'nous-alt', 'midnight', 'ember',
   'mono', 'slate', 'cyberpunk', 'toxic-forest', 'electric-night', 'afterglow', 'mahogany',
 ] as const

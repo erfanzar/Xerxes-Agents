@@ -166,7 +166,7 @@ const optedOut = (env: Env) => env[FALLBACK_VOICE_OPT_OUT] === '1'
 
 /** Scrub absolute source paths that rustc can embed in panic locations. Use
  * Cargo's encoded form so paths (and existing encoded flags) retain spaces. */
-async function phononCompileEnv(env: Record<string, string>, options: PhononBuildOptions): Promise<Record<string, string>> {
+export async function helperCompileEnv(env: Record<string, string>, options: PhononBuildOptions): Promise<Record<string, string>> {
   const home = options.home ?? env.HOME ?? homedir()
   const cargoHome = env.CARGO_HOME || join(env.HOME ?? home, '.cargo')
   const prefixes = new Map<string, string>()
@@ -221,7 +221,7 @@ export async function buildPhononHelper(options: PhononBuildOptions): Promise<Vo
   if (!lookup.ok) return fail(missingCargoMessage(lookup))
   log(`Phonon helper: using ${lookup.version} from ${lookup.cargo} (${lookup.source}).`)
   const manifest = join(options.packageDir, 'native/phonon/Cargo.toml')
-  const compileEnv = await phononCompileEnv(lookup.env, options)
+  const compileEnv = await helperCompileEnv(lookup.env, options)
   const compiled = await run([lookup.cargo, 'build', '--locked', '--release', '--manifest-path', manifest, '--target-dir', options.targetDir], compileEnv, true)
   if (compiled.exitCode !== 0) {
     return fail(`Phonon helper compilation failed (cargo exited ${compiled.exitCode}). See the Cargo output above; a first build needs network access to fetch crates listed in Cargo.lock.`)

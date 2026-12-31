@@ -111,10 +111,10 @@ test('the card report names what set each value', () => {
 })
 
 test('a model without a card reports Xerxes defaults, not the values the daemon materialized', () => {
-  // Xerxes materializes 0.6 / top_k 64 only for a local engine, so the route is local here.
-  const report = modelCardReport({ model: 'gpt-4o-mini', runtime: { provider: 'custom', base_url: 'http://127.0.0.1:1234/v1' }, env: {}, samplingSet: { temperature: 0.6, top_k: 64 } })
+  // Xerxes materializes its defaults only for a local engine, so the route is local here.
+  const report = modelCardReport({ model: 'gpt-4o-mini', runtime: { provider: 'custom', base_url: 'http://127.0.0.1:1234/v1' }, env: {}, samplingSet: { temperature: 0.2, top_p: 0.9, top_k: 20, min_p: 0 } })
   expect(formatModelCardReport(report)).toStartWith("No model card for `gpt-4o-mini`: Xerxes's general defaults apply.")
-  expect(report.settings.find(s => s.name === 'Sampling')).toMatchObject({ card: '—', effective: 'temperature 0.6, top_k 64', from: 'Xerxes default' })
+  expect(report.settings.find(s => s.name === 'Sampling')).toMatchObject({ card: '—', effective: 'temperature 0.2, top_p 0.9, top_k 20, min_p 0', from: 'Xerxes default' })
   expect(report.settings.some(s => s.name === 'Local builds')).toBe(false)
 })
 

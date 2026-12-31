@@ -7,8 +7,11 @@ import { execFileSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { bundleMainPids } from './desktopProcesses.js'
+
 const packageDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const bundleBinary = join(packageDirectory, 'dist', 'Xerxes Agents.app', 'Contents', 'MacOS', 'Xerxes Agents')
+const bundle = join(packageDirectory, 'dist', 'Xerxes Agents.app')
+const bundleBinary = join(bundle, 'Contents', 'MacOS', 'Xerxes Agents')
 
 // A running instance holds the OLD renderer in memory: Electron's
 // single-instance handoff means launching again just focuses the stale
@@ -17,36 +20,30 @@ const bundleBinary = join(packageDirectory, 'dist', 'Xerxes Agents.app', 'Conten
 // opens what it just built. scoped to this exact bundle path — other apps
 // named alike are untouched.
 if (process.platform === 'darwin') {
-  try {
-    const listing = execFileSync('pgrep', ['-fl', bundleBinary], { encoding: 'utf8' })
-    const pids = listing
-      .split('\n')
-      .map(line => Number.parseInt(line.split(' ', 1)[0] ?? '', 10))
-      .filter(pid => Number.isFinite(pid) && pid !== process.pid)
-    for (const pid of pids) {
+  const running = (): number[] => bundleMainPids(execFileSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }), bundle)
+  const pids = running()
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGTERM')
+    } catch {
+      // already gone
+    }
+  }
+  if (pids.length) {
+    const alive = (): boolean => pids.some(pid => {
       try {
-        process.kill(pid, 'SIGTERM')
+        process.kill(pid, 0)
+        return true
       } catch {
-        // already gone
+        return false
       }
+    })
+    const deadline = Date.now() + 10_000
+    while (alive() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100))
+    if (alive()) {
+      console.error('The previous Xerxes Agents window is still closing. Quit it, then run this command again.')
+      process.exit(1)
     }
-    if (pids.length) {
-      const deadline = Date.now() + 3_000
-      while (Date.now() < deadline) {
-        const alive = pids.some(pid => {
-          try {
-            process.kill(pid, 0)
-            return true
-          } catch {
-            return false
-          }
-        })
-        if (!alive) break
-        await new Promise(resolve => setTimeout(resolve, 100))
-      }
-    }
-  } catch {
-    // pgrep exits 1 when nothing matches — the common, fine case.
   }
 }
 

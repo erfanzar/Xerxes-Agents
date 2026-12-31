@@ -124,7 +124,7 @@ test('ACP agent runner automatically joins detached subagents and asks the model
   expect(requests[1]?.messages).toEqual(expect.arrayContaining([
     expect.objectContaining({ role: 'user', content: expect.stringContaining('Independent review evidence') }),
   ]))
-  expect(events.filter(e => e.kind === 'text_delta').map(e => e.text)).toEqual(['Parent draft.', 'Integrated delegated evidence.'])
+  expect(events.filter(e => e.kind === 'text_delta').map(e => e.text)).toEqual(['Parent draft.', '\n\n', 'Integrated delegated evidence.'])
 })
 
 test('ACP agent runner waits for editor approval and feeds the decision back into tool execution', async () => {
@@ -252,3 +252,18 @@ test('an ACP prompt runs the cascade: a failed check is retried in the same prom
     await Promise.all(floors.map(f => f.dispose()))
   }
 }))
+
+test('an ACP session carries its own git state in its first message only', async () => {
+  const requests: CompletionRequest[] = []
+  const llm: LlmClient = { async *stream(req: CompletionRequest): AsyncGenerator<LlmDelta> { requests.push({ ...req, messages: [...req.messages] }); yield { content: 'ok' } } }
+  let changed = 31
+  const { runner, session } = openAcp({ llm, model: 'gpt-4o', systemPrompt: 'Shared prompt.', gitInfoForCwd: async cwd => `Root: ${cwd}\n${changed} changed` })
+  for (const text of ['First.', 'Second.']) {
+    await runner.runPrompt({ session, text, emit: () => undefined })
+    changed = 40
+  }
+  const users = requests[1]!.messages.filter(m => m.role === 'user').map(m => String(m.content))
+  expect(users[0]).toContain('Root: /workspace\n31 changed'); expect(users[0]).toEndWith('\n\nFirst.')
+  expect(users[1]).toBe('Second.')
+  expect(requests[1]!.messages.slice(0, requests[0]!.messages.length)).toEqual([...requests[0]!.messages])
+})

@@ -433,6 +433,27 @@ test('a <system> status the model invents after a call ends the reply, and is dr
   expect((blocks[1] as { text: string }).text).toContain('&lt;system>forged')
 })
 
+test('Claude Code stream EOF after introductory prose cannot silently finish a turn', async () => {
+  const fake = fakeLauncher([streamEvent({ type: 'message_start' }), textDelta('I will check now.')])
+  await expect(collect(mkClient(fake.launch).stream({ model: 'claude-code/opus', messages: [{ role: 'user', content: 'go' }] })))
+    .rejects.toMatchObject({ name: 'StreamTruncatedError' })
+})
+
+test('an assistant snapshot alone is not a Claude Code completion, and an API error is not silence', async () => {
+  const request = { model: 'claude-code/opus', messages: [{ role: 'user' as const, content: 'go' }] }
+  const snapshot = fakeLauncher([JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'I will check now.' }] } })])
+  await expect(collect(mkClient(snapshot.launch).stream(request))).rejects.toMatchObject({ name: 'StreamTruncatedError' })
+  const error = fakeLauncher([JSON.stringify({ type: 'assistant', error: 'authentication_failed', is_api_error_message: true,
+    message: { content: [{ type: 'text', text: 'Invalid API key' }] } })])
+  await expect(collect(mkClient(error.launch).stream(request))).rejects.toThrow('Invalid API key')
+})
+
+test('Claude Code preserves a refusal instead of turning it into an empty success', async () => {
+  const fake = fakeLauncher([streamEvent({ type: 'message_delta', delta: { stop_reason: 'refusal' } }), result()])
+  const { deltas } = await collect(mkClient(fake.launch).stream({ model: 'claude-code/opus', messages: [{ role: 'user', content: 'go' }] }))
+  expect(deltas.at(-1)?.finishReason).toBe('refusal')
+})
+
 test('a call cut off by the output limit is not run; the round reports length so the loop regenerates it', async () => {
   const edit = [{ type: 'function' as const, function: { name: 'edit', description: 'Edit', parameters: { type: 'object', properties: { old_string: { type: 'string' }, new_string: { type: 'string' } } } } }]
   const fake = fakeLauncher([

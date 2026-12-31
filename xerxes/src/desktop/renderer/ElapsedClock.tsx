@@ -9,15 +9,24 @@ export interface ElapsedClockProps {
   readonly format: (seconds: number) => string; readonly className?: string | undefined
 }
 
-export const ElapsedClock = memo(function ElapsedClock({ active, since, baseSeconds, format, className }: ElapsedClockProps): ReactElement {
+export function useProgressNow(active: boolean, since?: number | null): number {
   const [now, setNow] = useState<number>(() => Date.now())
   useEffect(() => {
-    if (!active || since == null) return
+    if (!active) return
     const tick = (): void => { if (!pageIsInactive()) setNow(Date.now()) }
     setNow(Date.now())
     const timer = setInterval(tick, 1_000), unsub = subscribePerfPaused(tick)
     return () => { clearInterval(timer); unsub() }
   }, [active, since])
-  const seconds = !active || since == null ? baseSeconds : Math.max(baseSeconds, Math.floor((now - since) / 1000))
+  return now
+}
+
+export function elapsedSecondsAt(now: number, since: number | null | undefined, baseSeconds: number): number {
+  return since == null ? baseSeconds : Math.max(baseSeconds, Math.floor((now - since) / 1000))
+}
+
+export const ElapsedClock = memo(function ElapsedClock({ active, since, baseSeconds, format, className }: ElapsedClockProps): ReactElement {
+  const now = useProgressNow(active && since != null, since)
+  const seconds = elapsedSecondsAt(now, active ? since : null, baseSeconds)
   return <span className={className}>{format(seconds)}</span>
 })

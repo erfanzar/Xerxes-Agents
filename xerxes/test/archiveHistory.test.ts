@@ -98,3 +98,18 @@ test('the archive reader aligns windows on each record\'s recorded tail', async 
     expect(await reader.messages(path, [summary(), n2, user('n3')])).toEqual([q1, r1, k1, k2, n1, n2, user('n3')])
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
+
+test('a scrolled archive is read once, shared by simultaneous readers, and leaves memory when scrolling stops', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'xerxes-history-keep-'))
+  try {
+    const path = join(directory, 'a.precompact.jsonl'), reader = new ArchiveHistory(() => {}, 40)
+    await Bun.write(path, JSON.stringify({ messages: [user('start'), answer('old')] }) + '\n')
+    const [one, two] = await Promise.all([reader.archived(path), reader.archived(path)])
+    expect(one?.messages).toBe(two!.messages)
+    expect((await reader.archived(path))?.messages).toBe(one!.messages)
+    expect(reader.held).toBe(1)
+    for (let i = 0; i < 100 && reader.held; i += 1) await Bun.sleep(10)
+    expect(reader.held).toBe(0)
+    expect((await reader.archived(path))?.messages).toEqual(one!.messages)
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})

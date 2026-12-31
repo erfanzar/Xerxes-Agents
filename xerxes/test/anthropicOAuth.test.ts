@@ -7,7 +7,7 @@ import { join } from 'node:path'
 
 import {
   ANTHROPIC_OAUTH_CLIENT_ID, ANTHROPIC_OAUTH_IDENTITY_PROMPT, ANTHROPIC_REDIRECT_URI, ANTHROPIC_TOKEN_URL,
-  AnthropicOAuthSession, anthropicOAuthHeaders, isAnthropicOAuthToken, parseAnthropicAuthorizationInput,
+  AnthropicOAuthSession, anthropicOAuthHeaders, exchangeAnthropicAuthorizationCode, isAnthropicOAuthToken, parseAnthropicAuthorizationInput,
   toClaudeCodeToolName,
 } from '../src/auth/anthropicOAuth.js'
 import { AnthropicMessagesClient } from '../src/llms/anthropic.js'
@@ -23,6 +23,16 @@ const storeCred = (home: string, cred: Record<string, unknown>) => Bun.write(cre
 const readCred = async (home: string) => JSON.parse(await readFile(credPath(home), 'utf8')) as Record<string, unknown>
 const okMsg = () => new Response(JSON.stringify({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }))
 const tokRes = (access_token: string, refresh_token: string, expires_in = 3_600) => new Response(JSON.stringify({ access_token, refresh_token, expires_in }))
+
+test('the daemon can synchronously load a cold provider client without starting browser sign-in', () => {
+  // The suite already imported the providers. Only a fresh process exercises the daemon's first require().
+  const probe = Bun.spawnSync([process.execPath, '-e', `
+    const client = require('./src/llms/client.ts')
+    console.log(typeof client.createLlmClient, typeof client.completeLlm)
+  `], { cwd: join(import.meta.dir, '..'), timeout: 4_000, killSignal: 'SIGKILL' })
+  expect(probe.exitCode).toBe(0)
+  expect(probe.stdout.toString().trim()).toBe('function function')
+})
 
 test('only sk-ant-oat tokens take the OAuth surface', () => {
   expect(isAnthropicOAuthToken('sk-ant-oat01-abc')).toBe(true)
@@ -68,6 +78,63 @@ test('Anthropic publishes the copyable URL even when its callback port is occupi
     expect(opened).toBe(0)
   } finally { blocker.stop(true) }
 }))
+
+function reserveCallbackPort(): number {
+  const reservation = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('reserved') })
+  const callbackPort = reservation.port
+  reservation.stop(true)
+  if (!callbackPort) throw new Error('Missing callback port')
+  return callbackPort
+}
+
+test('Anthropic ignores unverified denial callbacks until one unambiguous denial arrives', () => inHome(async home => {
+  const callbackPort = reserveCallbackPort()
+  const session = new AnthropicOAuthSession({ xerxesHome: home, environment: {}, fetchImplementation: async () => { throw new Error('Unexpected exchange') } })
+  const ready = Promise.withResolvers<string>()
+  const login = session.login({ callbackPort, timeoutMs: 2_000,
+    openUrl: value => ready.resolve(new URL(value).searchParams.get('state') ?? ''),
+  }).catch((error: unknown) => String(error))
+  const state = await ready.promise
+  const send = async (query: string) => {
+    const response = await fetch(`http://127.0.0.1:${callbackPort}/callback?error=access_denied&error_description=private-detail&${query}`)
+    expect(response.status).toBe(400)
+    const html = await response.text()
+    expect(html).not.toContain('private-detail')
+    return html
+  }
+  for (const query of ['', 'state=wrong', `state=${state}&state=wrong`, `state=${state}&error=other`, `state=${state}&code=abc`]) {
+    expect(await send(query)).toContain('Invalid or expired request')
+  }
+  const duplicate = await fetch(`http://127.0.0.1:${callbackPort}/callback?state=${state}&code=a&code=b`)
+  expect(duplicate.status).toBe(400)
+  expect(await duplicate.text()).toContain('Invalid or expired request')
+  expect(await send(`state=${state}`)).toContain('Anthropic access wasn’t granted')
+  expect(await login).toBe('Error: Anthropic sign-in failed: access denied')
+}))
+
+test('Anthropic callback hides provider errors and stays available for a valid return', () => inHome(async home => {
+  const callbackPort = reserveCallbackPort()
+  const session = new AnthropicOAuthSession({ xerxesHome: home, environment: {}, fetchImplementation: async () => tokRes('test-access', 'test-refresh') })
+  let pages: Promise<string[]> | undefined
+  await session.login({ callbackPort, timeoutMs: 2_000, openUrl: value => {
+    const state = new URL(value).searchParams.get('state')
+    const send = async (query: string) => (await fetch(`http://127.0.0.1:${callbackPort}/callback?state=${state}&${query}`)).text()
+    pages = send('error=private-code').then(async failed => [failed, await send('code=local-test-code')])
+  } })
+  const [failed, received] = await pages ?? []
+  expect(failed).not.toMatch(/private-code|denied/i)
+  expect(received).toContain('Return to Xerxes')
+  expect(received).toContain('Anthropic')
+  expect(received).not.toMatch(/signed in|authentication completed/i)
+}))
+
+test.each([200, 400])('Anthropic sign-in errors omit partial credentials and response details (HTTP %d)', async status => {
+  const exchange = exchangeAnthropicAuthorizationCode('code', 'state', 'verifier', undefined, {
+    fetchImplementation: async () => Response.json({ access_token: 'private-access', refresh_token: 'private-refresh', error_description: 'private-detail' }, { status }),
+  })
+  await expect(exchange).rejects.toThrow(status === 200 ? /missing fields/ : /HTTP 400/)
+  await expect(exchange).rejects.not.toThrow(/private-/)
+})
 
 test('code exchange posts the exact pi-ai wire shape and derives the expiry', () => inHome(async home => {
   const requests: { url: string; init?: RequestInit }[] = []

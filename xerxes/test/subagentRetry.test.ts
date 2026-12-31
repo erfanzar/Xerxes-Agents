@@ -7,6 +7,7 @@ import { connect, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { stripTurnContext } from '../src/context/assembly.js'
 import type { AgentDefinition } from '../src/agents/definitions.js'
 import { SubAgentManager } from '../src/agents/subagentManager.js'
 import { InMemoryDaemonRuntime } from '../src/daemon/runtime.js'
@@ -39,7 +40,7 @@ class FlakyChildClient implements LlmClient {
       this.failNext -= 1; const error = new Error('connection reset by peer') as Error & { status?: number }; error.status = 401; throw error
     }
     const lastUser = [...request.messages].reverse().find(message => message.role === 'user')
-    yield { content: `answer:${typeof lastUser?.content === 'string' ? lastUser.content : ''}` }
+    yield { content: `answer:${typeof lastUser?.content === 'string' ? stripTurnContext(lastUser.content) : ''}` }
   }
 }
 
@@ -52,7 +53,7 @@ function hostWith(transcripts: DaemonTranscriptStore, client: LlmClient) {
 }
 
 function nonSystemMessages(request: CompletionRequest): Array<[string, unknown]> {
-  return request.messages.filter(message => message.role !== 'system').map(message => [message.role, message.content])
+  return request.messages.filter(message => message.role !== 'system').map(message => [message.role, typeof message.content === 'string' ? stripTurnContext(message.content) : message.content])
 }
 
 test('manager retry restarts a failed task under the same identity with the supplied input', async () => {

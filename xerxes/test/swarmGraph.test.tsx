@@ -133,9 +133,10 @@ describe('Swarm Graph model: timestamps, replay timeline, Mentions layout & Batt
     expect(live.buckets.coordinator?.name).toBe('coordinator')
     expect(live.buckets.working.map(m => m.name).sort()).toEqual(['brand-sprites', 'swarm-graph'])
     expect(live.buckets.waiting.map(m => m.name).sort()).toEqual(['graph-verifier', 'narrator'])
-    expect(live.buckets.done.map(m => m.name).sort()).toEqual(['idle-retired', 'schema-worker'])
+    expect(live.buckets.done.map(m => m.name)).toEqual(['schema-worker'])
+    expect(live.buckets.stopped.map(m => m.name)).toEqual(['idle-retired'])
     expect(live.buckets.error.map(m => m.name)).toEqual(['flaky-worker'])
-    expect(live.doneCount).toBe(2)
+    expect(live.doneCount).toBe(1)
     expect(live.totalWorkers).toBe(7)
     expect(live.edges.find(e => e.from === 'brand-sprites' && e.to === 'swarm-graph')?.count).toBe(2)
     expect(live.edges.find(e => e.from === 'swarm-graph' && e.to === 'brand-sprites')?.count).toBe(1)
@@ -178,8 +179,8 @@ describe('Swarm Graph model: timestamps, replay timeline, Mentions layout & Batt
     expect(normalizeSwarmGraphMode('mentions')).toBe('mentions')
     expect(normalizeSwarmGraphMode(undefined)).toBe('battlefield')
 
-    const doneTimeline = computeSwarmTimeline({ ...activeSwarmStatus, members: [makeMember('coordinator', { role: 'coordinator' }), ...Array.from({ length: 27 }, (_, idx) => makeMember(`done-worker-${idx + 1}`, { state: 'killed', killed: true }))] }, [])
-    const doneLayout = layoutBattlefieldGraph(doneTimeline.frameAt(0), { width: 680, height: 440 })
+    const doneTimeline = computeSwarmTimeline({ ...activeSwarmStatus, members: [makeMember('coordinator', { role: 'coordinator' }), ...Array.from({ length: 27 }, (_, idx) => makeMember(`done-worker-${idx + 1}`, { state: 'killed', killed: true }))] }, Array.from({ length: 27 }, (_, idx) => msg(idx + 1, `done-worker-${idx + 1}`, '@coordinator [done] Finished.', ['coordinator'], '2026-11-22 03:00:00')))
+    const doneLayout = layoutBattlefieldGraph(doneTimeline.frameAt(27), { width: 680, height: 440 })
     expect(doneLayout.zones.map(z => z.id)).toEqual(['done', 'coordinator'])
     const completedZone = doneLayout.zones.find(z => z.id === 'done')!
     const coordZone = doneLayout.zones.find(z => z.id === 'coordinator')!
@@ -199,11 +200,11 @@ describe('Swarm Graph model: timestamps, replay timeline, Mentions layout & Batt
     expect(coordZone.radius).toBe(10)
     expect(chamferedOctagonVertices(10, 10, 200, 100, 12)).toHaveLength(8)
     expect(doneLayout.rings).toHaveLength(0)
-    expect(layoutHiveGraph(doneTimeline.frameAt(0), { width: 680, height: 440 }).zones.map(z => z.id)).toEqual(['done', 'coordinator'])
+    expect(layoutHiveGraph(doneTimeline.frameAt(27), { width: 680, height: 440 }).zones.map(z => z.id)).toEqual(['done', 'coordinator'])
 
     const activeTimeline = computeSwarmTimeline(activeSwarmStatus, activeSwarmMessages)
     const activeLayout = layoutBattlefieldGraph(activeTimeline.frameAt(activeTimeline.totalPosts), { width: 720, height: 460 })
-    expect(activeLayout.zones.map(z => z.id).sort()).toEqual(['coordinator', 'done', 'error', 'waiting', 'working'])
+    expect(activeLayout.zones.map(z => z.id).sort()).toEqual(['coordinator', 'done', 'error', 'stopped', 'waiting', 'working'])
     expect(activeLayout.zones.find(z => z.id === 'working')?.label).toBe('Active')
     expect(activeLayout.zones.find(z => z.id === 'waiting')?.label).toBe('Waiting')
     expect(activeLayout.zones.find(z => z.id === 'done')?.label).toBe('Completed')
@@ -249,7 +250,8 @@ describe('Swarm Graph model: timestamps, replay timeline, Mentions layout & Batt
     }
 
     const sixPlusStatus: SwarmStatusSnapshot = { ...fourZoneStatus, members: [...fourZoneStatus.members, ...[1, 2, 3, 4].map(n => makeMember(`worker-extra-${n}`, { state: 'killed', killed: true }))] }
-    const sixLayout = layoutBattlefieldGraph(computeSwarmTimeline(sixPlusStatus, fourZoneMessages).frameAt(fourZoneMessages.length), { width: 700, height: 460 })
+    const sixPlusMessages = [...fourZoneMessages, ...[1, 2, 3, 4].map(n => msg(4 + n, `worker-extra-${n}`, '@coordinator [done] Finished.', ['coordinator'], '2026-11-22 02:30:00'))]
+    const sixLayout = layoutBattlefieldGraph(computeSwarmTimeline(sixPlusStatus, sixPlusMessages).frameAt(sixPlusMessages.length), { width: 700, height: 460 })
     const sixCompleted = sixLayout.zones.find(z => z.id === 'done')!
     expect(sixCompleted.slots).toHaveLength(6)
     expect(sixCompleted.overflowCount).toBe(1)
@@ -262,6 +264,24 @@ describe('Swarm Graph model: timestamps, replay timeline, Mentions layout & Batt
         for (let j = i + 1; j < zone.slots.length; j += 1) expect(Math.abs(a.y - zone.slots[j]!.y)).toBeGreaterThanOrEqual(24)
       }
     }
+  })
+
+  test('a worker stopped before it reported [done] is never counted as completed', () => {
+    const status: SwarmStatusSnapshot = { ...activeSwarmStatus, members: [
+      makeMember('coordinator', { role: 'coordinator' }), makeMember('finished', { state: 'killed', killed: true }),
+      makeMember('cut-short', { state: 'killed', killed: true }), makeMember('reopened', { state: 'killed', killed: true }),
+    ] }
+    const posts = [
+      msg(1, 'finished', '@coordinator [done] Parser landed.', ['coordinator'], '02:00:00'), msg(2, 'coordinator', '@finished thanks', ['finished'], '02:01:00'),
+      msg(3, 'reopened', '@coordinator [done] First pass.', ['coordinator'], '02:02:00'), msg(4, 'reopened', '@coordinator Found a bug, fixing it.', ['coordinator'], '02:03:00'),
+    ]
+    const frame = computeSwarmTimeline(status, posts).frameAt(posts.length)
+    expect(frame.buckets.done.map(m => m.name)).toEqual(['finished'])
+    expect(frame.buckets.stopped.map(m => m.name)).toEqual(['cut-short', 'reopened'])
+    const layout = layoutBattlefieldGraph(frame, { width: 720, height: 460 }), zone = (id: string) => layout.zones.find(z => z.id === id)!
+    expect(zone('coordinator')).toMatchObject({ sublabel: '1 of 3 completed', statusTag: '2 stopped', tone: 'slate' })
+    expect(zone('stopped')).toMatchObject({ label: 'Stopped', statusTag: '2 stopped', tone: 'slate' })
+    expect(zone('stopped').slots.map(s => s.caption)).toEqual(['stopped', 'stopped'])
   })
 
   test('exportSwarmGraphGif encodes genuine looping GIF89a binaries for Map (plus hive alias) and Mentions and handles missing canvas gracefully', () => {

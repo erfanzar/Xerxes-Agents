@@ -1,5 +1,6 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
+import { LEGACY_RETRY_LABEL, retryProgressFrom } from '../client/retryProgress.js'
 import { compactObj, isPlainObject, num as finiteNum, str as nonEmptyStr, trimStr } from '../client/wireSchema.js'
 import { readTurnOutcome, turnOutcomeLabel, turnOutcomeReason } from '../types/turnOutcome.js'
 import {
@@ -373,9 +374,11 @@ export function adaptDaemonEvent(type: string, payload: Record<string, unknown>)
 function statusUpdateEvents(payload: Record<string, unknown>): AnyEvent[] {
   const kind = payload.kind
   if (kind === 'network_retry') {
+    const retryProgress = retryProgressFrom(payload, Date.now())
+    if (retryProgress) return [{ type: 'status.update', payload: { kind, retryProgress } }]
     return [
       { type: 'turn.retry', payload: { final: false, note: `Connection lost mid-reply · retry ${finiteNum(payload.attempt) ?? 1}` } },
-      { type: 'status.update', payload: { kind, text: str(payload.text) } }
+      { type: 'status.update', payload: { kind, text: LEGACY_RETRY_LABEL } }
     ]
   }
   if (kind === 'provider_wait' || kind === 'provider_ready') {

@@ -235,7 +235,7 @@ xerxes
 ## Workspace customizations & extensions
 
 - **Instructions**: `XERXES.md`, `XERXES.local.md`, `AGENTS.md`, and `.xerxes/*.md` notes.
-- **Skills**: `SKILL.md` bundles discovered from `.xerxes/skills/`, `.agents/skills/`, `~/.xerxes/skills/`, and bundled skills.
+- **Skills**: `SKILL.md` bundles discovered from `.xerxes/skills/`, `.agents/skills/`, `~/.xerxes/skills/`, `~/.agents/skills/`, `~/.claude/skills/`, and bundled skills. The desktop app lists 100 popular ones to install.
 - **Agents & Commands**: specialist agent definitions in `.xerxes/agents/` & `.agents/`, and custom slash command templates in `.xerxes/commands/` (with `$ARGUMENTS` expansion).
 - **MCP & Plugins**: manage MCP servers (`/reload-mcp`) and workspace plugins (`/plugins`) directly from Desktop or TUI.
 - **Channels**: connect Slack from Desktop (**Settings → Hub & Slack**), or launch Telegram directly with `xerxes telegram --token "$TELEGRAM_BOT_TOKEN"`.

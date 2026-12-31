@@ -16,7 +16,7 @@ import { ModelSplitChipView, TaskModelsView } from '../src/desktop/renderer/Task
 import { ToolRegistry } from '../src/executors/toolRegistry.js'
 import { closeModelUsageLedger, ModelUsageLedger, openModelUsageLedger, recordModelUsage } from '../src/runtime/modelUsageLedger.js'
 import { withInMemoryDaemon } from './support/daemonHarness.js'
-import { withTempDir } from './support/tempWorkspace.js'
+import { withEnv, withTempDir } from './support/tempWorkspace.js'
 
 afterEach(() => closeModelUsageLedger())
 
@@ -51,7 +51,10 @@ test('session.usage reports the task model by model, where each ran, and the adv
   openModelUsageLedger(join(root, 'usage', 'model-usage.sqlite'))
   const profilesFile = join(root, 'profiles.json')
   await writeFile(profilesFile, JSON.stringify({ profiles: { 'bonsai-local': bonsai, openrouter } }))
-  await withInMemoryDaemon(async ({ client }) => {
+  // The report asks OpenRouter for a balance. Answer here, and keep this computer's own Claude and Codex sign-ins out of it.
+  const nativeFetch = globalThis.fetch, asked: string[] = []
+  globalThis.fetch = Object.assign(async (url: string | URL | Request) => { asked.push(String(url)); return new Response('{}', { status: 401 }) }, { preconnect: nativeFetch.preconnect }) as typeof globalThis.fetch
+  try { await withEnv({ XERXES_HOME: join(root, 'home'), CODEX_HOME: join(root, 'codex'), XERXES_CLAUDE_CODE_LOGIN: 'off', ANTHROPIC_AUTH_TOKEN: undefined, ANTHROPIC_OAUTH_TOKEN: undefined, CLAUDE_CODE_OAUTH_TOKEN: undefined }, () => withInMemoryDaemon(async ({ client }) => {
     await client.init('desktop-task')
     const sessionId = String(((await client.call('session.status')).session as Record<string, unknown>).id)
     recordModelUsage({ model: 'ternary-bonsai-2-27b', profile: 'bonsai-local', session: sessionId, role: 'worker', inputTokens: 20_000, outputTokens: 1_000 })
@@ -75,13 +78,15 @@ test('session.usage reports the task model by model, where each ran, and the adv
     expect(report.models?.find(r => r.model === 'ternary-bonsai-2-27b')?.local).toBe(true)
     expect(taskSplit(report.session!.models!)).toMatchObject({ localTokens: 21_000, cloudTokens: 2_000, unknownTokens: 100, advisorCalls: 1, bytesSent: 6_000 })
     expect(formatUsageText(report)).toContain('Advisor budget')
+    expect(asked.length).toBeGreaterThan(0)
+    expect([...new Set(asked.map(url => new URL(url).host))]).toEqual(['openrouter.ai'])
   }, {
     prefix: 'xerxes-task-usage-d-',
     serverOptions: {
       profileStore: new ProfileStore(profilesFile),
       modeSettings: { file: runtimeSettingsFile(join(root, 'daemon', 'config.json')), loaded: { advisor: { profile: 'openrouter', max_calls: 4, max_usd: 2 } }, env: {} },
     },
-  })
+  })) } finally { globalThis.fetch = nativeFetch }
 }, 'xerxes-task-usage-daemon-'))
 
 const hybridTask = taskModelsOf({

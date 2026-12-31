@@ -35,6 +35,12 @@ describe('Desktop CSS & design system fixes', () => {
     expect(atelierCss).toContain('.scm-branches :is(input,button):focus-visible{outline:2px solid var(--x-accent)')
   })
 
+  test('rows with buttons wrap them below the text instead of crushing it (Workspace over SSH)', () => {
+    // Three buttons beside the credentials text left it 51px wide: an 805px tall column of single words.
+    expect(layoutCss).toContain('& :is(.modal__main,.studio-sheet-content) .rowlist>.row:has(>.settings-row-actions){flex-wrap:wrap;&>.row__main{flex:1 1 220px}}')
+    expect(appCss).not.toMatch(/\.remote-providers__row\{[^}]*display:grid/)
+  })
+
   test('macOS traffic-light clearance works in focus mode and scales with --ui-zoom', () => {
     expectMarkupContainsAll(vibesCss, ['.atelier.atelier--focus:not(.app--no-traffic-lights) .chat__head.t3-topbar{padding-left:calc(84px / var(--ui-zoom, 1))}', '.atelier .t3-side__head{', 'padding:0 10px 0 calc(84px / var(--ui-zoom, 1))'])
     expectNone(vibesCss, ['.atelier .atelier--focus', 'padding:0 10px 0 74px'])

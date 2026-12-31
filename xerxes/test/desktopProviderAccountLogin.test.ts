@@ -50,7 +50,10 @@ test('Codex returns the callback page before closing its listener', async () => 
     fetchImplementation: async (_u, init) => { exchanges.push(String(init?.body ?? '')); return new Response(JSON.stringify({ access_token: 'local-access', refresh_token: 'local-refresh', expires_in: 3600, token_type: 'Bearer' })) },
   })
   expect(token.accessToken).toBe('local-access')
-  expect(await callbackResponse).toContain('Signed in to Xerxes')
+  const html = await callbackResponse
+  expect(html).toContain('Return to Xerxes')
+  expect(html).toContain('Check your ChatGPT sign-in status')
+  expect(html).not.toMatch(/signed in|local-test-code|local-access|local-refresh/i)
   expect(exchanges).toHaveLength(1); expect(exchanges[0]).toContain('local-test-code')
 })
 

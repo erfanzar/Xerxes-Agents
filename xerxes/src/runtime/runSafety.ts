@@ -27,6 +27,11 @@ const PATCH_REMOVES_FILE = /^(?:\*\*\*\s+(?:Delete File|Move to):|deleted file m
 export interface RunSafetyOptions {
   readonly outputFolder: string; readonly sandbox?: CommandSandbox
   readonly sandboxUnavailable?: string; readonly git?: boolean
+  readonly isolatedCheck?: boolean
+  readonly localAccess?: boolean
+  readonly lockfile?: (path: string) => boolean
+  /** Used only by isolated checks. Shared by the checks of one job, never by the owner's own builds. */
+  readonly cacheFolder?: string
 }
 export interface RunOutput { readonly path: string; readonly size: number; readonly modifiedAt: number }
 export interface RunSafetyPort {
@@ -118,12 +123,25 @@ export class RunSafety implements RunSafetyPort {
   readonly #writable = new Set<string>()
   readonly #tempFolder: string
   readonly #sandbox: CommandSandbox | undefined
+  readonly #isolatedCheck: boolean
+  readonly #localAccess: boolean
+  readonly #cacheFolder: string | undefined
+  readonly #lockfile: RunSafetyOptions['lockfile']
   #bound: BoundCommandSandbox | undefined
 
   private constructor(outputFolder: string, snapshot: InputSnapshot, tempFolder: string, options: RunSafetyOptions) {
     this.outputFolder = outputFolder
     this.#inputs = new Map(snapshot.files)
-    this.#protectedFolders = snapshot.protectedFolders
+    this.#isolatedCheck = options.isolatedCheck === true
+    this.#localAccess = options.localAccess === true
+    this.#cacheFolder = options.cacheFolder
+    this.#lockfile = options.lockfile
+    // Managed worktrees live *under* the common .git directory. That ancestor
+    // isn't a tool target inside this checkout. Keep every internal guard,
+    // including the checkout's own .git entry, and the canonical root check.
+    this.#protectedFolders = this.#isolatedCheck
+      ? snapshot.protectedFolders.filter(folder => !outputFolder.startsWith(folder + sep))
+      : snapshot.protectedFolders
     this.#complete = snapshot.complete
     this.#tracked = snapshot.tracked
     this.#untracked = snapshot.untracked
@@ -177,6 +195,15 @@ export class RunSafety implements RunSafetyPort {
 
   commandSandbox(): BoundCommandSandbox | undefined {
     if (!this.#sandbox) return undefined
+    if (this.#isolatedCheck) {
+      // Verification is stricter than a normal Auto command. The source is
+      // read-only, even for files the builder just created or was allowed to edit.
+      return (this.#bound ??= this.#sandbox.bind({
+        checkRoot: this.outputFolder, writable: [this.#tempFolder], readOnlyFolders: [],
+        readOnlyFiles: [], tempFolder: this.#tempFolder, ...(this.#localAccess ? { localAccess: true } : {}),
+        ...(this.#cacheFolder === undefined ? {} : { cacheFolder: this.#cacheFolder }), ...(this.#lockfile ? { lockfile: this.#lockfile } : {}),
+      }))
+    }
     return (this.#bound ??= this.#sandbox.bind({
       writable: [this.outputFolder, this.#tempFolder], readOnlyFolders: this.#protectedFolders,
       readOnlyFiles: [...this.#inputs.keys()], tempFolder: this.#tempFolder,
@@ -277,14 +304,17 @@ export class RunSafetyRegistry {
 
   constructor(find: () => ReturnType<typeof findCommandSandbox> = () => findCommandSandbox()) { this.#find = find }
 
-  forSession(sessionId: string, outputFolder: string): Promise<RunSafety> {
+  forSession(sessionId: string, outputFolder: string, scope?: 'worker', localAccess = false, cacheFolder?: string, lockfile?: (path: string) => boolean): Promise<RunSafety> {
+    const create = async () => {
+      const found = await (this.#sandbox ??= this.#find())
+      return RunSafety.start({ outputFolder, isolatedCheck: scope === 'worker', ...(scope === 'worker' && localAccess ? { localAccess } : {}), ...(scope === 'worker' && cacheFolder !== undefined ? { cacheFolder } : {}), ...(scope === 'worker' && lockfile ? { lockfile } : {}), ...(found.sandbox ? { sandbox: found.sandbox } : { sandboxUnavailable: found.reason }) })
+    }
+    // Ephemeral agents own and dispose their snapshot; never cache it here.
+    if (scope === 'worker') return create()
     const key = `${sessionId}\0${outputFolder}`
     let run = this.#runs.get(key)
     if (!run) {
-      run = (async () => {
-        const found = await (this.#sandbox ??= this.#find())
-        return RunSafety.start({ outputFolder, ...(found.sandbox ? { sandbox: found.sandbox } : { sandboxUnavailable: found.reason }) })
-      })()
+      run = create()
       this.#runs.set(key, run)
       run.catch(() => this.#runs.delete(key))
     }

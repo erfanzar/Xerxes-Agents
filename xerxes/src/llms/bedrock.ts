@@ -3,7 +3,7 @@
 
 import type { BedrockRuntimeClient as BedrockRuntimeClientType, ConverseStreamCommand as ConverseStreamCommandType } from '@aws-sdk/client-bedrock-runtime'
 import { screenshotParts } from '../context/screenshotSuperseder.js'
-import { ProviderError } from '../core/errors.js'
+import { ProviderError, StreamTruncatedError } from '../core/errors.js'
 import { asRecord, errorMessage, finiteNumber, optionalString } from '../core/parse.js'
 import { deterministicToolCallId } from '../streaming/toolCallIds.js'
 import { messageText, type ContentPart, type MessageContent } from '../types/messages.js'
@@ -411,7 +411,7 @@ export class BedrockConverseClient implements LlmClient {
       if (signal?.aborted) throw new ProviderError(PROVIDER_LABEL, 'request was aborted')
       throw bedrockHttpError(error)
     }
-    if (!receivedStop) throw new ProviderError(PROVIDER_LABEL, 'Bedrock stream ended without a stop reason')
+    if (!receivedStop) throw new StreamTruncatedError(PROVIDER_LABEL, 'Bedrock stream ended without a stop reason')
     if (!emitted && pending.size) yield { toolCalls: flushPendingCalls(pending) }
   }
 }

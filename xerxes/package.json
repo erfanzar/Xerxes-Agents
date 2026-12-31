@@ -1,6 +1,6 @@
 {
   "name": "@xerxes/runtime",
-  "version": "0.10.8",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "Bun-native TypeScript runtime for Xerxes.",
@@ -54,6 +54,8 @@
     "@opentui/react": "0.4.3",
     "@smithy/node-http-handler": "4.7.3",
     "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-unicode11": "0.9.0",
+    "@xterm/addon-webgl": "0.19.0",
     "@xterm/xterm": "6.0.0",
     "fast-png": "^8.0.0",
     "jpeg-js": "^0.4.4",

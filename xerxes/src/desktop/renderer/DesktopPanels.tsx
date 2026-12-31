@@ -1,8 +1,10 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { firedTimerEnd } from '../../client/firedTimers.js'
 import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { moveMenuFocus } from '../../client/menuNavigation.js'
+import { HooksPanel } from './HooksPanel.js'
 import { activeAcpConfigOptionLabel, activeAcpModeLabel, activeAcpModelKnown, activeAcpThoughtLevelLabel, extraAcpConfigOptions, groupAcpConfigSelectOptions, isAcpConfigOptionEnabled, isExternalAcpBinding, transportBadgeLabel } from './AcpRuntimePicker.js'
 import { ActionDialog } from './ActionDialog.js'
 import { AgentOrb } from './AgentOrb.js'
@@ -29,9 +31,13 @@ import { MonitorsDisclosure } from './Monitors.js'
 import { OutputsPanel } from './OutputsPanel.js'
 import { pageIsInactive, subscribePerfPaused } from './pageVisibility.js'
 import { PanelEmpty as Empty, PanelFeedback as Feedback, useDesktopRequest } from './panelPrimitives.js'
+import { isVscodeHost } from './host.js'
+import { PluginsLibrary } from './PluginsLibrary.js'
+import type { Destination } from './pluginLibrary.js'
 import { ArtifactsSection, SubagentsSection } from './RailSections.js'
 import { railFitOf, tabKey, type RailFit, type RailPanel, type RailTab } from './railTabs.js'
 import { RemoteProviders } from './RemoteProviders.js'
+import { ActionMenu } from './ActionMenu.js'
 import { TaskViewList, XERXES_SURFACES } from './RightPanelLauncher.js'
 import { RunHistory, type RunHistoryPage } from './RunHistory.js'
 import { isMacPlatform } from './runModeView.js'
@@ -62,10 +68,14 @@ export type DesktopPanel =
   | 'activity' | 'files' | 'review' | 'terminal' | 'background' | 'browser' | 'usage' | 'outputs' | 'workspace' | 'snapshots' | null
 export type DesktopPageName = 'agents' | 'xerxes' | 'extensions' | 'artifacts' | 'schedules'
 export const PAGE_TITLES: Readonly<Record<DesktopPageName, string>> = {
-  agents: 'Agents', xerxes: 'Superagent', extensions: 'Skills & tools', artifacts: 'Artifacts', schedules: 'Scheduled jobs',
+  agents: 'Agents', xerxes: 'Superagent', extensions: 'Plugins', artifacts: 'Artifacts', schedules: 'Scheduled jobs',
 }
-export function desktopPageTitle(page: DesktopPageName, snap: Snapshot): string {
-  return page === 'extensions' && isExternalAcpBinding(snap.acpBinding) ? 'Customize' : PAGE_TITLES[page]
+function hasPluginsLibrary(snap: Pick<Snapshot, 'storageScope'>): boolean {
+  return !isVscodeHost() && !snap.storageScope?.startsWith('ssh:')
+}
+export function desktopPageTitle(page: DesktopPageName, snap: Pick<Snapshot, 'acpBinding' | 'storageScope'>): string {
+  if (page !== 'extensions') return PAGE_TITLES[page]
+  return isExternalAcpBinding(snap.acpBinding) ? 'Customize' : hasPluginsLibrary(snap) ? 'Plugins' : 'Skills & tools'
 }
 const PAGE_NOTES: Readonly<Record<Exclude<DesktopPageName, 'xerxes'>, string>> = {
   agents: 'Give an agent a role and reuse its instructions across conversations.',
@@ -118,7 +128,30 @@ export function DesktopPage({ panel, snap }: { panel: Exclude<DesktopPageName, '
   )
 }
 
-export function RailAddMenu({ onPick, hideSwarm = false, defaultOpen = false, current }: { current?: RailPanel; onPick: (panel: RailPanel) => void; hideSwarm?: boolean; defaultOpen?: boolean }): ReactElement {
+/** The views people reach for while a thread runs. They keep a fixed place in the work sheet; the rest live under More. */
+export const WORK_VIEWS: readonly { readonly panel: RailPanel; readonly label: string }[] = [
+  { panel: 'review', label: 'Changes' }, { panel: 'files', label: 'Files' }, { panel: 'terminal', label: 'Terminal' },
+  { panel: 'browser', label: 'Browser' }, { panel: 'subagents', label: 'Agents' }, { panel: 'activity', label: 'Activity' },
+]
+const isWorkView = (tab: RailTab): boolean => !tab.item && WORK_VIEWS.some(view => view.panel === tab.panel)
+function workViewCount(panel: RailPanel, snap: Snapshot): string {
+  if (panel === 'review') return snap.changes.length > 0 ? String(snap.changes.length) : ''
+  if (panel !== 'subagents') return ''
+  const rows = activityFleetRows(snap.fleet, snap.blocks)
+  return rows.length > 0 ? String(rows.length) : ''
+}
+
+export function WorkViewLinks({ snap, onPick }: { snap: Snapshot; onPick: (panel: RailPanel) => void }): ReactElement {
+  return <div className="work-links" role="group" aria-label="Open a view">
+    {WORK_VIEWS.map(view => {
+      const count = workViewCount(view.panel, snap)
+      return <button key={view.panel} type="button" className="work-links__item" onClick={() => onPick(view.panel)}>{view.label}{count && <span className="work-count">{count}</span>}</button>
+    })}
+    <RailAddMenu onPick={onPick} hideSwarm={!showsImmortalsForSession(snap)} />
+  </div>
+}
+
+export function RailAddMenu({ onPick, hideSwarm = false, defaultOpen = false, current, label = 'Views', hideWorkViews = false }: { label?: string; hideWorkViews?: boolean; current?: RailPanel; onPick: (panel: RailPanel) => void; hideSwarm?: boolean; defaultOpen?: boolean }): ReactElement {
   const [open, setOpen] = useState(defaultOpen)
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -132,12 +165,12 @@ export function RailAddMenu({ onPick, hideSwarm = false, defaultOpen = false, cu
     window.addEventListener('keydown', escape, true)
     return () => { document.removeEventListener('mousedown', away); window.removeEventListener('keydown', escape, true) }
   }, [open])
-  const items = hideSwarm ? XERXES_SURFACES.filter(item => item.panel !== 'swarm') : XERXES_SURFACES
+  const items = XERXES_SURFACES.filter(item => !(hideSwarm && item.panel === 'swarm') && !(hideWorkViews && WORK_VIEWS.some(view => view.panel === item.panel)))
   return (
     <div className="rail-add" ref={root} onKeyDown={e => { if (open) moveMenuFocus(e, e.currentTarget) }}
       onBlur={e => { if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) setOpen(false) }}>
       <button ref={trigger} type="button" className="rail-add__trigger" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(v => !v)}>
-        Views <T3Icon name="chevronDown" size={12} />
+        {label} <T3Icon name="chevronDown" size={12} />
       </button>
       {open && (
         <div className="rail-add__menu" role="menu" aria-label="Views">
@@ -161,17 +194,18 @@ function renderSharedPanel(panel: DesktopPanel, snap: Snapshot, activityDetails:
   }
 }
 
-export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded = false, fullWidth = false, toggleFilesExpanded, setExpanded, reviewPath = '', onReviewPreviewChange, filesTarget, artifactTarget, tabs, activeKey, onSelectTab, onCloseTab, onRetitle }: {
+export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded = false, fullWidth = false, toggleFilesExpanded, setExpanded, reviewTarget, onReviewPreviewChange, filesTarget, artifactTarget, tabs, activeKey, onSelectTab, onCloseTab, onRetitle }: {
   tabs?: readonly RailTab[]; activeKey?: string; onSelectTab?: (key: string) => void; onCloseTab?: (key: string) => void; onRetitle?: (key: string, title: string) => void
   filesTarget?: { readonly path: string; readonly count: number }; artifactTarget?: { readonly id: string; readonly count: number }
   panel: RailPanel; snap: Snapshot; close: () => void; activityDetails: ReactNode; filesExpanded?: boolean; toggleFilesExpanded?: () => void
-  fullWidth?: boolean; setExpanded?: (value: boolean) => void; reviewPath?: string; onReviewPreviewChange?: (open: boolean) => void
+  fullWidth?: boolean; setExpanded?: (value: boolean) => void; reviewTarget?: { readonly path: string; readonly count: number }; onReviewPreviewChange?: (open: boolean) => void
 }): ReactElement {
   const open = useDesktopNavigation(), vibes = useVibesStyle(), wide = filesExpanded || !toggleFilesExpanded
-  const shownTabs: readonly RailTab[] = tabs && tabs.length ? tabs : [{ panel }], currentKey = activeKey ?? panel
+  const openTabs: readonly RailTab[] = tabs && tabs.length ? tabs : [{ panel }], currentKey = activeKey ?? panel
+  const shownTabs: readonly RailTab[] = vibes ? [...WORK_VIEWS.map(view => ({ panel: view.panel })), ...openTabs.filter(tab => !isWorkView(tab))] : openTabs
   const activeTab = shownTabs.find(tab => tabKey(tab) === currentKey), item = activeTab?.item
   const expandLabel = filesExpanded ? 'Restore conversation' : `Expand ${activeTab?.title || railTabName(panel)}`
-  const strip = useRef<HTMLElement>(null), returnToTab = useRef(false), aside = useRef<HTMLElement>(null), [fit, setFit] = useState<RailFit>('wide')
+  const strip = useRef<HTMLElement>(null), returnToTab = useRef(false), aside = useRef<HTMLElement>(null), [actionSlot, setActionSlot] = useState<HTMLElement | null>(null), [fit, setFit] = useState<RailFit>('wide')
   const closeTab = (key: string): void => { returnToTab.current = Boolean(onCloseTab && shownTabs.length > 1); if (onCloseTab) onCloseTab(key); else close() }
   useEffect(() => {
     const active = strip.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
@@ -191,25 +225,27 @@ export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded
     <aside ref={aside} data-fit={fit} className={`desktop-rail studio-sheet${panel === 'review' ? ` desktop-rail--git${wide ? ' desktop-rail--review' : ''}` : panel === 'terminal' ? ' desktop-rail--terminal' : ''}`} aria-label="Task context">
       <header>
         {fullWidth && <button type="button" className="workspace-page-nav__back" aria-label="Back to conversation" onClick={close}><span aria-hidden="true">←</span> Back to conversation</button>}
-        <nav ref={strip} className="desktop-rail__tabs" role="tablist" aria-label="Open views" onKeyDown={e => {
+        <nav ref={strip} className="desktop-rail__tabs" data-extra={shownTabs.some(tab => !(vibes && isWorkView(tab))) || undefined} role="tablist" aria-label="Open views" onKeyDown={e => {
           const isTab = (e.target as HTMLElement | null)?.getAttribute('role') === 'tab'
-          if (e.key === 'Delete' && onCloseTab && isTab) { e.preventDefault(); closeTab(currentKey); return }
+          if (e.key === 'Delete' && onCloseTab && isTab && !(vibes && activeTab && isWorkView(activeTab))) { e.preventDefault(); closeTab(currentKey); return }
           if (shownTabs.length < 2 || !isTab) return
-          moveTabKey(e, shownTabs.map(tabKey), currentKey, nextKey => { const p = shownTabs.find(t => tabKey(t) === nextKey); if (p) { if (onSelectTab) onSelectTab(nextKey); else open(p.panel) } })
+          moveTabKey(e, shownTabs.map(tabKey), currentKey, nextKey => { const p = shownTabs.find(t => tabKey(t) === nextKey); if (p) { if (onSelectTab && openTabs.some(t => tabKey(t) === nextKey)) onSelectTab(nextKey); else open(p.panel) } })
         }}>
           {shownTabs.map(tab => {
-            const key = tabKey(tab), name = tab.title || railTabName(tab.panel), selected = key === currentKey, isItemTab = Boolean(tab.item), hasLabel = selected || isItemTab || fit !== 'narrow'
+            const fixed = vibes && isWorkView(tab), count = fixed ? workViewCount(tab.panel, snap) : ''
+            const key = tabKey(tab), name = tab.title || (fixed ? WORK_VIEWS.find(view => view.panel === tab.panel)!.label : railTabName(tab.panel)), selected = key === currentKey, isItemTab = Boolean(tab.item), hasLabel = selected || isItemTab || fit !== 'narrow'
             return (
-              <div key={key} className="desktop-rail__tab" data-selected={selected || undefined} data-item-tab={isItemTab ? 'true' : undefined} data-has-label={hasLabel ? 'true' : undefined}>
-                <button role="tab" aria-selected={selected} className="desktop-rail__tabmain" tabIndex={selected ? 0 : -1} aria-label={name} title={name} onClick={() => { if (onSelectTab) onSelectTab(key); else open(tab.panel) }} onAuxClick={e => { if (e.button === 1) { e.preventDefault(); if (onCloseTab) onCloseTab(key); else close() } }}>
-                  {vibes ? <T3Icon name={railT3IconOf(tab.panel)} size={15} /> : <Icon name={railIconOf(tab.panel, vibes)} size={14} />}<span className="desktop-rail__tablabel">{name}</span>
+              <div key={key} className="desktop-rail__tab" data-selected={selected || undefined} data-fixed={fixed ? 'true' : undefined} data-item-tab={isItemTab ? 'true' : undefined} data-has-label={hasLabel ? 'true' : undefined}>
+                <button role="tab" aria-selected={selected} className="desktop-rail__tabmain" tabIndex={selected ? 0 : -1} aria-label={name} title={name} onClick={() => { if (onSelectTab && openTabs.some(t => tabKey(t) === key)) onSelectTab(key); else open(tab.panel) }} onAuxClick={e => { if (e.button === 1 && !fixed) { e.preventDefault(); if (onCloseTab) onCloseTab(key); else close() } }}>
+                  {fixed ? null : vibes ? <T3Icon name={railT3IconOf(tab.panel)} size={15} /> : <Icon name={railIconOf(tab.panel, vibes)} size={14} />}<span className="desktop-rail__tablabel">{name}</span>{count && <span className="work-count">{count}</span>}
                 </button>
-                <button type="button" className="desktop-rail__tabclose" aria-label={`Close ${name}`} title={`Close ${name}`} onClick={() => closeTab(key)}>{vibes ? <T3Icon name="close" size={11} /> : <Icon name="close" size={10} />}</button>
+                {!fixed && <button type="button" className="desktop-rail__tabclose" aria-label={`Close ${name}`} title={`Close ${name}`} onClick={() => closeTab(key)}>{vibes ? <T3Icon name="close" size={11} /> : <Icon name="close" size={10} />}</button>}
               </div>
             )
           })}
         </nav>
-        <RailAddMenu current={panel} onPick={v => open(v)} hideSwarm={!showsImmortalsForSession(snap)} />
+        <RailAddMenu current={panel} label={vibes ? 'More' : 'Views'} hideWorkViews={vibes} onPick={v => open(v)} hideSwarm={!showsImmortalsForSession(snap)} />
+        {vibes && <span className="work-commit-slot" ref={setActionSlot} />}
         {toggleFilesExpanded && <button type="button" aria-label={expandLabel} title={expandLabel} aria-pressed={filesExpanded} onClick={toggleFilesExpanded}>{vibes ? <T3Icon name={filesExpanded ? 'minimize' : 'maximize'} size={14} /> : <Icon name={filesExpanded ? 'collapse' : 'expand'} size={15} />}</button>}
         <button type="button" aria-label="Close task context" onClick={close}>{vibes ? <T3Icon name="close" size={14} /> : <Icon name="close" size={13} />}</button>
       </header>
@@ -219,7 +255,7 @@ export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded
         {panel === 'swarm' && <SwarmBoard snap={snap} />}
         {panel === 'docs' && <ArtifactsSection key={snap.currentId} sessionKey={snap.sessionKey} sessionId={snap.currentId} online={snap.connection === 'online'} {...(item ? { target: { id: item, count: artifactTarget?.count ?? 0 }, onTitle: (t: string) => onRetitle?.(currentKey, t), onBack: () => open('docs') } : {})} />}
         {panel === 'files' && <FilesPanel snap={snap} close={close} changes={snap.changes} onOpen={p => open('files', p)} {...(item ? { target: { path: item, count: 0 } } : filesTarget ? { target: filesTarget } : {})} />}
-        {panel === 'review' && <GitPanel snap={snap} initialPath={reviewPath} {...(onReviewPreviewChange ? { onPreviewChange: onReviewPreviewChange } : {})} onSnapshots={() => open('snapshots')} onReviewSent={() => { setExpanded?.(false); open('activity') }} />}
+        {panel === 'review' && <GitPanel snap={snap} initialPath={reviewTarget?.path ?? ''} initialRequest={reviewTarget?.count ?? 0} actionSlot={actionSlot} {...(onReviewPreviewChange ? { onPreviewChange: onReviewPreviewChange } : {})} onSnapshots={() => open('snapshots')} onReviewSent={() => { setExpanded?.(false); open('activity') }} />}
       </div>
     </aside>
   )
@@ -238,7 +274,7 @@ export function DesktopSheet({ panel, snap, close, activityDetails, target, onBa
   }, [])
   const names: Record<Exclude<DesktopPanel, null>, string> = {
     subagents: 'Subagents', swarm: 'Immortals Board', btw: 'Side question', docs: 'Artifacts', artifacts: 'Artifacts',
-    agents: 'Specialists', xerxes: 'Superagent', extensions: isExternalAcpBinding(snap.acpBinding) ? 'Customize' : 'Skills & tools',
+    agents: 'Specialists', xerxes: 'Superagent', extensions: desktopPageTitle('extensions', snap),
     schedules: 'Scheduled jobs', activity: 'Activity', files: 'Project files', review: 'Git', terminal: 'Terminal',
     usage: 'Usage', outputs: 'Outputs', workspace: 'Workspace', snapshots: 'Snapshots', background: 'Background', browser: 'Browser',
   }
@@ -607,41 +643,51 @@ export function PluginSetup({ path, setPath, busy, offline, browse, create, inst
 function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
   const open = useDesktopNavigation()
   const request = useDesktopRequest(snap.sessionKey)
-  const [catalog, setCatalog] = useState<RpcRecord | null>(null), [tab, setTab] = useState<'skills' | 'tools' | 'plugins' | 'learned'>(snap.learningOpen ? 'learned' : 'skills')
+  const library = hasPluginsLibrary(snap)
+  const [catalog, setCatalog] = useState<RpcRecord | null>(null), [tab, setTab] = useState<'skills' | 'tools' | 'plugins' | 'hooks' | 'learned' | 'library'>(snap.learningOpen ? 'learned' : library ? 'library' : 'skills')
   const [detail, setDetail] = useState(''), [needle, setNeedle] = useState(''), [selectedRecord, setSelectedRecord] = useState<RpcRecord | null>(null), [path, setPath] = useState('')
   const [plugins, setPlugins] = useState<RpcRecord[] | null>(null), [inspected, setInspected] = useState(''), [confirmUninstall, setConfirmUninstall] = useState('')
   const [trustReview, setTrustReview] = useState<readonly string[] | null>(null), [trustSummary, setTrustSummary] = useState('')
   const [secretDrafts, setSecretDrafts] = useState<Record<string, { secret: string; value: string }>>({})
   const catalogSearch = useRef<HTMLInputElement>(null)
   useEffect(() => { if (snap.learningOpen) { setSelectedRecord(null); setTab('learned') } }, [snap.learningOpenRevision])
-  useEffect(() => { void request.run(async () => { const r = await request.call('capabilities.list'); if (request.alive.current) setCatalog(r) }) }, [])
-  const loadPlugins = async () => { const r = await request.call('slash', { command: '/plugins list' }); if (request.alive.current) setPlugins(records(r.inventory)) }
+  useEffect(() => {
+    if (snap.connection === 'online') void request.run(async () => { const r = await request.call('capabilities.list'); if (request.alive.current) setCatalog(r) })
+  }, [snap.connection])
+  const loadPlugins = async () => { const r = await request.call('slash', { command: '/plugins list', quiet: true }); if (request.alive.current) setPlugins(records(r.inventory)) }
   useEffect(() => { if (tab === 'plugins') void request.run(loadPlugins) }, [tab])
   let list: RpcRecord[] = [], catalogError = ''
-  try { list = catalog && tab !== 'plugins' && tab !== 'learned' ? records(catalog[tab] ?? []) : [] } catch (f) { catalogError = desktopError(f) }
+  try { list = catalog && tab !== 'plugins' && tab !== 'learned' && tab !== 'hooks' ? records(catalog[tab === 'library' ? 'skills' : tab] ?? []) : [] } catch (f) { catalogError = desktopError(f) }
   const filter = needle.trim().toLowerCase()
   const matches = filter ? list.filter(r => [text(r.name), text(r.description), text(r.source)].join(' ').toLowerCase().includes(filter)) : list
   const available = plugins ?? []
   const visiblePlugins = filter ? available.filter(p => [text(p.name), text(p.description)].join(' ').toLowerCase().includes(filter)) : available
   const skillCount = (() => { try { return catalog ? records(catalog.skills).length : null } catch { return null } })()
-  return (
-    <div className={'studio-form catalog-form' + (tab === 'plugins' || tab === 'learned' ? ' catalog-form--plugins' : '')}>
+  const navigate = (target: Destination | 'library') => {
+    if (target === 'mcp' || target === 'google') { store.openSettings('mcp'); return }
+    if (target === 'creator') { open(null); store.startCreatorMode(); return }
+    setTab(target); setInspected(''); setConfirmUninstall(''); setSecretDrafts({}); setDetail(''); setSelectedRecord(null); setNeedle(''); setTrustReview(null); setTrustSummary('')
+    if (target === 'learned') store.openLearning()
+  }
+  const reader = selectedRecord && <CapabilityReader row={selectedRecord} sessionKey={snap.sessionKey} onClose={() => setSelectedRecord(null)} {...(tab !== 'tools' ? { onUse: () => { window.dispatchEvent(new CustomEvent('xerxes:insert-command', { detail: '/skill ' + text(selectedRecord.name) })); open(null) } } : {})} />
+  return <>
+    {library && <PluginsLibrary snap={snap} skills={list} onNavigate={navigate} onSkill={setSelectedRecord} onSkillsChanged={() => void request.run(async () => { const r = await request.call('capabilities.list'); if (request.alive.current) setCatalog(r) })} hidden={tab !== 'library'} />}
+    {tab !== 'library' && (
+    <div className={'studio-form catalog-form' + (tab === 'plugins' || tab === 'learned' || tab === 'hooks' ? ' catalog-form--plugins' : '')}>
       <WorkspaceHeading title="Skills & tools" description={PAGE_NOTES.extensions}>
-        {tab !== 'learned' && <button type="button" className="btn" onClick={() => { open(null); store.openSettings('mcp') }}><T3Icon name="server" />Manage MCP servers</button>}
+        {library && <button type="button" className="btn" onClick={() => navigate('library')}><T3Icon name="arrowLeft" />Back to Plugins</button>}
+        {tab !== 'learned' && <button type="button" className="btn" onClick={() => navigate('mcp')}><T3Icon name="server" />Manage MCP servers</button>}
       </WorkspaceHeading>
       {catalogError && <p className="studio-error" role="alert">This runtime returned a {tab} catalog this app build does not understand. {catalogError}</p>}
       <div className="studio-tabs catalog-tabs" role="group" aria-label="Catalog views">
-        {([['skills', 'Skills'], ['tools', 'Tools'], ['plugins', 'Plugins'], ['learned', 'Learned']] as const).map(([name, label]) => (
-          <button type="button" className={name === tab ? 'is-selected' : ''} key={name} aria-pressed={name === tab} onClick={() => {
-            setTab(name); setInspected(''); setConfirmUninstall(''); setSecretDrafts({}); setDetail(''); setSelectedRecord(null); setNeedle(''); setTrustReview(null); setTrustSummary('')
-            if (name === 'learned') store.openLearning()
-          }}>
+        {([['skills', 'Skills'], ['tools', 'Tools'], ['plugins', 'Plugins'], ['hooks', 'Hooks'], ['learned', 'Learned']] as const).map(([name, label]) => (
+          <button type="button" className={name === tab ? 'is-selected' : ''} key={name} aria-pressed={name === tab} onClick={() => navigate(name)}>
             {label}{name === 'skills' && skillCount !== null && <span className="catalog-count"> {skillCount}</span>}{name === 'learned' && <LearnedBadge snap={snap} />}
           </button>
         ))}
       </div>
-      {tab !== 'learned' && tab !== 'plugins' && <Feedback {...request} />}
-      {tab === 'learned' ? <LearnedPanel snap={snap} /> : tab === 'plugins' ? (
+      {tab !== 'learned' && tab !== 'plugins' && tab !== 'hooks' && <Feedback {...request} />}
+      {tab === 'learned' ? <LearnedPanel snap={snap} /> : tab === 'hooks' ? <HooksPanel snap={snap} /> : tab === 'plugins' ? (
         <>
           <PluginSetup path={path} setPath={setPath} busy={request.busy} offline={snap.connection !== 'online'}
             {...(!snap.storageScope?.startsWith('ssh:') && typeof window !== 'undefined' && window.xerxes?.pickFiles ? {
@@ -654,7 +700,7 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
             } : {})}
             create={() => { open(null); store.startCreatorMode() }}
             install={() => void request.run(async () => {
-              setDetail(''); const r = await request.call('slash', { command: '/plugins install ' + pluginArgument(path) })
+              setDetail(''); const r = await request.call('slash', { command: '/plugins install ' + pluginArgument(path), quiet: true })
               if (!request.alive.current) return
               setDetail(text(r.output) || 'Plugin installed.'); await loadPlugins()
             })} />
@@ -671,7 +717,7 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
               const name = text(plugin.name), expanded = inspected === name, secrets = pluginSecretNames(plugin)
               const status = text(plugin.loadError) ? 'Failed to load' : plugin.trusted === false ? 'Untrusted' : plugin.enabled === false ? 'Disabled' : plugin.stale === true ? 'Reload available' : 'Registered'
               const update = (op: 'enable' | 'disable' | 'reload' | 'uninstall') => void request.run(async () => {
-                setDetail(''); const r = await request.call('slash', { command: '/plugins ' + op + ' ' + pluginArgument(name) })
+                setDetail(''); const r = await request.call('slash', { command: '/plugins ' + op + ' ' + pluginArgument(name), quiet: true })
                 if (!request.alive.current) return
                 setDetail(text(r.output))
                 if (op === 'uninstall') { setConfirmUninstall(''); setInspected(''); setSecretDrafts({}) }
@@ -741,7 +787,7 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
             <ActionDialog title={`Trust ${trustReview.length} skills?`} confirmLabel="Trust reviewed skills" busyLabel="Scanning and trusting…" busy={request.busy} onCancel={() => setTrustReview(null)} onConfirm={() => {
               const names = trustReview
               void request.run(async () => {
-                const res = await trustAllSkills(names, async n => request.call('slash', { command: '/skills trust ' + pluginArgument(n) }))
+                const res = await trustAllSkills(names, async n => request.call('slash', { command: '/skills trust ' + pluginArgument(n), quiet: true }))
                 if (request.alive.current) { setTrustSummary(`Trusted ${res.trusted.length} of ${names.length} skills.${res.failed.length ? ' Failed: ' + res.failed.map(r => `${r.name} (${r.error})`).join('; ') : ''}`); setTrustReview(null) }
               })
             }}>
@@ -753,11 +799,12 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
           {catalog && !list.length && <Empty>No {tab} are available in this session.</Empty>}
           {matches.length > 0 && <CapabilityGrid key={tab} rows={matches} tools={tab === 'tools'} onPick={setSelectedRecord} />}
           {list.length > 0 && !matches.length && <Empty><span role="status">No matching {tab}.</span><button type="button" className="btn btn--ghost" onClick={() => { setNeedle(''); catalogSearch.current?.focus() }}>Clear search</button></Empty>}
-          {selectedRecord && <CapabilityReader row={selectedRecord} sessionKey={snap.sessionKey} onClose={() => setSelectedRecord(null)} {...(tab === 'skills' ? { onUse: () => { window.dispatchEvent(new CustomEvent('xerxes:insert-command', { detail: '/skill ' + text(selectedRecord.name) })); open(null) } } : {})} />}
         </>
       )}
     </div>
-  )
+    )}
+    {reader}
+  </>
 }
 
 export function scheduleOptions(current: string) {
@@ -856,9 +903,11 @@ function SchedulesPanel({ snap }: { snap: Snapshot }): ReactElement {
                   }}>Run now</button>
                   {text(job.schedule) && <button type="button" disabled={request.busy} onClick={() => { setEditing(job); setShowTiming(true); setPrompt(text(job.prompt)); setSchedule(text(job.schedule)); setTimezone(text(job.timezone)); setPreview(''); setCreating(true) }}>Edit</button>}
                   <button type="button" disabled={request.busy} onClick={() => void request.run(async () => { await request.call(job.paused ? 'schedule.resume' : 'schedule.pause', { schedule_id: job.id }); await load() })}>{job.paused ? 'Resume' : 'Pause'}</button>
-                  <button type="button" disabled={request.busy} onClick={() => void loadHistory(job)}>History</button>
-                  <button type="button" disabled={request.busy} onClick={() => setDeliverySchedule(text(job.id))}>Deliveries</button>
-                  <button type="button" className="schedule-row__remove" disabled={request.busy} onClick={() => setPendingRemoval(text(job.id))}>Remove</button>
+                  <ActionMenu label="More" name={`Actions for ${text(job.name) || text(job.prompt)}`} disabled={request.busy} items={[
+                    { id: 'history', label: 'History', onSelect: () => void loadHistory(job) },
+                    { id: 'deliveries', label: 'Deliveries', onSelect: () => setDeliverySchedule(text(job.id)) },
+                    { id: 'remove', label: 'Remove', danger: true, onSelect: () => setPendingRemoval(text(job.id)) },
+                  ]} />
                   {pendingRemoval === text(job.id) && (
                     <div className="schedule-confirmation" role="group" aria-label="Confirm schedule removal">
                       <p>Remove this schedule? Running work and retained history are kept.</p>
@@ -886,7 +935,7 @@ export function BackgroundActivity({ rows, renderRow }: { rows: readonly RpcReco
   return (
     <>
       {current.length > 0 && <details className="activity-group-fold" open><summary><Icon name="chevron" size={12} />Running <span>{current.length}</span></summary><div className="activity-group-fold__rows" role="region" aria-label="Running background tasks">{current.map(renderRow)}</div></details>}
-      {finished.length > 0 && <details className="activity-group-fold" open={current.length === 0 || finished.length <= RECENT_ACTIVITY}><summary><Icon name="chevron" size={12} />Finished <span>{finished.length}{failures ? ` · ${failures} failed` : ''}</span></summary><div className="activity-group-fold__rows" role="region" aria-label="Finished background tasks" tabIndex={0}>{finished.map(renderRow)}</div></details>}
+      {finished.length > 0 && <details className="activity-group-fold" open={finished.length <= RECENT_ACTIVITY}><summary><Icon name="chevron" size={12} />Finished <span>{finished.length}{failures ? ` · ${failures} failed` : ''}</span></summary><div className="activity-group-fold__rows" role="region" aria-label="Finished background tasks" tabIndex={0}>{finished.map(renderRow)}</div></details>}
     </>
   )
 }
@@ -980,7 +1029,8 @@ export function ActivityPanel({ snap, backgroundOnly = false }: { snap: Snapshot
       if (timer) clearTimeout(timer)
       let hasRunning = false
       const fetchRows = async () => {
-        const next = records((await request.call('background.activity')).rows)
+        const now = Date.now()
+        const next = records((await request.call('background.activity')).rows).map(row => { const endedAt = firedTimerEnd(row, now); return endedAt === undefined ? row : { ...row, state: 'completed', endedAt } })
         hasRunning = next.some(r => r.state === 'running' || r.state === 'watching' || r.state === 'scheduled')
         const nextJson = JSON.stringify(next)
         if (active && (nextJson !== lastJson || !silent)) { lastJson = nextJson; setRows(next); setLoaded(true) }
@@ -1029,7 +1079,7 @@ export function ActivityPanel({ snap, backgroundOnly = false }: { snap: Snapshot
     <div className="studio-form activity-panel">
       <Feedback {...request} />
       {displayRows.length > 0 && <section className="railcard activity-tasks" aria-label="Background tasks"><BackgroundActivity rows={displayRows} renderRow={renderRow} /></section>}
-      {loaded && !displayRows.length && !snap.fleet.length && !snap.changes.length && (
+      {loaded && !displayRows.length && !snap.fleet.length && !snap.changes.length && !snap.factory?.run && (
         <div className="activity-idle" role="status"><T3Icon name="activity" size={20} /><strong>{snap.turnActive ? 'Working on your request' : 'No active work'}</strong><p>{snap.turnActive ? 'Tools and background jobs appear here as they start.' : 'Agents and background jobs appear here when they run.'}</p></div>
       )}
       <details className="railcard rail-drawer">

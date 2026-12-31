@@ -462,6 +462,30 @@ export function AntigravityLoginDialog({ open, onClose, onSuccess }: Antigravity
   )
 }
 
+/** The thread points at a folder that is gone. Retrying cannot help, so ask where it went. */
+export function MissingFolderBanner({ cwd }: { readonly cwd: string }): ReactElement {
+  const [busy, setBusy] = useState(false), [error, setError] = useState('')
+  const name = cwd.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || cwd
+  const find = async (): Promise<void> => {
+    setBusy(true); setError('')
+    setError(await store.locateFolder()); setBusy(false)
+  }
+  return <div className="acp-banner acp-banner--error" role="alert">
+    <div className="acp-banner__head">
+      <span className="acp-banner__icon" aria-hidden="true"><Icon name="warning" size={14} /></span>
+      <span className="acp-banner__text acp-banner__text--wrap">
+        <span>The folder <strong>{name}</strong> is missing. It may have been renamed or moved.</span>
+        <span className="acp-banner__path">{cwd}</span>
+        {error && <span className="acp-banner__error">{error}</span>}
+      </span>
+    </div>
+    {store.canLocateFolder() && <div className="acp-banner__actions">
+      <button type="button" className="acp-banner__switch acp-banner__switch--primary" disabled={busy} onClick={() => void find()}>{busy ? 'Moving…' : 'Find folder…'}</button>
+      <span className="acp-banner__note">Every thread from this folder moves with it</span>
+    </div>}
+  </div>
+}
+
 export function AcpActiveBanner({ snap, onDisconnect, onRetry, onReconnect, onDismissError }: AcpActiveBannerProps): ReactElement | null {
   const b = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
   const saved = !b && snap.savedAcpBinding && snap.savedAcpBinding.transport !== 'native' ? snap.savedAcpBinding : null

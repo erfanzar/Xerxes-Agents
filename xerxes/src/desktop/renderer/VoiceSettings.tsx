@@ -11,7 +11,7 @@ import type { SpeechModelState } from '../main/speechModel.js'
 import { desktopError } from './desktopRpc.js'
 import { Dictation, voiceHint, type VoicePhase } from './Dictation.js'
 import { isMacPlatform } from './runModeView.js'
-import { preferencesKey, readVoicePreferences, saveVoicePreferences, voiceChange, type VoicePreferences } from './voiceInput.js'
+import { defaultEngine, preferencesKey, readVoicePreferences, saveVoicePreferences, voiceChange, type VoicePreferences } from './voiceInput.js'
 
 const languages: Record<string, string> = {
   'en-US': 'English (US)', 'en-GB': 'English (UK)', 'en-AU': 'English (Australia)', 'ar-SA': 'Arabic', 'zh-CN': 'Chinese (Mandarin)', 'nl-NL': 'Dutch', 'fr-FR': 'French',
@@ -37,6 +37,7 @@ const megabytes = (bytes: number): string => Math.round(bytes / 1e6).toLocaleStr
 
 export function SpeechModelRow({ state, onAction }: { state: SpeechModelState | null; onAction: (action: ModelAction) => void }): ReactElement {
   const hint = !state ? 'Checking…'
+    : state.phase === 'built-in' ? 'Included with the app. Works offline.'
     : state.phase === 'ready' ? `Downloaded · ${megabytes(state.total)} MB`
     : state.phase === 'downloading' ? `Downloading ${megabytes(state.received)} of ${megabytes(state.total)} MB`
     : state.phase === 'error' ? state.message
@@ -45,7 +46,7 @@ export function SpeechModelRow({ state, onAction }: { state: SpeechModelState | 
     : state?.phase === 'downloading' ? ['cancel', 'Cancel'] : ['download', state?.phase === 'error' ? 'Try again' : 'Download']
   return <div className="row settings-row-control">
     <div className="row__main"><div className="row__t">Speech model</div><p className="row__s" role={state?.phase === 'error' ? 'alert' : undefined}>{hint}</p></div>
-    {state && <button type="button" className="btn" aria-label={`${label} speech model`} onClick={() => onAction(action)}>{label}</button>}
+    {state && state.phase !== 'built-in' && <button type="button" className="btn" aria-label={`${label} speech model`} onClick={() => onAction(action)}>{label}</button>}
   </div>
 }
 
@@ -152,11 +153,12 @@ function ArtemisShortcut(): ReactElement | null {
 
 export function VoiceSettings(): ReactElement {
   const wakeStatus = useContext(WakeStatus)
-  const lastEngine = useRef<VoicePreferences['engine']>(isMacPlatform() ? 'apple' : 'provider')
-  const [prefs, setPrefs] = useState(readVoicePreferences), [options, setOptions] = useState<{ apple: boolean; parakeet: boolean; host: string; model: string } | null>(null)
+  const lastEngine = useRef<VoicePreferences['engine']>(defaultEngine())
+  const [prefs, setPrefs] = useState(readVoicePreferences), [options, setOptions] = useState<{ apple: boolean; parakeet: boolean; tinyasr: boolean; host: string; model: string } | null>(null)
   const [model, setModel] = useState<SpeechModelState | null>(null)
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]), [preview, setPreview] = useState(''), [failed, setFailed] = useState(false), [phase, setPhase] = useState<VoicePhase>('idle')
-  const recording = phase === 'recording' || phase === 'live', local = prefs.engine === 'apple', off = prefs.engine === 'off', parakeet = prefs.engine === 'parakeet'
+  const recording = phase === 'recording' || phase === 'live', local = prefs.engine === 'apple', off = prefs.engine === 'off', parakeet = prefs.engine === 'parakeet', tinyasr = prefs.engine === 'tinyasr', downloads = parakeet || tinyasr
+  const modelLanguage = tinyasr ? prefs.language : '', modelRequest = useRef(0)
   const update = (patch: Partial<VoicePreferences>) => { const next = { ...readVoicePreferences(), ...patch }; try { saveVoicePreferences(next); setPrefs(next); setFailed(false); setPreview('') } catch { setFailed(true) } }
   useEffect(() => {
     const refresh = (event: Event) => {
@@ -167,18 +169,21 @@ export function VoiceSettings(): ReactElement {
   }, [])
   useEffect(() => {
     let active = true
-    void window.xerxes.voice?.('options').then(r => { if (active && r && typeof r === 'object' && 'apple' in r && 'host' in r && 'model' in r) setOptions({ apple: r.apple === true, parakeet: 'parakeet' in r && r.parakeet === true, host: String(r.host), model: String(r.model) }) }).catch(() => { if (active) setOptions({ apple: false, parakeet: false, host: '', model: '' }) })
+    void window.xerxes.voice?.('options').then(r => { if (active && r && typeof r === 'object' && 'apple' in r && 'host' in r && 'model' in r) setOptions({ apple: r.apple === true, parakeet: 'parakeet' in r && r.parakeet === true, tinyasr: 'tinyasr' in r && r.tinyasr === true, host: String(r.host), model: String(r.model) }) }).catch(() => { if (active) setOptions({ apple: false, parakeet: false, tinyasr: false, host: '', model: '' }) })
     return () => { active = false }
   }, [])
   const modelAction = useCallback((action: ModelAction) => {
-    void window.xerxes.voice?.(`model-${action}`).then(r => setModel(r as SpeechModelState)).catch(error => setModel({ phase: 'error', total: 0, message: desktopError(error) }))
-  }, [])
-  useEffect(() => { if (parakeet) modelAction('state') }, [parakeet, modelAction])
+    // Another engine or language is another model, so a late answer must not show for it.
+    const request = ++modelRequest.current, show = (state: SpeechModelState) => { if (request === modelRequest.current) setModel(state) }
+    void window.xerxes.voice?.(`model-${action}`, { engine: prefs.engine, language: modelLanguage }).then(r => show(r as SpeechModelState))
+      .catch(error => show({ phase: 'error', total: 0, message: desktopError(error) }))
+  }, [prefs.engine, modelLanguage])
+  useEffect(() => { setModel(null); if (downloads) modelAction('state') }, [downloads, modelAction])
   useEffect(() => {
-    if (!parakeet || model?.phase !== 'downloading') return
+    if (!downloads || model?.phase !== 'downloading') return
     const timer = setTimeout(() => modelAction('state'), 700)
     return () => clearTimeout(timer)
-  }, [parakeet, model, modelAction])
+  }, [downloads, model, modelAction])
   useEffect(() => {
     const media = navigator.mediaDevices
     if (!media || off) return
@@ -190,6 +195,7 @@ export function VoiceSettings(): ReactElement {
   const engineHint = off ? 'Dictation and its shortcut are disabled.'
     : local ? (options && !options.apple ? 'Requires macOS 26 or later and a build with Apple Speech.' : 'See live text as you speak. Audio stays on this Mac. Apple may download a language model on first use.')
     : parakeet ? (options && !options.parakeet ? 'This build does not include the Parakeet speech engine.' : 'English only. See live text as you speak. Audio stays on this device.')
+    : tinyasr ? (options && !options.tinyasr ? 'This build does not include Built-In ASR. Choose another method.' : 'English and Persian are included. Other languages are a small download. See live text as you speak. Audio stays on this device.')
     : options?.host ? 'Recordings go to ' + options.host + ' after you stop. Model · ' + options.model
     : 'Set XERXES_DICTATION_BASE_URL and XERXES_DICTATION_API_KEY in the desktop environment and relaunch.'
   return <div className="voice-settings">
@@ -237,10 +243,10 @@ export function VoiceSettings(): ReactElement {
       {!off && <>
         <FieldRow id="voice-engine" title="Transcribe with" hint={engineHint}><select id="voice-engine" value={prefs.engine} onChange={e => {
           const engine = e.target.value
-          if (engine === 'apple' || engine === 'provider' || engine === 'parakeet') update({ engine })
-        }}>{(isMacPlatform() || local) && <option value="apple">On this Mac · Apple Speech</option>}{(options?.parakeet || parakeet) && <option value="parakeet">On this device · Parakeet (English)</option>}<option value="provider">Configured provider</option></select></FieldRow>
-        {parakeet ? options?.parakeet !== false && <SpeechModelRow state={model} onAction={modelAction} />
-          : <div className="row settings-row-control"><label className="row__t" htmlFor="voice-language">Language</label><select id="voice-language" value={prefs.language} onChange={e => update({ language: e.target.value })}><option value="">{local ? 'Mac language' : 'Detect automatically'}</option>{Object.entries(languages).map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></div>}
+          if (engine === 'apple' || engine === 'provider' || engine === 'parakeet' || engine === 'tinyasr') update({ engine })
+        }}>{(options?.tinyasr || tinyasr) && <option value="tinyasr">On this device · Built-In ASR</option>}{(isMacPlatform() || local) && <option value="apple">On this Mac · Apple Speech</option>}{(options?.parakeet || parakeet) && <option value="parakeet">On this device · Parakeet (English)</option>}<option value="provider">Configured provider</option></select></FieldRow>
+        {!parakeet && <FieldRow id="voice-language" title="Language" {...(tinyasr && !prefs.language ? { hint: 'Hears whether you speak English, Persian or a language you downloaded. One language per recording.' } : {})}><select id="voice-language" value={prefs.language} onChange={e => update({ language: e.target.value })}><option value="">{local ? `${isMacPlatform() ? 'Mac' : 'System'} language` : tinyasr ? 'Automatic' : 'Detect automatically'}</option>{Object.entries(languages).map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></FieldRow>}
+        {downloads && options?.[parakeet ? 'parakeet' : 'tinyasr'] !== false && <SpeechModelRow state={model} onAction={modelAction} />}
         <FieldRow id="voice-mic" title="Microphone" {...(!devices.length ? { hint: 'Allow microphone access during a test to list inputs.' } : {})}><select id="voice-mic" value={prefs.microphone} onChange={e => update({ microphone: e.target.value })}><option value="">System default</option>{prefs.microphone && !devices.some(i => i.deviceId === prefs.microphone) && <option value={prefs.microphone}>Selected input unavailable</option>}{devices.map((i, idx) => <option value={i.deviceId} key={i.deviceId}>{i.label || 'Microphone ' + (idx + 1)}</option>)}</select></FieldRow>
         <div className="row settings-row-control voice-test"><div className="row__main"><div className="row__t">Test dictation</div><p className="row__s" role="status">{preview || voiceHint(phase) || 'See the result here without changing your chat.'}</p></div><Dictation control={null} onPreview={setPreview} onText={t => { setPreview(t); return '' }} onPhase={setPhase} /></div>
         <FieldRow id="voice-shortcut" title={`Microphone and ${isMacPlatform() ? '⌘⇧D' : 'Ctrl+Shift+D'}`} hint="Done inserts at the cursor. Esc discards. Send transcribes and submits."><select id="voice-shortcut" value={prefs.shortcut} onChange={e => update({ shortcut: e.target.value as VoicePreferences['shortcut'] })}><option value="auto">Tap or hold</option><option value="hold">Hold to talk</option><option value="toggle">Tap to toggle</option></select></FieldRow>

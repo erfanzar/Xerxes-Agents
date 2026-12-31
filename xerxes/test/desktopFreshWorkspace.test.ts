@@ -41,6 +41,13 @@ test('draft handoff accepts only editable form fields and valid image data', () 
   expect(() => parseFreshDraft({ kind: 'composer', text: '', images: [{ ...image, mediaType: 'text/html' }] })).toThrow()
 })
 
+test('Jobs handoff accepts only bounded editable request text, including a blank draft', () => {
+  for (const text of ['', 'Fix hover', 'x'.repeat(16_000)]) {
+    expect(parseFreshDraft({ kind: 'factory', text, submit: true, images: [image], sessionId: old })).toEqual({ kind: 'factory', text })
+  }
+  for (const text of [null, 1, 'x'.repeat(16_001)]) expect(() => parseFreshDraft({ kind: 'factory', text })).toThrow()
+})
+
 async function inWorkspace(run: (store: Store, bridge: FakeDesktopBridge) => Promise<void>, ports: Partial<XerxesLike> = {}) {
   let n = 0
   const bridge = new FakeDesktopBridge((method, params) => {

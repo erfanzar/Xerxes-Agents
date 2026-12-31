@@ -109,6 +109,20 @@ export function computeTextStats(text: string, images = 0): TokenTextStats {
   return { len, lex, cjk, ncLen: nonCjk.length, ncLex: ncAscii >= 0 ? ncAscii : countMatches(LEXICAL_RE, nonCjk), images }
 }
 
+/** Longest stretch of counting allowed between two turns of the event loop. */
+const WARM_SLICE_MS = 5
+
+/** Count a loaded chat in short slices, so the first status of a very long one is ready without a pause. */
+export async function warmMessageTokenStats(messages: readonly Readonly<Record<string, unknown>>[]): Promise<void> {
+  let until = performance.now() + WARM_SLICE_MS
+  for (const message of messages) {
+    messageTokenStats(message)
+    if (performance.now() < until) continue
+    await new Promise<void>(resume => { setImmediate(resume) })
+    until = performance.now() + WARM_SLICE_MS
+  }
+}
+
 export function messageTokenStats(message: Readonly<Record<string, unknown>>, previous?: object): TokenTextStats {
   const cached = msgStatsCache.get(message)
   if (cached && isMsgCacheValid(cached)) return cached.stats

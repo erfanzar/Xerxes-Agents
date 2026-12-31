@@ -206,6 +206,29 @@ describe('Antigravity background tasks & inflight tool context', () => {
     }, 'agy-brain-bg-')
   })
 
+  test('a timer keeps its length when a command is still pending and arguments are stored as JSON text', async () => {
+    await withTempDir(async home => {
+      const convId = 'conv-timer-1', createdAt = '2026-12-29T15:49:57.000Z'
+      const confirmed = (step: number, task: number, description: string) => ({ step_index: step, type: 'GENERIC', status: 'DONE', created_at: createdAt, content: `Tool is running as a background task with task id: ${convId}/task-${task}\nTask Description: ${description}` })
+      await wFile(join(home, '.gemini', 'antigravity', 'brain', convId, '.system_generated', 'logs', 'transcript.jsonl'), [
+        { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: createdAt, tool_calls: [
+          { name: 'run_command', args: { CommandLine: '"echo \\"hi\\" \\\\\n<truncated 370 bytes>', toolSummary: '"Say hi"' } },
+          { name: 'schedule', args: { DurationSeconds: '90', Prompt: '"Check \\"job\\" 7"' } },
+        ] },
+        confirmed(2, 1, 'Timer: 1m 30s, Prompt: Check "job" 7'), confirmed(3, 2, 'echo "hi"'),
+        { step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: createdAt, tool_calls: [{ name: 'schedule', args: { DurationSeconds: '60', Prompt: '"Second"' } }] },
+        confirmed(5, 3, 'Timer: 1m, Prompt: Second'),
+        { step_index: 6, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: createdAt, tool_calls: [{ name: 'manage_task', args: { Action: '"kill"', TaskId: `"${convId}/task-3"` } }] },
+      ].map(r => JSON.stringify(r)).join('\n') + '\n')
+      const bridge = new AgyBrainBridge({ homeDir: home }), tasks = bridge.listBackgroundTasksSync(bridge.resolveLocation({ externalSessionId: convId })!)
+      const task = (n: number) => tasks.find(t => t.rawTaskId === `${convId}/task-${n}`)
+      expect(task(1)).toMatchObject({ kind: 'schedule', title: 'Check "job" 7', durationSeconds: 90, nextRunAt: '2026-12-29T15:51:27.000Z' })
+      expect(task(2)).toMatchObject({ kind: 'shell', label: 'Say hi' })
+      expect(task(2)!.title.startsWith('echo "hi"')).toBe(true)
+      expect(task(3)).toMatchObject({ kind: 'schedule', durationSeconds: 60, state: 'cancelled' })
+    }, 'agy-timer-')
+  })
+
   test('DaemonServer shows AGY background tasks and logs, sends agy only what the user typed, and refuses Xerxes-composed prompts E2E', async () => {
     const extSessionId = 'agy-bg-sess-1'
     const receivedPromptFrames: Array<Record<string, unknown>> = []

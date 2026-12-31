@@ -49,6 +49,52 @@ describe('Store workspace folds', () => {
     expect(snap().compacting).toBeUndefined()
   })
 
+  test('an edit the tool rejected is not counted as a changed file', async () => {
+    const failure = 'Tool execution failed: Function WriteFile: Validation error for file_path: already exists'
+    await tick(); bridge.push('turn_begin', { user_input: 'edit it' })
+    bridge.push(editCall('src/kept.ts', 'one', 'two', 'ok').type, editCall('src/kept.ts', 'one', 'two', 'ok').payload)
+    bridge.push('tool_result', { tool_call_id: 'ok', name: 'FileEditTool', return_value: 'done', permitted: true })
+    bridge.push(editCall('src/refused.ts', 'one', 'two', 'bad').type, editCall('src/refused.ts', 'one', 'two', 'bad').payload)
+    bridge.push('tool_result', { tool_call_id: 'bad', name: 'FileEditTool', return_value: failure, permitted: true })
+    bridge.push('turn_end', { stop_reason: 'completed' })
+    expect(snap().changes.map(c => c.path)).toEqual(['src/kept.ts'])
+  })
+
+  test('a classified retry keeps the visible prefix and appends the recovered suffix exactly once', async () => {
+    await tick(); bridge.push('turn_begin', { user_input: 'review this' })
+    bridge.push('text_part', { text: 'Here is the result' })
+    bridge.push('status_update', { kind: 'network_retry', cause: 'interrupted', attempt: 1, delay: 1000 })
+    bridge.push('status_update', { kind: 'provider_wait' }); bridge.push('status_update', { kind: 'provider_ready' })
+    bridge.push('text_part', { text: ': done.' }); bridge.push('turn_end', { stop_reason: 'completed' })
+    expect(snap().blocks.filter(b => b.kind === 'agent').map(b => b.text)).toEqual(['Here is the result: done.'])
+  })
+
+  test('keeps only the current provider retry in active-turn state and clears it at turn boundaries', async () => {
+    await tick(); bridge.push('turn_begin', { text: 'review this' })
+    const blocks = snap().blocks
+    const retry = (attempt: number) => bridge.push('status_update', { kind: 'network_retry', cause: 'empty_reply', attempt, delay: 4_000, text: 'private upstream error' })
+    for (let attempt = 1; attempt <= 4; attempt++) retry(attempt)
+    bridge.push('status_update', { kind: 'provider_wait' })
+    expect(snap().retryProgress).toMatchObject({ reason: 'Empty reply', attempt: 4, delayMs: 4_000 })
+    expect(snap().blocks).toEqual(blocks)
+    expect(snap().log.some(row => row.summary === 'Empty reply · retry 4')).toBe(true)
+    expect(JSON.stringify(snap().log)).not.toContain('private upstream error')
+    bridge.push('status_update', { kind: 'provider_ready' })
+    expect(snap()).toMatchObject({ networkRetrying: false, retryProgress: null })
+    retry(5); bridge.push('turn_end', { stop_reason: 'cancelled', cancelled: true })
+    expect(snap()).toMatchObject({ networkRetrying: false, retryProgress: null })
+    retry(6) // An idle frame must not resurrect the retry that was just cancelled.
+    expect(snap()).toMatchObject({ networkRetrying: false, retryProgress: null })
+    bridge.push('turn_begin', {}); retry(1); bridge.push('turn_end', { stop_reason: 'completed' })
+    expect(snap()).toMatchObject({ networkRetrying: false, retryProgress: null })
+    bridge.push('turn_begin', {}); retry(1); bridge.push('turn_begin', {})
+    expect(snap()).toMatchObject({ networkRetrying: false, retryProgress: null })
+    bridge.push('status_update', { kind: 'network_retry', text: 'Retrying connection…', attempt: 1, delay: 500 })
+    expect(snap()).toMatchObject({ networkRetrying: true, retryProgress: null })
+    bridge.push('status_update', { kind: 'network_retry', cause: 'constructor', attempt: 0, delay: Number.NaN })
+    expect(snap().retryProgress).toMatchObject({ reason: 'Provider issue', attempt: null, delayMs: 0 })
+  })
+
   test('a pasted image travels with the message on turn.submit, and a steer never drops it', async () => {
     await tick()
     const image = { id: 'i1', mediaType: 'image/png', data: 'iVBORw0KGgo=', name: 'Pasted image' }
@@ -521,7 +567,7 @@ describe('Store workspace folds', () => {
   test('starts online after initialize and sends the desktop handshake', async () => {
     await tick()
     expect(snap().connection).toBe('online'); expect(snap().model).toBe('kimi-for-coding')
-    expect(callsOf(bridge, 'initialize')[0]?.params).toMatchObject({ client_protocol: 35, client_version: '0.10.8' })
+    expect(callsOf(bridge, 'initialize')[0]?.params).toMatchObject({ client_protocol: 35, client_version: '1.0.0' })
     expect(snap().daemonWarning).toBeNull()
   })
 
@@ -1679,6 +1725,30 @@ describe('saving providers preserves chat identity', () => {
   }
 })
 
+test('agents that outlive a turn stay in one live card', () => withBoot(async ({ bridge, store }) => {
+  const id = store.getSnapshot().currentId
+  const snapshots = (status: string) => ({ ok: true, sessions: [], session: { id, subagent_snapshots: [{ id: 'sub-1', title: 'Fixer', status }, { id: 'sub-2', title: 'Tester', status: 'running' }] } })
+  let status = 'running'
+  bridge.respondWith(() => snapshots(status))
+  const cards = () => store.getSnapshot().blocks.flatMap(b => b.kind === 'agents' ? [b.members.map(m => `${m.title}:${m.status}`).sort()] : [])
+  for (let turn = 0; turn < 3; turn++) { bridge.push('turn_begin', {}); await tick(); bridge.push('text_part', { text: `step ${turn}` }) ; expect(cards()).toEqual([['Fixer:working', 'Tester:working']]) }
+  status = 'completed'; bridge.push('turn_begin', {}); await tick()
+  expect(cards()).toEqual([['Fixer:completed', 'Tester:working']])
+}))
+
+describe('saving a provider beside an external agent', () => {
+  for (const connected of [true, false]) test(`the chat keeps its own model, connected=${connected}`, () => withBoot(async ({ bridge, store }) => {
+    const id = store.getSnapshot().currentId, before = store.getSnapshot().model
+    bridge.push('acp_status', { session_id: id, binding: { ...acpBinding(id), connected } })
+    bridge.respondWith(m => m === 'provider_save' ? { ok: true, profile: { model: 'local-model' } } : { ok: true, sessions: [] })
+    expect(await store.saveProvider({ name: 'local', model: 'local-model', baseUrl: 'http://127.0.0.1:11559/v1' })).toBeNull()
+    expect(callsOf(bridge, 'provider_save')).toHaveLength(1)
+    expect(hasCall(bridge, 'set_model')).toBe(false)
+    expect(store.getSnapshot().model).toBe(before)
+    expect(JSON.stringify(store.getSnapshot().blocks)).toContain('saved for new chats; this chat stays on')
+  }))
+})
+
 describe('pending interactions are bounded by their turn', () => {
   test('an unanswered plan waits for an explicit decision even after three minutes', () => withBoot(async ({ bridge, store }) => {
     bridge.respondWith(() => ({ ok: true })); jest.useFakeTimers()
@@ -1763,7 +1833,7 @@ test('approval requests carry the tool inputs, cwd and reason', () => withBoot((
 }))
 
 test('reopening a task refolds its edits from stored history', () => {
-  const session = { id: 'aa19f402', key: 'aa19f402', cwd: '/repo', tool_executions: [{ name: 'FileEditTool', arguments: JSON.stringify({ file_path: 'src/a.ts', old_string: 'one', new_string: 'two' }) }, { name: 'FileEditTool', arguments: JSON.stringify({ file_path: 'src/b.ts', old_string: '', new_string: 'fresh\nlines' }) }] }
+  const session = { id: 'aa19f402', key: 'aa19f402', cwd: '/repo', tool_executions: [{ name: 'FileEditTool', arguments: JSON.stringify({ file_path: 'src/a.ts', old_string: 'one', new_string: 'two' }) }, { name: 'FileEditTool', arguments: JSON.stringify({ file_path: 'src/b.ts', old_string: '', new_string: 'fresh\nlines' }) }, { name: 'FileEditTool', arguments: JSON.stringify({ file_path: 'src/refused.ts', old_string: 'one', new_string: 'two' }), result: 'Tool execution failed: not found' }] }
   return withBoot(({ store }) => { expect(store.getSnapshot().changes.map(f => f.path).sort()).toEqual(['src/a.ts', 'src/b.ts']) }, m => m === 'initialize' ? { ...INIT, session } : { ok: true, sessions: [] })
 })
 
@@ -2151,7 +2221,7 @@ test('undecided and failed reviews leave the plan for the owner', () => withBoot
   expect(hasCall(bridge, 'permission_response')).toBe(false)
 }))
 
-test.each(['continue', 'revise'])('XERXES plan decision %s leaves one read-only card and promotes the next request', decision => withBoot(async ({ bridge, store }) => {
+test.each(['continue', 'revise'])('XERXES plan decision %s keeps only revision feedback and promotes the next request', decision => withBoot(async ({ bridge, store }) => {
   bridge.push('approval_request', { id: 'exit', tool_name: 'ExitPlanModeTool', can_delegate_plan: true })
   bridge.push('approval_request', { id: 'next', tool_name: 'Bash' })
   const feedback = decision === 'revise' ? 'Add recovery tests.' : ''
@@ -2159,7 +2229,7 @@ test.each(['continue', 'revise'])('XERXES plan decision %s leaves one read-only 
   bridge.push('approval_response', event); bridge.push('approval_response', event)
   store.approvePlan('exit'); await tick()
   expect(store.getSnapshot().approval?.id).toBe('next')
-  expect(store.getSnapshot().blocks.filter(b => b.kind === 'notice' && b.planDecision)).toMatchObject([{ planDecision: decision, text: feedback }])
+  expect(store.getSnapshot().blocks.filter(b => b.kind === 'notice' && b.planDecision)).toMatchObject(decision === 'continue' ? [] : [{ planDecision: decision, text: feedback }])
   expect(hasCall(bridge, 'permission_response')).toBe(false)
 }))
 

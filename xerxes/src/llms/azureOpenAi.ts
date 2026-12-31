@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto'
 import { screenshotParts } from '../context/screenshotSuperseder.js'
-import { ConfigurationError, ProviderError, StreamFrameError } from '../core/errors.js'
+import { ConfigurationError, ProviderError, StreamFrameError, StreamTruncatedError } from '../core/errors.js'
 import { asRecord, finiteNumber, optionalString } from '../core/parse.js'
 import { screenshotImageParts } from '../streaming/messages.js'
 import { deterministicToolCallId } from '../streaming/toolCallIds.js'
@@ -172,10 +172,10 @@ export class AzureOpenAiClient implements LlmClient {
 
   async *stream(request: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
     const response = await this.post(request, true, signal)
-    if (!response.body) throw new ProviderError(PROVIDER_LABEL, 'Azure OpenAI stream returned no response body')
+    if (!response.body) throw new StreamTruncatedError(PROVIDER_LABEL, 'Azure OpenAI stream returned no response body')
     const { ResponsesEventTranslator } = await import('../streaming/responsesApi.js')
     const translator = new ResponsesEventTranslator()
-    for await (const data of internalSseData(response.body)) {
+    for await (const data of internalSseData(response.body, signal)) {
       if (data === '[DONE]') break
       for (const delta of translator.translate(parseAzureJson(data))) yield delta
     }

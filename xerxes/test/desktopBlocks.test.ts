@@ -175,6 +175,16 @@ describe('blocksFromStoredMessages', () => {
     expect(b.all().filter(x => x.kind === 'agents')).toHaveLength(2)
   })
 
+  test('agents still running move to the next turn’s card; finished ones stay where they were', () => {
+    const b = new BlockBuilder(), member = (key: string, status: string) => ({ key, title: key, status })
+    b.pushUser('go'); b.pushAgents([member('a', 'working'), member('b', 'completed')]); b.finalize()
+    b.closeAgentsCard(new Set(['a'])); b.pushAgents([member('a', 'working')])
+    const cards = () => b.snapshot(true).flatMap(x => x.kind === 'agents' ? [x.members.map(m => m.key)] : [])
+    expect(cards()).toEqual([['b'], ['a']])
+    b.finalize(); b.closeAgentsCard(new Set(['a'])); b.pushAgents([member('a', 'working')])
+    expect(cards()).toEqual([['b'], ['a']])
+  })
+
   test('the agents card stays behind its spawn, never after the final answer', () => {
     const b = new BlockBuilder()
     b.pushUser('review the daemon'); b.push('tool_call', { id: 't1', name: 'SpawnAgents', arguments: '{"agents":[]}' })

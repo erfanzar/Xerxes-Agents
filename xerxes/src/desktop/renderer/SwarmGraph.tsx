@@ -31,7 +31,7 @@ const SPEED_OPTIONS: readonly SwarmReplaySpeed[] = [0.5, 1, 2, 4]
 const DENSE_MENTIONS_EDGE_THRESHOLD = 14
 const roleCaption = (role: SwarmGraphMemberNode['role']): string =>
   role === 'coordinator' ? 'Coordinator' : role === 'narrator' ? 'Narrator' : role === 'monitor' ? 'Monitor' : 'Worker'
-const stateCaption = (s: SwarmGraphMemberNode['state']): string => (s === 'error' ? 'needs attention' : s)
+const stateCaption = (s: SwarmGraphMemberNode['state']): string => (s === 'error' ? 'needs attention' : s === 'killed' ? 'stopped' : s)
 const isActivateKey = (e: KeyboardEvent<SVGElement>): boolean => e.key === 'Enter' || e.key === ' '
 
 function Marker({ id, refX, size, d, cls }: { id: string; refX: string; size: string; d: string; cls: string }): ReactElement {

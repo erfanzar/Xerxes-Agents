@@ -27,6 +27,8 @@ export interface SwarmGraphBuckets {
   readonly coordinator: SwarmGraphMemberNode | null
   readonly working: readonly SwarmGraphMemberNode[]; readonly waiting: readonly SwarmGraphMemberNode[]
   readonly done: readonly SwarmGraphMemberNode[]; readonly error: readonly SwarmGraphMemberNode[]
+  /** Stopped for good without reporting [done], so never counted as completed. */
+  readonly stopped: readonly SwarmGraphMemberNode[]
 }
 export interface SwarmGraphFrame {
   readonly step: number; readonly totalSteps: number; readonly isLive: boolean; readonly currentMessage: SwarmBoardMessage | null
@@ -55,7 +57,7 @@ export interface MentionsGraphLayout {
   readonly edges: readonly PositionedMentionEdge[]; readonly hiddenCount: number
 }
 
-export type BattlefieldZoneKind = 'coordinator' | 'working' | 'waiting' | 'done' | 'error'
+export type BattlefieldZoneKind = 'coordinator' | 'working' | 'waiting' | 'done' | 'error' | 'stopped'
 export type BattlefieldZoneTone = 'emerald' | 'accent' | 'slate' | 'rose' | 'gold'
 export interface BattlefieldMemberSlot {
   readonly member: SwarmGraphMemberNode; readonly x: number; readonly y: number; readonly spriteSize: number
@@ -184,7 +186,7 @@ export function computeSwarmTimeline(status: SwarmStatusSnapshot | null | undefi
     const appeared = new Set<string>(isLive ? allNames : [])
     if (coordName) appeared.add(coordName)
     const postCount = new Map<string, number>(), recvCount = new Map<string, number>(), allCounts: Record<string, number> = {}
-    const postedNoMention = new Set<string>(), lastSeq = new Map<string, number>(), donePosted = new Set<string>()
+    const postedNoMention = new Set<string>(), lastSeq = new Map<string, number>(), donePosted = new Set<string>(), endedDone = new Map<string, boolean>()
     const edgeMap = new Map<string, { from: string; to: string; count: number; lastSeq: number }>()
     const replayState = new Map<string, SwarmGraphMemberState>(coordName ? [[coordName, 'waiting']] : [])
 
@@ -192,6 +194,7 @@ export function computeSwarmTimeline(status: SwarmStatusSnapshot | null | undefi
       const m = sorted[i]!, sig = signals[i]!, sender = m.agent
       if (!sender) continue
       appeared.add(sender); postCount.set(sender, (postCount.get(sender) ?? 0) + 1); lastSeq.set(sender, m.seq)
+      endedDone.set(sender, sig.isDone)
       if (sig.isBroadcast) allCounts[sender] = (allCounts[sender] ?? 0) + 1
       if (!sig.mentions.length && !sig.isBroadcast) postedNoMention.add(sender)
       if (sig.isDone && sender !== coordName) { donePosted.add(sender); replayState.set(sender, 'done') }
@@ -213,7 +216,7 @@ export function computeSwarmTimeline(status: SwarmStatusSnapshot | null | undefi
     for (const n of appeared) {
       const live = roster.get(n), isCoord = n === coordName || live?.role === 'coordinator'
       if (isLive && live) {
-        resolved.set(n, live.killed || live.state === 'killed' ? (isCoord ? 'killed' : 'done')
+        resolved.set(n, live.killed || live.state === 'killed' ? (!isCoord && endedDone.get(n) ? 'done' : 'killed')
           : live.error && !isCoord ? 'error'
             : live.state === 'working' ? 'working' : donePosted.has(n) && !isCoord ? 'done' : 'waiting')
       } else resolved.set(n, replayState.get(n) ?? (donePosted.has(n) && !isCoord ? 'done' : 'waiting'))
@@ -247,20 +250,21 @@ export function computeSwarmTimeline(status: SwarmStatusSnapshot | null | undefi
     }
 
     let coordinator: SwarmGraphMemberNode | null = null
-    const working: SwarmGraphMemberNode[] = [], waiting: SwarmGraphMemberNode[] = [], done: SwarmGraphMemberNode[] = [], error: SwarmGraphMemberNode[] = []
+    const working: SwarmGraphMemberNode[] = [], waiting: SwarmGraphMemberNode[] = [], done: SwarmGraphMemberNode[] = [], error: SwarmGraphMemberNode[] = [], stopped: SwarmGraphMemberNode[] = []
     for (const m of members) {
       if (m.isCoordinator) coordinator = m
       else if (m.state === 'error') error.push(m)
       else if (m.state === 'working') working.push(m)
-      else if (m.state === 'done' || m.state === 'killed') done.push(m)
+      else if (m.state === 'done') done.push(m)
+      else if (m.state === 'killed') stopped.push(m)
       else waiting.push(m)
     }
     const stepTs = step > 0 ? timestampsMs[step - 1] ?? null : firstTs
     const frame: SwarmGraphFrame = {
       step, totalSteps, isLive, currentMessage: curMsg, activeSender, activeRecipients, activeIsBroadcast, activeIsDone,
       members, edges, broadcastEdges, allCounts, postedWithoutMention: postedNoMention,
-      buckets: { coordinator, working, waiting, done, error }, doneCount: done.length,
-      totalWorkers: working.length + waiting.length + done.length + error.length, postCount: step,
+      buckets: { coordinator, working, waiting, done, error, stopped }, doneCount: done.length,
+      totalWorkers: working.length + waiting.length + done.length + error.length + stopped.length, postCount: step,
       elapsedLabel: step === totalSteps ? durationLabel : formatSwarmDuration(firstTs !== null && stepTs !== null ? Math.max(0, stepTs - firstTs) : 0),
     }
     frameCache.set(step, frame)
@@ -352,7 +356,7 @@ function chamferedRayDist(w: number, h: number, chamfer: number, ux: number, uy:
 }
 
 const zoneHeight = (n: number): number => 40 + Math.max(1, Math.min(6, n)) * 28 + (n > 6 ? 26 : 10)
-const rowCaption = (m: SwarmGraphMemberNode): string => m.error || m.currentActivity || (m.state === 'done' || m.state === 'killed' ? 'done' : m.state === 'error' ? 'failed' : m.state === 'working' || m.state === 'waiting' ? m.state : 'idle')
+const rowCaption = (m: SwarmGraphMemberNode): string => m.error || m.currentActivity || (m.state === 'done' ? 'done' : m.state === 'killed' ? 'stopped' : m.state === 'error' ? 'failed' : m.state === 'working' || m.state === 'waiting' ? m.state : 'idle')
 
 interface RawZone {
   readonly id: BattlefieldZoneKind; readonly label: string; readonly sublabel: string; readonly statusTag: string; readonly count: number
@@ -383,17 +387,18 @@ function makeBattlefieldZone(input: RawZone): BattlefieldZone {
 
 export function layoutBattlefieldGraph(frame: SwarmGraphFrame, options: { readonly width: number; readonly height: number }): BattlefieldGraphLayout {
   const minW = Math.max(660, Math.round(options.width)), minH = Math.max(430, Math.round(options.height)), mapPadding = 12, gridStep = 32
-  const { coordinator, working, waiting, done, error } = frame.buckets
+  const { coordinator, working, waiting, done, error, stopped } = frame.buckets
   const specs: Array<{ id: Exclude<BattlefieldZoneKind, 'coordinator'>; label: string; statusTag: string; tone: BattlefieldZoneTone; members: readonly SwarmGraphMemberNode[] }> = [
     ...(done.length ? [{ id: 'done' as const, label: 'Completed', statusTag: `${done.length} done`, tone: 'emerald' as const, members: done }] : []),
     ...(working.length ? [{ id: 'working' as const, label: 'Active', statusTag: `${working.length} active`, tone: 'accent' as const, members: working }] : []),
     ...(waiting.length ? [{ id: 'waiting' as const, label: 'Waiting', statusTag: `${waiting.length} waiting`, tone: 'slate' as const, members: waiting }] : []),
     ...(error.length ? [{ id: 'error' as const, label: 'Errors', statusTag: `${error.length} failed`, tone: 'rose' as const, members: error }] : []),
+    ...(stopped.length ? [{ id: 'stopped' as const, label: 'Stopped', statusTag: `${stopped.length} stopped`, tone: 'slate' as const, members: stopped }] : []),
   ]
   const allDone = frame.totalWorkers > 0 && frame.doneCount === frame.totalWorkers
   const coordTone: BattlefieldZoneTone = allDone ? 'emerald' : working.length ? 'accent' : error.length ? 'rose' : 'slate'
   const coordSub = frame.totalWorkers === 0 ? 'Standing by' : `${frame.doneCount} of ${frame.totalWorkers} completed`
-  const coordTag = allDone ? 'Completed' : working.length ? `${working.length} active` : error.length ? 'Needs attention' : frame.totalWorkers ? 'Waiting' : 'Idle'
+  const coordTag = allDone ? 'Completed' : working.length ? `${working.length} active` : error.length ? 'Needs attention' : waiting.length ? 'Waiting' : stopped.length ? `${stopped.length} stopped` : 'Idle'
   const progressRatio = frame.totalWorkers > 0 ? frame.doneCount / frame.totalWorkers : 0
   const activeRatio = frame.totalWorkers > 0 ? working.length / frame.totalWorkers : 0
   const rawZones: RawZone[] = [], usableW = Math.min(760, minW) - mapPadding * 2, cmdH = frame.totalWorkers > 0 ? 88 : 68
@@ -412,7 +417,7 @@ export function layoutBattlefieldGraph(frame: SwarmGraphFrame, options: { readon
     const flankW = Math.min(282, Math.max(256, Math.floor(usableW * 0.39))), flankOff = Math.max(flankW / 2 + 56, Math.min(usableW / 2 - 12, 360) - flankW / 2), gap = 48
     const byId = new Map(specs.map(s => [s.id, s] as const))
     let y = 0
-    const dB = byId.get('done'), wB = byId.get('working'), waB = byId.get('waiting'), eB = byId.get('error')
+    const dB = byId.get('done'), wB = byId.get('working'), waB = byId.get('waiting'), eB = byId.get('error'), sB = byId.get('stopped')
     if (dB) { const h = zoneHeight(dB.members.length); pushBucket(dB, 0, y + h / 2, Math.min(304, Math.max(272, Math.floor(usableW * 0.43))), h); y += h + gap }
     if (wB || waB) {
       const fh = Math.max(wB ? zoneHeight(wB.members.length) : 0, waB ? zoneHeight(waB.members.length) : 0)
@@ -420,8 +425,11 @@ export function layoutBattlefieldGraph(frame: SwarmGraphFrame, options: { readon
       if (waB) pushBucket(waB, flankOff, y + fh / 2, flankW, fh)
       y += fh + gap
     }
-    if (coordinator) { pushCoord(0, y + cmdH / 2, Math.min(316, Math.max(292, Math.floor(usableW * 0.45)))); y += cmdH + (eB ? gap : 0) }
-    if (eB) { const h = zoneHeight(eB.members.length); pushBucket(eB, 0, y + h / 2, Math.min(276, Math.max(248, Math.floor(usableW * 0.39))), h) }
+    if (coordinator) { pushCoord(0, y + cmdH / 2, Math.min(316, Math.max(292, Math.floor(usableW * 0.45)))); y += cmdH + (eB || sB ? gap : 0) }
+    if (eB && sB) {
+      const h = Math.max(zoneHeight(eB.members.length), zoneHeight(sB.members.length))
+      pushBucket(eB, -flankOff, y + h / 2, flankW, h); pushBucket(sB, flankOff, y + h / 2, flankW, h)
+    } else if (eB || sB) { const b = (eB ?? sB)!, h = zoneHeight(b.members.length); pushBucket(b, 0, y + h / 2, Math.min(276, Math.max(248, Math.floor(usableW * 0.39))), h) }
   }
 
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
@@ -566,7 +574,7 @@ function renderFrameToCanvas(
         for (const s of z.slots) {
           drawSimurghSpriteOnCanvas(ctx, s.member.spriteRole, s.member.spriteState, z.x + 14, s.y - 7, 14, frameIndex)
           drawText(ctx, s.displayLabel, z.x + 36, s.y, s.member.state === 'done' || s.member.state === 'killed' ? GIF.sec : GIF.text, '500 12px -apple-system, sans-serif')
-          drawDot(ctx, z.x + z.width - 16, s.y, 3, s.member.state === 'error' ? GIF.rose : s.member.state === 'done' || s.member.state === 'killed' ? GIF.emerald : s.member.state === 'working' ? GIF.accent : GIF.muted)
+          drawDot(ctx, z.x + z.width - 16, s.y, 3, s.member.state === 'error' ? GIF.rose : s.member.state === 'done' ? GIF.emerald : s.member.state === 'working' ? GIF.accent : GIF.muted)
           if (s.caption) drawText(ctx, s.caption, z.x + z.width - 26, s.y, GIF.muted, '400 10px -apple-system, sans-serif', 'right')
         }
         if (z.overflowCount > 0) drawText(ctx, `+${z.overflowCount} more`, z.x + 14, z.y + z.height - 14, GIF.muted, '500 10px -apple-system, sans-serif')

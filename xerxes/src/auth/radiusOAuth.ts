@@ -4,7 +4,7 @@
 import { ConfigurationError, ProviderError } from '../core/errors.js'
 import { openInBrowser } from './codexLogin.js'
 import {
-  OAuthFileSession, constantTimeEquals, defaultNowSeconds, generatePkceS256, htmlResponse, oauthCallbackHtml,
+  OAuthFileSession, defaultNowSeconds, generatePkceS256, parseBrowserReturn,
   parseFlowCredential, pollDeviceCodeFlow, positiveNumberField, postFormRequest, readJsonObject,
   runLoopbackCallback, sharedFlightByKey, stringField,
   type OAuthFetch, type OAuthFlowCredential, type OAuthSessionBaseOptions,
@@ -21,20 +21,16 @@ export type RadiusOAuthSessionOptions = OAuthSessionBaseOptions
 export const normalizeRadiusGatewayUrl = (value: string): string => (/^https?:\/\//iu.test(value) ? value : `https://${value}`).replace(/\/+$/u, '')
 
 class RadiusOAuthResponseError extends ProviderError {
-  constructor(status: number, readonly oauthError: string | undefined, description: string | undefined, message: string) {
-    const detail = oauthError ? (description ? `${oauthError}: ${description}` : oauthError) : description || String(status)
-    super(RADIUS_OAUTH_PROVIDER, `${message}: ${detail}`); this.name = 'RadiusOAuthResponseError'
+  readonly oauthError?: 'authorization_pending' | 'slow_down' | 'expired_token' | 'access_denied'
+  constructor(status: number, code: string | undefined, message: string) {
+    super(RADIUS_OAUTH_PROVIDER, status >= 400 ? `${message} (HTTP ${status})` : message)
+    // Keep only the device polling signals. Error objects can also be serialized by the host.
+    if (code === 'authorization_pending' || code === 'slow_down' || code === 'expired_token' || code === 'access_denied') this.oauthError = code
   }
 }
 
 async function readOAuthResponseError(response: Response, message: string): Promise<RadiusOAuthResponseError> {
-  const text = await response.text().catch(() => '')
-  let oauthError: string | undefined, description: string | undefined
-  if (text) {
-    try { const d = JSON.parse(text) as Record<string, unknown>; oauthError = stringField(d, 'error'); description = stringField(d, 'error_description') }
-    catch { description = text }
-  }
-  return new RadiusOAuthResponseError(response.status, oauthError, description, message)
+  return new RadiusOAuthResponseError(response.status, stringField(await readJsonObject(response), 'error'), message)
 }
 
 async function requestRadiusToken(
@@ -44,7 +40,7 @@ async function requestRadiusToken(
   const response = await postFormRequest(new URL('/v1/oauth/token', gateway), body, { ...options, abortMessage: 'Login cancelled' })
   if (!response.ok) throw await readOAuthResponseError(response, 'Radius OAuth token request failed')
   const data = await readJsonObject(response), oauthError = stringField(data, 'error')
-  if (oauthError) throw new RadiusOAuthResponseError(response.status, oauthError, stringField(data, 'error_description'), 'Radius OAuth token request failed')
+  if (oauthError) throw new RadiusOAuthResponseError(response.status, oauthError, 'Radius OAuth token request failed')
   const access = stringField(data, 'access_token'), refresh = stringField(data, 'refresh_token'), expiresIn = positiveNumberField(data, 'expires_in')
   if (!access || !refresh || expiresIn === undefined) throw new ProviderError(RADIUS_OAUTH_PROVIDER, 'Radius OAuth token response is missing required fields')
   const scope = stringField(data, 'scope')
@@ -56,12 +52,9 @@ export async function loadRadiusOAuthDiscovery(gateway: string, options: { reado
   try {
     response = await (options.fetchImplementation ?? fetch)(new URL('/v1/oauth', gateway), { headers: { accept: 'application/json' }, ...(options.signal ? { signal: options.signal } : {}) })
   } catch (error) { if (options.signal?.aborted) throw new Error('Login cancelled'); throw error }
-  if (!response.ok) {
-    const text = await response.text().catch(() => '')
-    throw new ProviderError(RADIUS_OAUTH_PROVIDER, `Could not load Radius OAuth config from ${gateway}: ${response.status} ${text.slice(0, 256)}`)
-  }
+  if (!response.ok) throw new ProviderError(RADIUS_OAUTH_PROVIDER, `Could not load Radius OAuth config (HTTP ${response.status})`)
   const endpoint = stringField(await readJsonObject(response), 'authorizationEndpoint')
-  if (!endpoint) throw new ProviderError(RADIUS_OAUTH_PROVIDER, `Invalid Radius OAuth config from ${gateway}`)
+  if (!endpoint) throw new ProviderError(RADIUS_OAUTH_PROVIDER, 'Invalid Radius OAuth config')
   return endpoint
 }
 
@@ -72,21 +65,20 @@ export async function loginRadiusWithBrowser(
   if (options.signal?.aborted) throw new Error('Login cancelled')
   const { verifier, challenge } = await generatePkceS256(), state = crypto.randomUUID()
   const cb = runLoopbackCallback<string>({
-    port: options.callbackPort ?? CALLBACK_PORT,
+    port: options.callbackPort ?? CALLBACK_PORT, forceStop: false,
     timeoutMs: options.timeoutMs ?? 10 * 60 * 1_000,
     ...(options.signal ? { signal: options.signal } : {}),
     onTimeout: () => new Error('Radius OAuth browser login timed out'),
     onAbort: () => new Error('Login cancelled'),
-    fetch(request, finish) {
-      const url = new URL(request.url)
-      if (url.pathname !== CALLBACK_PATH) return htmlResponse(oauthCallbackHtml('error', 'Callback route not found.'), 404)
-      if (!constantTimeEquals(url.searchParams.get('state') ?? '', state)) return htmlResponse(oauthCallbackHtml('error', 'OAuth state mismatch.'), 400)
-      const error = url.searchParams.get('error')
-      if (error) { finish(undefined, new Error('OAuth callback did not complete.')); return htmlResponse(oauthCallbackHtml('error', url.searchParams.get('error_description') ?? error), 400) }
-      const code = url.searchParams.get('code')
-      if (!code) return htmlResponse(oauthCallbackHtml('error', 'Missing authorization code.'), 400)
-      finish(code)
-      return htmlResponse(oauthCallbackHtml('success', 'Signed in to Radius. You may now close this page.'))
+    fetch(request, finish, signInPage) {
+      const result = parseBrowserReturn(request, CALLBACK_PATH, state)
+      if (result.kind === 'invalid') return signInPage('Radius', 'invalid', result.status)
+      if (result.kind !== 'code') {
+        finish(undefined, new Error('OAuth callback did not complete.'))
+        return signInPage('Radius', result.kind, 400)
+      }
+      finish(result.code)
+      return signInPage('Radius', 'received')
     },
   })
   const redirectUri = `http://127.0.0.1:${cb.port}${CALLBACK_PATH}`

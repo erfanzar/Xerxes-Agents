@@ -4,6 +4,7 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 
+import { stripTurnContext } from '../context/assembly.js'
 import { isRecord } from '../core/parse.js'
 import { xerxesHome } from '../daemon/paths.js'
 import { displayTitle } from '../daemon/titleGenerator.js'
@@ -213,7 +214,7 @@ function formatLovelyPirateJsonl(exp: SessionExport): string {
     const toolCallId = firstText(msg.tool_call_id)
     const name = firstText(msg.name, msg.tool_name)
     lines.push(JSON.stringify({
-      type: 'external_message', role, content: messageText(msg.content), index, source: index < archiveCount ? 'archive' : 'live',
+      type: 'external_message', role, content: exportedText(role, msg.content), index, source: index < archiveCount ? 'archive' : 'live',
       ...(ts ? { timestamp: ts } : {}), ...(reasoning ? { reasoning_content: reasoning } : {}),
       ...(hasContent(msg.tool_calls) ? { tool_calls: msg.tool_calls } : {}),
       ...(toolCallId ? { tool_call_id: toolCallId } : {}), ...(name ? { name } : {}),
@@ -232,7 +233,7 @@ function formatMarkdown(exp: SessionExport): string {
   const archiveCount = exp.archive_messages.length
   exp.messages.forEach((msg, i) => {
     if (!isRecord(msg)) return
-    lines.push(`### ${i + 1}. ${firstText(msg.role) || 'message'} (${i < archiveCount ? 'archive' : 'live'})`, '', messageText(msg.content).trimEnd(), '')
+    lines.push(`### ${i + 1}. ${firstText(msg.role) || 'message'} (${i < archiveCount ? 'archive' : 'live'})`, '', exportedText(firstText(msg.role), msg.content).trimEnd(), '')
     if (hasContent(msg.tool_calls)) lines.push('```json', JSON.stringify(msg.tool_calls, null, 2), '```', '')
   })
   return `${lines.join('\n').trimEnd()}\n`
@@ -254,6 +255,9 @@ const intVal = (v: unknown): number => { const n = typeof v === 'number' ? v : N
 const scalarText = (v: unknown): string => typeof v === 'string' ? v : (v === null || v === undefined || isRecord(v) || Array.isArray(v)) ? '' : String(v)
 const resolvedPath = (path: string, resolver: SessionExportPathResolver | undefined): Promise<string> =>
   resolver ? Promise.resolve(resolver(path)) : realpath(path).catch(() => resolve(path))
+
+/** What was said: the harness block on a user message (date, git status) is not part of it. */
+const exportedText = (role: string, content: unknown): string => role === 'user' ? stripTurnContext(messageText(content)) : messageText(content)
 
 function messageText(content: unknown): string {
   if (typeof content === 'string') return content

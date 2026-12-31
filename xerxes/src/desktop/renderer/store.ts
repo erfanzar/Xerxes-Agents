@@ -17,6 +17,10 @@
 
 import { useRef, useSyncExternalStore } from 'react'
 
+import { factoryThreadStatus, parseFactoryRun, type FactoryAction, type FactoryRun } from '../../client/factory.js'
+import { parseFactoryBoard, type FactoryBoardRow } from '../../client/factoryBoard.js'
+import { rememberFactoryBrief, unnamedFactoryTitle } from './factoryView.js'
+import { LEGACY_RETRY_LABEL, retryProgressFrom, retryProgressLabel, type RetryProgress } from '../../client/retryProgress.js'
 import { todoItemsOf, todosFromResult, type TodoItem } from './todoState.js'
 import { pageIsBackground, pageIsInactive } from './pageVisibility.js'
 import { allowProfileNavigation } from './profileNavigation.js'
@@ -620,6 +624,33 @@ export interface PickerProfile {
   readonly warning?: string
 }
 
+const MODEL_FALLBACK_PREFIX = "Model capability discovery incomplete, using the profile's configured models: "
+function confirmedModelIds(result: Readonly<Record<string, unknown>>, profile?: string): string[] {
+  if (result.ok !== true || result.warning || result.error ||
+      (profile !== undefined && result.profile !== undefined && result.profile !== profile)) return []
+  const source = result.source
+  if (source !== undefined && source !== 'remote' && source !== 'provider' &&
+      !(profile === undefined && source === 'approved_local_setup')) return []
+  return [...new Set(strArr(result.models, true))]
+}
+
+interface FactoryBoardState {
+  readonly open: boolean
+  readonly rows: readonly FactoryBoardRow[] | null
+  readonly truncated: boolean
+  readonly error: string
+}
+
+interface FactoryState {
+  readonly selected: boolean
+  readonly run: FactoryRun | null
+  readonly busy: boolean
+  readonly error: string
+  readonly actionError?: string
+}
+type FactoryRequest = FactoryAction | { action: 'draft'; text: string; images?: readonly ComposerImage[] }
+  | { action: 'status' } | { action: 'discuss'; text: string }
+
 export interface Snapshot {
   readonly swarm?: SwarmStatusSnapshot | null; readonly swarmMessages?: readonly SwarmBoardMessage[]
   readonly swarmInspect?: SwarmMemberInspectResult | null; readonly swarmInspectTarget?: string
@@ -627,12 +658,19 @@ export interface Snapshot {
   readonly sideQuestionTurns?: readonly SideQuestionTurn[]; readonly sideQuestionStreaming?: boolean; readonly sideQuestionError?: string | null
   readonly sideQuestionOpen?: boolean; readonly sideQuestionOpenRevision?: number; readonly sideQuestionModel?: string
   readonly acpAgents?: readonly AcpExternalAgentInfo[]; readonly acpBinding?: AcpSessionBinding | null; readonly savedAcpBinding?: AcpSessionBinding | null
+  /** This thread's folder was renamed, moved or deleted. */
+  readonly cwdMissing?: boolean
   readonly acpConnecting?: boolean; readonly acpError?: string | null; readonly acpAuthRequired?: boolean; readonly acpAuthMethods?: readonly AcpAuthMethodInfo[]
   readonly learning?: LearningList | null; readonly learningCounts?: LearningCounts; readonly learningLoading?: boolean; readonly learningError?: string
   readonly learningReviewBusy?: boolean; readonly learningResults?: Readonly<Record<string, LearningResult>>
   readonly learningOpen?: boolean; readonly learningOpenRevision?: number; readonly learningProposalId?: string
   readonly connection: Connection; readonly noWorkspace: boolean; readonly submissionPending?: boolean
   readonly personalizationSupported?: boolean
+  readonly factory?: FactoryState | null
+  readonly factoryBoard?: FactoryBoardState | null
+  /** Private names of Darius jobs by thread. The shared thread list never carries them. */
+  readonly factoryNames?: Readonly<Record<string, string>>
+  readonly factoryHints?: readonly { readonly id: string; readonly cwd: string; readonly waiting: boolean; readonly title?: string }[]
   readonly voiceChatSupported?: boolean
   readonly steeringPending?: boolean
   readonly cwd: string; readonly model: string; readonly currentAgentPreset: string; readonly agentPresets: readonly AgentPreset[]; readonly agentPresetsError: string | null
@@ -653,7 +691,7 @@ export interface Snapshot {
   readonly currentId: string; readonly sessionOpenRevision: number; readonly currentTitle: string; readonly sessionKey: string; readonly goal: string
   readonly waitingInteractions?: readonly (DesktopApproval | import('./types.js').TaskQuestion)[]
   readonly approval: DesktopApproval | null; readonly question: import('./types.js').TaskQuestion | null; readonly interactionHidden: boolean
-  readonly planMode: boolean; readonly turnActive: boolean; readonly networkRetrying?: boolean; readonly liveFocus?: string | null; readonly compacting?: string
+  readonly planMode: boolean; readonly turnActive: boolean; readonly networkRetrying?: boolean; readonly retryProgress?: RetryProgress | null; readonly liveFocus?: string | null; readonly compacting?: string
   readonly turnFailed: boolean; readonly turnSeconds: number; readonly turnStartedAt?: number | null
   readonly blocks: readonly Block[]; readonly historyMore?: boolean; readonly historyLoading?: boolean; readonly historyError?: string | null
   readonly error: string | null; readonly tab: WorkspaceTab; readonly turnCount: number; readonly queue: readonly QueueItem[]
@@ -673,6 +711,7 @@ export interface Snapshot {
   readonly streamThinking: boolean; readonly taskModalOpen: boolean
   readonly providers: readonly ProviderRow[]; readonly providerError: string; readonly navigating: 'session' | 'fresh' | null
   readonly providersLoading: boolean; readonly modelsLoading: boolean; readonly modelsError: string | null
+  readonly modelCatalogRevision?: number
   readonly providerSwitching: string | null; readonly providerSwitchError: string | null
   readonly runMode: RunModeView | null; readonly runModeError: string; readonly runModeSaving: boolean; readonly localSetup: LocalSetupView
   readonly providerModels: Readonly<Record<string, readonly CachedModel[]>>; readonly providerModelLoading: readonly string[]; readonly providerModelWarnings: Readonly<Record<string, string>>
@@ -758,11 +797,27 @@ function searchStatsOf(value: unknown): SessionSearchStats | null {
 export type { ComposerImage }
 
 export const isEmptyConversation = (snap: Snapshot): boolean =>
-  snap.connection === 'online' && !snap.turnActive && !snap.approval && !snap.question && !snap.failed && !snap.historyMore && !snap.historyError
+  snap.connection === 'online' && !snap.factory?.run && !snap.turnActive && !snap.approval && !snap.question && !snap.failed && !snap.historyMore && !snap.historyError
   && snap.blocks.every(b => (b.kind === 'notice' && !b.error) || (!snap.streamThinking && b.kind === 'thinking'))
 
 export const isBlankTask = (snap: Snapshot): boolean =>
   snap.tab === 'activity' && isEmptyConversation(snap) && !parseGoal(snap.goal) && !snap.fleet.length && !snap.todos?.length && !snap.plan
+
+export const canDraftFactory = (snap: Snapshot): boolean => Boolean(snap.factory && snap.personalizationSupported === true &&
+  !snap.planMode && !snap.acpConnecting && !snap.navigating && !snap.submissionPending && !snap.steeringPending && !snap.compacting && !snap.turnCount && isBlankTask(snap))
+
+export const canViewFactoryBoard = (snap: Snapshot): boolean => Boolean(snap.factory?.selected && snap.personalizationSupported === true &&
+  !isVscodeHost() && snap.storageScope === '' && !snap.noWorkspace && snap.cwd && snap.currentId && snap.sessionKey &&
+  snap.connection === 'online' && !snap.navigating && !snap.acpConnecting &&
+  (!snap.acpBinding || snap.acpBinding.transport === 'native') && (!snap.savedAcpBinding || snap.savedAcpBinding.transport === 'native') &&
+  (snap.factory.run ? snap.factory.run.sessionId === snap.currentId : canDraftFactory(snap)))
+
+// The brief can reuse an explicit Jobs visit, never stale rows kept for retry.
+export function factoryPeerJobs(snap: Snapshot): readonly FactoryBoardRow[] | undefined {
+  const board = snap.factoryBoard, run = snap.factory?.run
+  if (!run || !board?.rows || board.error || !canViewFactoryBoard(snap)) return
+  return board.rows.filter(row => row.sessionId !== run.sessionId && row.id !== run.id)
+}
 
 const clientHandshake = (): Record<string, unknown> => ({
   client_version: DESKTOP_VERSION, client_protocol: DESKTOP_DAEMON_PROTOCOL,
@@ -831,7 +886,7 @@ const wireRow = (row: Record<string, unknown>, currentId: string): SessionRow | 
     id, key: str(row.key) || id, title: str(row.title) || `#${id.slice(0, 6)}`, status, age: ageOf(row.updated_at ?? row.last_active),
     ...(activeAt === undefined ? {} : { activeAt }), ...(turnStartedAt === undefined || turnStartedAt === null ? {} : { turnStartedAt }),
     ...(provider === undefined ? {} : { provider }), ...(branch === undefined ? {} : { branch }),
-    ...(parentId ? { parentId } : {}),
+    ...(parentId ? { parentId } : {}), ...(row.last_stop_reason === 'provider_failed' || row.last_stop_reason === 'turn_failed' ? { failed: true as const } : {}),
     current: id === currentId, kind: str(row.kind ?? row.session_kind) === 'subagent' ? 'subagent' : 'main',
     turns: num(row.turn_count) ?? 0, messages: num(row.message_count) ?? num(row.messages) ?? 0, cwd: str(row.cwd), untitled: !str(row.title),
   } satisfies SessionRow
@@ -1022,7 +1077,7 @@ export function applyInflightTurn(builder: BlockBuilder, inflight: unknown): { r
     // Include visible messages before the first shared call for paged matches.
     const parts = paged ? existingBlocks.filter(b => b.kind === 'agent').map(b => b.text) : seen.agentParts
     const rest = anchored ? legacyAssistantTail(assistant, parts, paged)
-      : parts.map(t => t.trim()).join('') === assistant.trim() ? '' : assistant
+      : parts.join('').replace(/\s+/g, '') === assistant.replace(/\s+/g, '') ? '' : assistant
     if (rest) builder.push('text_part', { text: rest })
   }
   for (const rawSteer of Array.isArray(record.steers) ? record.steers.filter((v): v is string => typeof v === 'string') : []) {
@@ -1070,7 +1125,9 @@ const FIELD_CHANNEL: Readonly<Record<string, number>> = {
   searchOpen: SLICE_OVERLAY, learningOpen: SLICE_OVERLAY,
   connection: SLICE_CONNECTION | SLICE_COMPOSER, noWorkspace: SLICE_CONNECTION, daemonWarning: SLICE_CONNECTION,
   personalizationSupported: SLICE_CONNECTION | SLICE_COMPOSER, voiceChatSupported: SLICE_CONNECTION | SLICE_COMPOSER,
-  networkRetrying: SLICE_CONNECTION | SLICE_TRANSCRIPT, error: SLICE_CONNECTION | SLICE_TRANSCRIPT,
+  factory: SLICE_COMPOSER | SLICE_TRANSCRIPT | SLICE_SIDEBAR, factoryHints: SLICE_SIDEBAR, factoryNames: SLICE_SIDEBAR, factoryBoard: SLICE_TRANSCRIPT,
+  networkRetrying: SLICE_CONNECTION | SLICE_TRANSCRIPT | SLICE_COMPOSER, retryProgress: SLICE_TRANSCRIPT | SLICE_COMPOSER,
+  error: SLICE_CONNECTION | SLICE_TRANSCRIPT,
   waitingInteractions: SLICE_COMPOSER, approval: SLICE_COMPOSER | SLICE_TRANSCRIPT, question: SLICE_COMPOSER | SLICE_TRANSCRIPT, interactionHidden: SLICE_COMPOSER | SLICE_TRANSCRIPT,
   queue: SLICE_TRANSCRIPT, planMode: SLICE_COMPOSER, stopArmed: SLICE_COMPOSER, model: SLICE_COMPOSER | SLICE_TELEMETRY,
   permissionMode: SLICE_COMPOSER, delegationMode: SLICE_COMPOSER, reasoningEffort: SLICE_COMPOSER,
@@ -1108,6 +1165,10 @@ const SUMMARY_KEYS = ['model', 'text', 'think', 'title', 'body', 'message', 'err
 
 /** Compact one-line summary of an event for the Log tab. */
 function summarize(type: string, payload: Readonly<Record<string, unknown>>): string {
+  if (type === 'status_update' && payload.kind === 'network_retry') {
+    const retry = retryProgressFrom(payload, 0)
+    return retry ? retryProgressLabel(retry) : LEGACY_RETRY_LABEL
+  }
   if (type === 'text_part') {
     const t = payload.text
     return typeof t === 'string' && t ? (t.length > 120 ? `text=${t.slice(0, 120)}` : `text=${t}`) : '{}'
@@ -1156,12 +1217,18 @@ export class Store {
   private started = false
   private sessionKey = `desktop-${Math.random().toString(36).slice(2, 10)}`
   private voicePinned = false
+  // Reinitializing this socket for another thread revokes its Factory grant.
+  private get factoryPinned(): boolean {
+    const state = this.frame.factory
+    return !!state?.busy || factoryThreadStatus(state?.run) === 'working'
+  }
   private voiceMirror = false
   setVoiceMirror(active: boolean): void { this.voiceMirror = active }
 
   /** Keep this renderer and its event connection attached to the original
    * session. Other chats use the same navigation path as a running turn. */
   pinVoiceChat(): () => void {
+    if (this.frame.factory?.selected) throw new Error('Start a Harness thread to use live voice.')
     if (this.voicePinned || this.openingSession || this.openingFreshTask) throw new Error('Wait for the chat to open before starting live voice.')
     this.voicePinned = true
     return () => { this.voicePinned = false }
@@ -1239,7 +1306,7 @@ export class Store {
       metricPhase: null, metricPhaseStartedAt: null, cacheHitRate: null, cacheReadTokens: null, cacheWriteTokens: null,
       sessions: [], live: [], fleet: [], skillSuggestions: [], creatorTrace: [], backgroundJobs: [],
       currentId: '', sessionOpenRevision: 0, currentTitle: '', sessionKey: '', goal: '',
-      approval: null, question: null, waitingInteractions: [], interactionHidden: false, planMode: false, turnActive: false, networkRetrying: false, liveFocus: null,
+      approval: null, question: null, waitingInteractions: [], interactionHidden: false, planMode: false, turnActive: false, networkRetrying: false, retryProgress: null, liveFocus: null,
       turnFailed: false, turnSeconds: 0, turnStartedAt: null, blocks: [], error: null, tab: 'activity', turnCount: 0,
       queue: [], changes: [], changesKept: false, plan: null, todos: null, log: EMPTY_LOG, failed: null, stopArmed: false,
       settingsOpen: false, settingsTab: 'general', paletteOpen: false, pickerOpen: false, modelMenuOpen: false,
@@ -1359,6 +1426,7 @@ export class Store {
   }
 
   async connectAcpAgent(agentId: string, custom?: { readonly command: string; readonly args?: readonly string[] }, options?: { readonly additionalDirectories?: readonly string[]; readonly agent?: string; readonly modeId?: string; readonly resumeSessionId?: string; readonly sandbox?: boolean }): Promise<boolean> {
+    if (this.frame.factory?.selected) return false
     const cleanId = agentId.trim()
     if (!cleanId) return false
     if (cleanId === 'xerxes') return this.disconnectAcpAgent()
@@ -1396,6 +1464,10 @@ export class Store {
         if (!isCurrent()) return result.ok === true
       }
       const err = rpcErr(result, `Could not connect to ${cleanId}`)
+      if (err && result.code === 'project-missing') {
+        this.patch({ acpConnecting: false, acpError: null, cwdMissing: true })
+        return false
+      }
       if (err) {
         const hint = str(result.install_hint) || str(result.installHint)
         const redundantHint = Boolean(hint) && (err.includes(hint) || (/agy acp --login/i.test(err) && /agy acp --login/i.test(hint)))
@@ -1409,7 +1481,7 @@ export class Store {
       const ext = Boolean(binding?.connected && binding.transport !== 'native')
       this.patch({
         acpBinding: binding, ...(updatedAgents ? { acpAgents: updatedAgents } : {}), ...(binding?.connected ? { savedAcpBinding: null } : {}),
-        acpConnecting: false, acpError: null, acpAuthRequired: false, acpAuthMethods: [],
+        acpConnecting: false, acpError: null, acpAuthRequired: false, acpAuthMethods: [], cwdMissing: false,
         ...(ext ? { providerRelay: null, modelMenuOpen: false, pickerOpen: false, reasoningPickerOpen: false, delegationMenuOpen: false, skillSuggestions: [], swarm: null, swarmMessages: [], swarmInspect: null, swarmInspectTarget: null } : {}),
       })
       if (ext) { void this.refreshSwarm({ silent: true }); this.refreshProviderRelay() }
@@ -1866,7 +1938,141 @@ export class Store {
     }
   }
 
+  selectFactory(snap: Snapshot, selected: boolean): void {
+    const state = this.frame.factory
+    if (!state || state !== snap.factory || state.busy || state.run || this.voicePinned || (selected && !canDraftFactory(this.frame))) return
+    this.patch({ factory: { ...state, selected, error: '' }, factoryBoard: null })
+  }
+
+  // This view belongs to a single initialized, private thread. Its reads never
+  // patch FactoryState: an open board must not invalidate a worker's decisions.
+  private boardRead: FactoryBoardState | null = null
+
+  private currentBoard(snap: Snapshot): boolean {
+    const live = this.getSnapshot()
+    return canViewFactoryBoard(snap) && canViewFactoryBoard(live) && !this.voicePinned && !this.openingSession && this.sessionKey === live.sessionKey &&
+      live.factoryBoard === snap.factoryBoard && live.cwd === snap.cwd && live.currentId === snap.currentId &&
+      live.sessionKey === snap.sessionKey && live.sessionOpenRevision === snap.sessionOpenRevision
+  }
+
+  showFactoryBoard(snap: Snapshot, open: boolean): void {
+    if (!this.currentBoard(snap) || (open && (snap.factory !== this.frame.factory || snap.factory?.busy)) || Boolean(snap.factoryBoard?.open) === open) return
+    const board = snap.factoryBoard ?? { rows: null, truncated: false, error: '' }
+    this.patch({ factoryBoard: { ...board, open } })
+  }
+
+  async refreshFactoryBoard(snap: Snapshot): Promise<boolean> {
+    const board = snap.factoryBoard
+    if (!board?.open || !this.currentBoard(snap) || this.boardRead === board) return false
+    this.boardRead = board
+    try {
+      const result = await this.bridge.call('factory.run', { action: 'board', session_key: snap.sessionKey, session_id: snap.currentId })
+      if (!this.currentBoard(snap)) return false
+      if (result.ok !== true) throw new Error(str(result.error) || 'Could not load jobs')
+      const rows = parseFactoryBoard(result.board)
+      if (!rows || typeof result.truncated !== 'boolean' || new Set(rows.map(row => row.id)).size !== rows.length) {
+        throw new Error('Invalid jobs response. Refresh to try again.')
+      }
+      const owner = this.frame.factory?.run
+      const previous = new Map(board.rows?.map(row => [row.id, row]))
+      for (const row of rows) {
+        const known = previous.get(row.id)
+        if ((row.sessionId === snap.currentId && (row.id !== owner?.id || row.revision < owner.revision)) ||
+            (owner?.id === row.id && row.sessionId !== snap.currentId) ||
+            (known && (known.sessionId !== row.sessionId || known.revision > row.revision))) {
+          throw new Error('Jobs changed while loading. Refresh to try again.')
+        }
+      }
+      if (board.error || board.truncated !== result.truncated || JSON.stringify(board.rows) !== JSON.stringify(rows)) {
+        this.patch({ factoryBoard: { open: true, rows, truncated: result.truncated, error: '' } })
+      }
+      return true
+    } catch (error) {
+      const message = desktopError(error)
+      if (this.currentBoard(snap) && this.frame.factory === snap.factory && board.error !== message) {
+        this.patch({ factoryBoard: { ...board, error: message } })
+      }
+      return false
+    } finally { if (this.boardRead === board) this.boardRead = null }
+  }
+
+  async openFactoryJob(snap: Snapshot, row: FactoryBoardRow): Promise<void> {
+    if (!this.currentBoard(snap) || !snap.factoryBoard?.open || snap.factoryBoard.error || !snap.factoryBoard.rows?.includes(row)) return
+    if (row.sessionId === snap.currentId) { this.showFactoryBoard(snap, false); return }
+    // The host focuses the matching sibling or opens a saved thread. Do not
+    // reinitialize this socket, even for an empty composer or a paused build.
+    await this.requestWorkspace(async () => {
+      if (!this.bridge.openWorkspaceWindow) throw new Error('Reopen this job from the sidebar.')
+      await this.bridge.openWorkspaceWindow(snap.cwd, row.sessionId)
+    })
+  }
+
+  async newFactoryJob(snap: Snapshot, text = ''): Promise<void> {
+    if (!this.currentBoard(snap) || !snap.factoryBoard?.open) return
+    await this.openFreshWorkspace(snap.cwd, { draft: { kind: 'factory', text } })
+  }
+
+  private factoryRead: FactoryState | null = null
+
+  // The rendered state is the request token. Each initialize and each mutation
+  // replaces it, so neither a stale button nor a delayed poll can change a newer run.
+  async requestFactory(snap: Snapshot, input: FactoryRequest): Promise<boolean> {
+    const live = this.frame, state = live.factory
+    if (!state?.selected || state !== snap.factory || state.busy || live.connection !== 'online' || live.navigating || live.acpConnecting ||
+        !live.personalizationSupported || this.sessionKey !== live.sessionKey || this.voicePinned) return false
+    const { run } = state, read = input.action === 'status'
+    let params: Record<string, unknown>
+    if (input.action === 'draft') {
+      if (!canDraftFactory(live) || !input.text.trim()) return false
+      // A build from this app always runs until its checks pass or the user stops it.
+      params = { action: input.action, text: input.text.trim(), window: 'open',
+        ...(input.images?.length ? { images: input.images.map(img => ({ media_type: img.mediaType, data: img.data })) } : {}) }
+    } else {
+      if (!run || (read && this.factoryRead?.run?.sessionId === run.sessionId && this.factoryRead.run.id === run.id)) return false
+      if (input.action === 'discuss' && (!input.text.trim() || factoryThreadStatus(run) === 'working')) return false
+      params = read ? { action: 'status' } : { ...input, id: run.id, revision: run.revision }
+    }
+    const pending = read ? state : { ...state, busy: true, error: '' }
+    if (read) this.factoryRead = state
+    else this.patch({ factory: pending })
+    try {
+      const send = (): Promise<Record<string, unknown>> => this.bridge.call('factory.run', { ...params, session_key: live.sessionKey, session_id: live.currentId })
+      let result = await send()
+      if (this.frame.factory !== pending) return false
+      // A runtime older than this app has no open-ended builds. It rejects the option before starting, so ask for its longest one.
+      if (result.ok !== true && params.window === 'open' && result.error === 'Choose a build duration.') {
+        params = { ...params, window: 'extended' }
+        result = await send()
+        if (this.frame.factory !== pending) return false
+      }
+      if (result.ok !== true) throw new Error(str(result.error) || 'Build request failed')
+      const next = parseFactoryRun(result.run)
+      if (!next || next.sessionId !== live.currentId || (run && (run.id !== next.id || next.revision < run.revision))) throw new Error('Unexpected build response. Reopen this thread to refresh.')
+      // Stop can be undone with Reopen brief. The draft is valid only for the unchanged proposal.
+      const retryPlanner = input.action === 'continue' && run?.stage === 'brief' && run.status === 'ready' && run.proposal && next.revision > run.revision
+      const editable = next.proposal ?? next.brief
+      if (next.stage !== 'brief' || input.action === 'revise' || retryPlanner) rememberFactoryBrief(next, null)
+      else if (input.action === 'editChecks' && run?.status === 'blocked' && editable) {
+        // The new brief no longer carries receipts. Open the failed (or first unrun) command, without submitting it.
+        const passed = new Set(run.evidence.filter(e => e.exitCode === 0).map(e => e.command))
+        const failed = editable.checks.findIndex(check => !passed.has(check.command))
+        rememberFactoryBrief(next, editable, { failedCheck: Math.max(0, failed) })
+      }
+      const actionError = read && next.status === run?.status ? state.actionError : undefined
+      if (!read || next.revision !== run?.revision || next.updatedAt !== run.updatedAt || next.status !== run.status || state.error !== (actionError ?? '')) {
+        this.patch({ factory: { selected: true, run: next, busy: false, error: actionError ?? '', ...(actionError ? { actionError } : {}) } })
+        if (!run || run.status !== next.status) this.refreshSessions()
+      }
+      return true
+    } catch (error) {
+      const message = desktopError(error)
+      if (this.frame.factory === pending) this.patch({ factory: { ...state, busy: false, error: message, ...(!read ? { actionError: message } : {}) } })
+      return false
+    } finally { if (read && this.factoryRead === state) this.factoryRead = null }
+  }
+
   private async submitPrompt(promptText: string, display?: string, images: readonly ComposerImage[] = [], origin?: 'composer'): Promise<boolean> {
+    if (this.frame.factory?.selected) return false
     const trimmed = promptText.trim()
     if (!trimmed) return false
     const shown = display?.trim() || trimmed
@@ -1903,6 +2109,7 @@ export class Store {
   private flushSync(): void { this.frameDirty = true; this.materializeFrame(); this.emit(true) }
 
   async submit(text: string, display?: string, images: readonly ComposerImage[] = [], origin?: 'composer'): Promise<boolean> {
+    if (this.frame.factory?.selected) return false
     const trimmed = text.trim()
     if (!trimmed) return false
     // Provenance is opt-in. Synthetic helpers, slash expansions, retries and queued
@@ -1976,6 +2183,7 @@ export class Store {
   }
 
   async steer(text: string, images: readonly ComposerImage[] = []): Promise<boolean> {
+    if (this.frame.factory?.selected) return false
     const cleaned = text.trim()
     if (!cleaned && !images.length) return false
     const sessionKey = this.sessionKey, shownImages = images.map(img => `data:${img.mediaType};base64,${img.data}`)
@@ -2022,6 +2230,7 @@ export class Store {
   }
 
   async steerNow(text: string, images: readonly ComposerImage[] = [], promoted?: QueueItem): Promise<boolean> {
+    if (this.frame.factory?.selected) return false
     const cleaned = text.trim()
     if (!cleaned && !images.length) return false
     const state = this.getSnapshot()
@@ -2191,11 +2400,21 @@ export class Store {
   private async openSessionNow(id: string, version: number, known?: SessionRow): Promise<boolean> {
     const cleanCwd = (v: string): string => v.replace(/\/+$/, '') || '/'
     const findRow = () => [...this.frame.sessions, ...this.frame.live].find(s => s.id === id) ?? known
+    const pinnedBuild = this.factoryPinned
     try {
       const row = findRow()
-      if (this.voiceMirror && id !== this.frame.currentId &&
-          await this.bridge.openWorkspaceWindow?.(row?.cwd || this.frame.cwd, id, { existingOnly: true })) return false
-      if (this.frame.turnActive || this.voicePinned) {
+      // Route back to an existing owner view rather than opening a second copy
+      // that cannot answer the original window's pending approvals.
+      if ((this.voiceMirror || (this.frame.factory && !pinnedBuild && !this.frame.turnActive && !this.voicePinned)) && id !== this.frame.currentId) {
+        try {
+          if (await this.bridge.openWorkspaceWindow?.(row?.cwd || this.frame.cwd, id, { existingOnly: true })) return false
+        } catch (error) {
+          if (version === this.sessionNavigationVersion) this.patch({ workspaceError: desktopError(error) })
+          return false
+        }
+      }
+      if (version !== this.sessionNavigationVersion) return false
+      if (this.frame.turnActive || this.voicePinned || this.factoryPinned) {
         if (id === this.frame.currentId) { this.patch({ sessionOpenRevision: this.frame.sessionOpenRevision + 1 }); return false }
         if (!this.bridge.openWorkspaceWindow) throw new Error('This desktop build cannot open another session window. Relaunch the updated app.')
         await this.bridge.openWorkspaceWindow(row?.cwd || this.frame.cwd, id); return false
@@ -2214,6 +2433,7 @@ export class Store {
       return true
     } catch (error) {
       if (version !== this.sessionNavigationVersion) return true
+      if (pinnedBuild || this.factoryPinned) { this.patch({ workspaceError: desktopError(error) }); return false }
       if (RUNNING_ELSEWHERE.test(error instanceof Error ? error.message : String(error))) {
         try {
           const row = findRow()
@@ -2298,7 +2518,7 @@ export class Store {
 
   private startOrOpenFresh(agentPreset?: string): void {
     if (this.frame.connection !== 'online') { this.patch({ workspaceError: 'Not connected to this workspace yet.' }); return }
-    if (this.frame.turnActive || this.voicePinned) {
+    if (this.frame.turnActive || this.voicePinned || this.factoryPinned) {
       void this.openFreshWorkspace(this.frame.cwd || undefined, agentPreset ? { agentPreset } : {})
       return
     }
@@ -2308,7 +2528,7 @@ export class Store {
   startCreatorMode(): void { this.startOrOpenFresh('creator') }
 
   private beginFreshTask(agentPreset?: string): Promise<boolean> {
-    if (this.openingSession || this.openingFreshTask || this.frame.turnActive || this.frame.connection !== 'online') return Promise.resolve(false)
+    if (this.openingSession || this.openingFreshTask || this.frame.turnActive || this.factoryPinned || this.frame.connection !== 'online') return Promise.resolve(false)
     const version = ++this.sessionNavigationVersion, sessionKey = `desktop-${Math.random().toString(36).slice(2, 10)}`
     this.openingFreshTask = true
     this.patch({ connection: 'connecting', navigating: 'fresh', wsMenuOpen: false })
@@ -2592,11 +2812,14 @@ export class Store {
   /** Read the session's allowed routes first. Never enumerate host profiles for a local relay. */
   async loadPickerProfiles(signal: AbortSignal, publish: (profiles: readonly PickerProfile[]) => void, refresh = false): Promise<void> {
     const { sessionKey, isCurrent } = this.captureSessionRequest()
-    const current = (): boolean => !signal.aborted && isCurrent()
+    const native = this.nativeModelPicker(), revision = this.peek('modelCatalogRevision')
+    const current = (): boolean => !signal.aborted && isCurrent() && native === this.nativeModelPicker() && revision === this.peek('modelCatalogRevision')
     const params = { session_key: sessionKey, for_model_selection: true }
     const result = await this.bridge.call('provider_list', params)
     if (!current()) return
     if (result.ok === false) throw new Error(str(result.error) || 'Could not list providers')
+    // Older runtimes may only expose the unscoped fetch_models list.
+    if (native && !Array.isArray(result.profiles) && result.local_setup !== true) return
     const profiles = new Map<string, PickerProfile>()
     const pending: { name: string; key: string }[] = []
     for (const [k, item] of this.pickerCache) if (item.expires <= Date.now()) this.pickerCache.delete(k)
@@ -2606,18 +2829,19 @@ export class Store {
       const label = optStr(row, 'label') ?? name, provider = str(row.provider), model = str(row.model)
       const existing = profiles.get(name)
       const configured = existing?.models ?? []
-      const models = model && !configured.some(m => m.id === model) ? [...configured, { id: model, provider: label }] : configured
+      const models = (!native || result.local_setup === true) && model && !configured.some(m => m.id === model) ? [...configured, { id: model, provider: label }] : configured
       const profile = { name, label, provider, active: row.active === true || Boolean(existing?.active), models }
       profiles.set(name, profile)
       if (result.local_setup === true || existing) continue
+      // A previous successful open doesn't confirm what a native provider serves now.
       const key = JSON.stringify([this.frame.storageScope, name, provider, row.base_url, model, label])
-      const cached = !refresh && this.pickerCache.get(key)
+      const cached = !native && !refresh && this.pickerCache.get(key)
       if (cached) profiles.set(name, { ...profile, models: cached.models })
       else pending.push({ name, key })
     }
-    const update = (): void => publish([...profiles.values()].sort((a, b) => Number(b.active) - Number(a.active)))
+    const update = (): void => publish([...profiles.values()].filter(p => !native || p.models.length).sort((a, b) => Number(b.active) - Number(a.active)))
     update()
-    // Make configured models usable immediately, even when another endpoint is slow.
+    // Publish each confirmed route without waiting for slower endpoints.
     const worker = async (): Promise<void> => {
       while (current()) {
         const job = pending.shift()
@@ -2627,11 +2851,12 @@ export class Store {
           const found = await this.bridge.call('fetch_models', { ...params, profile_name: name, ...(refresh ? { refresh: true } : {}) })
           if (!current()) return
           if (found.ok === false) throw new Error(str(found.error) || 'Could not load models')
-          const ids = new Set([...(strArr(found.models, true) ?? []), ...profile.models.map(m => m.id)])
-          const models = toChoices([...ids], found.catalog, profile.label)
+          const ids = native ? confirmedModelIds(found, name)
+            : [...new Set([...(strArr(found.models, true) ?? []), ...profile.models.map(m => m.id)])]
+          const models = toChoices(ids, found.catalog, profile.label)
           const warning = str(found.warning) || (!models.length ? 'No models reported' : '')
           profiles.set(name, { ...profile, models, ...(warning ? { warning } : {}) })
-          if (!warning) this.pickerCache.set(key, { models, expires: Date.now() + 60_000 })
+          if (!native && !warning) this.pickerCache.set(key, { models, expires: Date.now() + 60_000 })
         } catch (error) {
           if (!current()) return
           profiles.set(name, { ...profile, warning: desktopError(error) })
@@ -2648,7 +2873,7 @@ export class Store {
     const binding = this.frame.acpBinding ?? this.frame.savedAcpBinding
     if (binding && binding.transport !== 'native' && !await this.disconnectAcpAgent()) return false
     if (!isCurrent() || this.frame.turnActive) return false
-    const result = await this.bridge.call('set_model', { session_key: sessionKey, provider_profile: profile.name, model, session_only: true })
+    const result = await this.bridge.call('set_model', { session_key: sessionKey, provider_profile: profile.name, model, session_only: true, remember: true })
     if (!isCurrent()) return false
     if (result.ok !== true) throw new Error(str(result.error) || 'Could not switch models')
     this.patch({ model: str(result.model) || model, models: profile.models, modelsError: null })
@@ -2658,16 +2883,28 @@ export class Store {
 
   loadModels(force = false): void {
     if ((!force && this.frame.models.length) || this.frame.modelsLoading) return
-    this.patch({ modelsLoading: true, modelsError: null })
+    const { isCurrent } = this.captureSessionRequest()
+    const native = this.nativeModelPicker(), revision = this.peek('modelCatalogRevision')
+    const current = (): boolean => {
+      if (revision !== this.peek('modelCatalogRevision')) return false
+      if (isCurrent() && native === this.nativeModelPicker()) return true
+      this.patch({ modelsLoading: false })
+      return false
+    }
+    this.patch({ modelsLoading: true, modelsError: null, ...(native ? { models: [] } : {}) })
     void this.bridge.call('fetch_models', { for_model_selection: true }).then(result => {
+      if (!current()) return
       if (result.ok === false) {
         const message = str(result.error) || 'model discovery failed'
         this.patch({ modelsLoading: false, modelsError: message })
         this.builder.push('notification', { severity: 'error', message }); this.notify(); return
       }
-      const ids = Array.isArray(result.models) ? (result.models as unknown[]).map(str).filter(Boolean) : []
+      const ids = native ? confirmedModelIds(result) : strArr(result.models) ?? []
       this.patch({ models: toChoices(ids, result.catalog, str(result.profile_label)), modelsLoading: false, modelsError: null })
-    }).catch(error => { this.patch({ modelsLoading: false, modelsError: desktopError(error) }); this.fail(error) })
+    }).catch(error => {
+      if (!current()) return
+      this.patch({ modelsLoading: false, modelsError: desktopError(error) }); this.fail(error)
+    })
   }
 
   loadProviderModels(profileName: string, force = false): void {
@@ -2702,7 +2939,7 @@ export class Store {
       return knownDefault ? 'Name is required.' : 'Name and base URL are required.'
     }
     if (this.frame.turnActive) return 'Wait for the current turn to finish before changing providers.'
-    const { sessionKey, isCurrent } = this.captureSessionRequest()
+    const { sessionKey, isCurrent } = this.captureSessionRequest(), external = this.externalChatAgent()
     const params: Record<string, unknown> = { name, ...(model ? { model } : {}), ...(baseUrl ? { base_url: baseUrl } : {}), ...(provider ? { provider } : {}), ...(profile.apiKey?.trim() ? { api_key: profile.apiKey.trim() } : {}), ...(typeof profile.responsesApi === 'boolean' ? { responses_api: profile.responsesApi } : {}) }
     return this.bridge.call('provider_save', params).then(async result => {
       if (result.ok === false) {
@@ -2711,6 +2948,11 @@ export class Store {
       }
       const saved = recOf(result.profile) ?? {}
       void this.loadProviders(); this.loadModels(true)
+      // An external agent only accepts its own models, so its chat is left alone.
+      if (external) {
+        if (isCurrent()) { this.builder.push('notification', { severity: 'info', message: `provider \`${name}\` saved for new chats; this chat stays on ${external}` }); this.notify() }
+        return null
+      }
       try {
         const applied = await this.bridge.call('set_model', { session_key: sessionKey, model: str(saved.model) || model, provider_profile: name })
         if (applied.ok === false) throw new Error(str(applied.error) || 'Model change was refused')
@@ -2807,6 +3049,16 @@ export class Store {
       await this.bridge.openWorkspaceWindow(directory)
     })
   }
+  canLocateFolder(): boolean { return typeof window !== 'undefined' && Boolean(window.xerxes?.relocateWorkspace) && !this.frame.storageScope?.startsWith('ssh:') }
+  /** Ask where this thread's folder is now. The host reloads the thread there. */
+  async locateFolder(): Promise<string> {
+    try { await this.bridge.relocateWorkspace?.(this.frame.cwd); return '' }
+    catch (error) { return desktopError(error) }
+  }
+  /** The same for a project picked from the workspace menu. */
+  locateWorkspace(cwd: string): Promise<void> {
+    return this.requestWorkspace(async () => { if (await this.bridge.relocateWorkspace?.(cwd)) void this.refreshSessions() })
+  }
   enterWorkspace(cwd: string): Promise<void> {
     if (!cwd) return Promise.resolve()
     setThreadInboxState(c => unhideWorkspaceInState(c, cwd))
@@ -2874,7 +3126,7 @@ export class Store {
     this.patch({ providerSwitching: name, providerSwitchError: null })
     void this.bridge.call('provider_select', { name }).then(result => {
       if (result.ok === false) { this.patch({ providerSwitchError: str(result.error) || 'Provider switch was refused. Select a provider to retry.' }); return }
-      if (isCurrent() && target.model) this.patch({ model: target.model })
+      if (isCurrent() && target.model && !this.externalChatAgent()) this.patch({ model: target.model })
       void this.loadProviders(); this.loadModels(true)
     }).catch(error => this.patch({ providerSwitchError: desktopError(error) })).finally(() => this.patch({ providerSwitching: null }))
   }
@@ -3096,7 +3348,7 @@ export class Store {
 
   async startTask(objective: string, planFirst: boolean, agentPreset?: string, model?: string): Promise<void> {
     if (this.frame.turnActive || this.frame.connection !== 'online') return
-    if (this.voicePinned) {
+    if (this.voicePinned || this.factoryPinned) {
       await this.openFreshWorkspace(this.frame.cwd, { draft: { kind: 'template', objective, planFirst,
         agentPreset: agentPreset || 'default', model: model ?? '' } })
       return
@@ -3204,6 +3456,12 @@ export class Store {
       if (!path) throw new Error('The new worktree has no workspace path.')
       await this.openFreshWorkspace(path, draft ? { draft } : isBlankTask(this.frame) ? this.newThreadOptions() : {})
     } catch (error) { if (isCurrent()) this.patch({ workspaceError: desktopError(error) }) }
+  }
+
+  /** The agent this chat belongs to when that is not Xerxes, connected or only saved. */
+  private externalChatAgent(): string | null {
+    const binding = [this.frame.acpBinding, this.frame.savedAcpBinding].find(b => b && b.transport !== 'native')
+    return binding?.name ?? null
   }
 
   private isExternalAcpConnected(): boolean { return Boolean(this.frame.acpBinding?.connected && this.frame.acpBinding.transport !== 'native') }
@@ -3528,10 +3786,10 @@ export class Store {
     this.preparingSubmissions.delete(this.sessionKey)
     if (this.frame.navigating) this.patch({ navigating: null })
     if (error !== undefined) this.patch({ error: error instanceof Error ? error.message : String(error) })
-    if (this.supportsConnectionLease) { this.patch({ connection: 'offline' }); return }
+    if (this.supportsConnectionLease) { this.patch({ connection: 'offline', networkRetrying: false, retryProgress: null }); return }
     if (this.frame.connection !== 'offline' && this.frame.turnActive) {
       this.stopTick(); this.pendingAgentCalls.clear(); this.stopFleetPoll(); this.builder.finalize()
-      this.patch({ connection: 'offline', turnActive: false, turnSeconds: 0 }); return
+      this.patch({ connection: 'offline', turnActive: false, networkRetrying: false, retryProgress: null, turnSeconds: 0 }); return
     }
     if (this.frame.connection !== 'offline') this.patch({ connection: 'offline' })
   }
@@ -3564,10 +3822,15 @@ export class Store {
     getWorkspaceDirectories: () => window.xerxes.getWorkspaceDirectories?.() ?? Promise.resolve([]),
     removeWorkspace: dir => window.xerxes.removeWorkspace?.(dir) ?? Promise.resolve([]),
     restoreWorkspace: dir => window.xerxes.restoreWorkspace?.(dir) ?? Promise.resolve([]),
+    relocateWorkspace: dir => window.xerxes.relocateWorkspace?.(dir) ?? Promise.reject(new Error('This host cannot move a project folder.')),
     remote: (action, params) => window.xerxes.remote?.(action, params) ?? Promise.reject(new Error('This host cannot manage remote workspaces.')),
     appUpdate: action => window.xerxes.appUpdate?.(action) ?? Promise.reject(new Error('Update the desktop app to check for updates.')),
     onAppUpdate: handler => window.xerxes.onAppUpdate?.(handler) ?? (() => {}),
-    openWorkspaceWindow: (directory, resumeSessionId, options) => window.xerxes.openWorkspaceWindow ? window.xerxes.openWorkspaceWindow(directory, resumeSessionId, options) : Promise.reject(new Error('This desktop build cannot open additional windows. Relaunch the updated app.')),
+    openWorkspaceWindow: (directory, resumeSessionId, options) => {
+      if (window.xerxes.openWorkspaceWindow) return window.xerxes.openWorkspaceWindow(directory, resumeSessionId, options)
+      if (options?.existingOnly) return Promise.resolve(null)
+      return Promise.reject(new Error('This desktop build cannot open additional windows. Relaunch the updated app.'))
+    },
     startsFresh: () => window.xerxes.startsFresh?.() ?? Promise.resolve(false),
     freshPreset: () => window.xerxes.freshPreset?.() ?? Promise.resolve(null),
     freshDraft: () => window.xerxes.freshDraft?.() ?? Promise.resolve(null),
@@ -3658,7 +3921,7 @@ export class Store {
     const clearBeforeFold = () => { if (preserve && !clearedForPreserve) { clearedForPreserve = true; this.changes.clear(); this.foldedToolIds.clear() } }
     for (const raw of executions) {
       const ex = recOf(raw)
-      if (!ex || ex.permitted === false || ex.error) continue
+      if (!ex || ex.permitted === false || ex.error || toolFailureText(ex)) continue
       const args = parseArgs(ex.arguments ?? ex.inputs ?? ex.input), diffs = parseStructuredDiffs(ex.diffs, ex.diff)
       if (diffs.length > 1) {
         for (const entry of diffs) { const s = editStatsOf(ex.name, {}, entry, ex.locations); if (s) { clearBeforeFold(); this.foldChange(s, {}, str(ex.name), entry); folded = true } }
@@ -3740,12 +4003,28 @@ export class Store {
     }
     throw lastError
   }
-  private callInitialize(params: Record<string, unknown>): Promise<Record<string, unknown>> { return this.callWithHistoryLimit('initialize', { ...params, ...clientHandshake() }, [100, 25, 5, 1, 0]) }
+  private callInitialize(params: Record<string, unknown>): Promise<Record<string, unknown>> { return this.callWithHistoryLimit('initialize', { ...params, ...(params.resume_session_id ? {} : { last_model: true }), ...clientHandshake() }, [100, 25, 5, 1, 0]) }
   private callHistoryPage(sessionKey: string, before: string | null): Promise<Record<string, unknown>> { return this.callWithHistoryLimit('session.history', { session_key: sessionKey, ...(before !== null ? { before } : {}) }, [100, 25, 5, 1]) }
 
   private async initialize(extra: Record<string, unknown>, draft?: FreshDraft | null): Promise<Record<string, unknown>> {
     const result = await this.callInitialize({ session_key: this.sessionKey, ...extra })
     if (result.ok === false) throw new Error(str(result.error) || 'Session initialization was rejected')
+    if (draft?.kind === 'factory') {
+      // Resolve private-thread and ACP eligibility before the composer first reads its draft.
+      return this.batch(() => {
+        this.applyInitializedSession(result, extra)
+        const snap = this.getSnapshot(), key = draftKey(snap.cwd, snap.currentId)
+        if (snap.factory && !snap.factory.selected && !composerDraft(key)) {
+          this.selectFactory(snap, true)
+          if (this.peek('factory')?.selected) {
+            if (draft.text) writeDraft(key, draft.text)
+            return result
+          }
+        }
+        this.patch({ workspaceError: 'Could not open a Darius Immortals draft here. Return to Jobs and try again.' })
+        return result
+      })
+    }
     if (draft?.kind === 'composer') {
       const session = this.sessionOf(result)
       const key = draftKey((this.frame.storageScope ?? '') + str(result.cwd ?? session.cwd), str(result.session_id ?? session.id) || str(session.key) || this.sessionKey)
@@ -3755,12 +4034,34 @@ export class Store {
     return this.applyInitializedSession(result, extra)
   }
 
+  /** A job that stopped only because its window closed carries on once the thread is open again. */
+  async resumeInterruptedFactory(): Promise<boolean> {
+    const snap = this.frame
+    return snap.factory?.run?.interrupted === true && this.requestFactory(snap, { action: 'resume' })
+  }
+
   private applyInitializedSession(result: Record<string, unknown>, extra: Record<string, unknown>, explicitNavigation = false, extraPatch?: Partial<Snapshot>): Record<string, unknown> {
     let shouldRefreshAcpAgents = false
     this.batch(() => {
       this.supportsConnectionLease = result.connection_lease_supported === true
       const session = this.sessionOf(result), replay = Array.isArray(result.reconnect_events) ? result.reconnect_events : null
       const sessionId = str(result.session_id ?? session.id)
+      const leaving = this.peek('factory')?.run
+      const previousFactory = this.peek('currentId') === sessionId ? this.peek('factory') : null
+      const sessionMetadata = recOf(session.metadata)
+      const supportsFactory = result.factory_supported === true && result.personalization_supported === true && !isVscodeHost() &&
+        this.peek('storageScope') === '' && !this.peek('noWorkspace') && str(result.cwd ?? session.cwd) && sessionId &&
+        (session.kind ?? session.session_kind ?? sessionMetadata?.session_kind ?? 'main') === 'main' && !sessionMetadata?.shared && !sessionMetadata?.parent_session_id
+      const restored = supportsFactory ? parseFactoryRun(result.factory_run) : undefined
+      const run = restored?.sessionId === sessionId ? restored : null
+      const invalid = result.factory_run != null && !run
+      // Session lists deliberately contain no private build state. Keep just
+      // a bounded hint in this window while the owner visits other threads.
+      const hints = supportsFactory ? (this.peek('factoryHints') ?? []).filter(h => h.id !== sessionId && h.id !== leaving?.sessionId) : []
+      if (supportsFactory && leaving && leaving.sessionId !== sessionId) {
+        hints.push({ id: leaving.sessionId, cwd: this.peek('cwd'), waiting: factoryThreadStatus(leaving) === 'waiting',
+          ...(leaving.title ? { title: leaving.title } : {}) })
+      }
       if (sessionId !== this.peek('currentId') || str(result.cwd ?? session.cwd) !== this.peek('cwd')) this.invalidateMcpStatus()
       const preserveLiveTranscript = !explicitNavigation && replay !== null && this.peek('currentId') === sessionId
       const adoptedKey = str(session.key) || (typeof extra.session_key === 'string' ? extra.session_key : '')
@@ -3781,7 +4082,13 @@ export class Store {
       if (!preserveLiveTranscript) { this.preparingSubmissions.clear(); this.optimisticSubmissions.clear() }
       const reportedContextLimit = num(result.context_limit), contextLimit = reportedContextLimit !== null && reportedContextLimit > 0 ? reportedContextLimit : null
       // Restore outstanding requests first. Replay may resolve one or add another.
-      this.patch({ currentId: sessionId, approval: null, question: null, waitingInteractions: [], interactionHidden: false })
+      this.patch({ currentId: sessionId, approval: null, question: null, waitingInteractions: [], interactionHidden: false,
+        factoryHints: this.sessionKey ? hints.slice(-64) : [], factoryBoard: null,
+        factory: supportsFactory && this.sessionKey ? {
+          selected: Boolean(run || invalid || previousFactory?.selected), run, busy: false,
+          error: invalid ? 'Could not load this build. Reopen the thread to refresh.' : '',
+        } : null,
+      })
       for (const raw of Array.isArray(result.pending_interactions) ? result.pending_interactions : []) {
         const r = recOf(raw), payload = r && recOf(r.payload)
         if (r && payload && (r.type === 'approval_request' || r.type === 'question_request')) this.onEvent({ type: r.type, payload })
@@ -3807,7 +4114,7 @@ export class Store {
         connection: 'online', navigating: null, error: null, currentId: sessionId, currentTitle: str(session.title), sessionKey: this.sessionKey,
         personalizationSupported: result.personalization_supported === true,
         voiceChatSupported: result.voice_chat_supported === true,
-        cwd: str(result.cwd ?? session.cwd), model: str(result.model ?? session.model), planMode: (result.plan_mode ?? session.plan_mode) === true,
+        cwd: str(result.cwd ?? session.cwd), cwdMissing: result.cwd_missing === true, model: str(result.model ?? session.model), planMode: (result.plan_mode ?? session.plan_mode) === true,
         delegationMode: delegationModeValue(result.delegation_mode ?? session.delegation_mode),
         harnessMode: harnessModeValue(result.harness_mode ?? session.harness_mode), harnessModePending: false, harnessModeError: null,
         ...(str(result.reasoning_effort) ? { reasoningEffort: str(result.reasoning_effort) } : {}),
@@ -3815,7 +4122,7 @@ export class Store {
         daemonWarning: daemonCompatibilityWarning(result), costUsd: costUsdFromPayload(result),
         costBasis: (result.cost_basis ?? session.cost_basis) === 'subscription' ? 'subscription' : null, contextMax: contextLimit,
         ...(this.peek('currentId') !== sessionId ? { goal: '' } : {}),
-        ...(daemonInTurn ? { turnStartedAt: resolvedTurnStartedAt, turnSeconds: resolvedTurnSeconds } : { turnActive: false, turnSeconds: 0, turnStartedAt: null, queue: this.queue, liveFocus: null, networkRetrying: false, ...(session.status !== 'working' ? { compacting: undefined } : {}) }),
+        ...(daemonInTurn ? { turnStartedAt: resolvedTurnStartedAt, turnSeconds: resolvedTurnSeconds } : { turnActive: false, turnSeconds: 0, turnStartedAt: null, queue: this.queue, liveFocus: null, networkRetrying: false, retryProgress: null, ...(session.status !== 'working' ? { compacting: undefined } : {}) }),
         ...(str(result.permission_mode) ? { permissionMode: str(result.permission_mode) } : {}),
         ...this.telemetryFromSession(session),
       })
@@ -3825,7 +4132,6 @@ export class Store {
         this.swarmLoadVersion++
         this.patch({ swarm: inlineSwarm, swarmMessages: [], swarmInspect: null, swarmInspectTarget: '', swarmLoading: false, swarmError: null, swarmOpen: false })
       } else if (inlineSwarm) this.patch({ swarm: inlineSwarm })
-      const sessionMetadata = recOf(session.metadata)
       const rawLiveAcp = parseAcpSessionBinding(result.acp_binding ?? session.acp_binding), rawSavedAcp = parseAcpSessionBinding(result.saved_acp_binding ?? session.saved_acp_binding), rawMetaAcp = parseAcpSessionBinding(sessionMetadata?.acp_binding)
       const inlineAcpBinding = rawLiveAcp?.connected ? rawLiveAcp : !rawLiveAcp && !rawSavedAcp && rawMetaAcp?.connected ? rawMetaAcp : null
       const savedAcpBinding = inlineAcpBinding ? null : rawSavedAcp ? { ...rawSavedAcp, connected: false } : rawLiveAcp && !rawLiveAcp.connected ? rawLiveAcp : rawMetaAcp && !rawMetaAcp.connected ? rawMetaAcp : null
@@ -3904,6 +4210,17 @@ export class Store {
       this.agentMembers.set(key, { ...member, group: { ...member.group, costUsd: known, ...(partial ? { costPartial: true } : {}) } }); touched = true
     }
     if (touched) { this.builder.pushAgents([...this.agentMembers.values()]); this.notify() }
+  }
+
+  /** A new turn keeps the agents that are still running, with the rest of their workflow, in one live card. */
+  private carryRunningAgents(): void {
+    const all = [...this.agentMembers.values()], running = all.filter(m => m.status === 'working')
+    const groups = new Set(running.flatMap(m => m.group ? [m.group.id] : []))
+    const carried = all.filter(m => m.status === 'working' || (m.group && groups.has(m.group.id)))
+    this.builder.closeAgentsCard(new Set(carried.map(m => m.key)))
+    this.agentMembers.clear()
+    for (const m of carried) this.agentMembers.set(m.key, m)
+    if (carried.length) this.builder.pushAgents(carried)
   }
 
   private syncAgentMembersFromFleet(fleet: readonly SessionRow[]): void {
@@ -4094,7 +4411,29 @@ export class Store {
       const prev = this.getSnapshot()
       if (JSON.stringify(prev.live) !== JSON.stringify(live) || JSON.stringify(prev.sessions) !== JSON.stringify(history) || JSON.stringify(prev.sessionActivity) !== JSON.stringify(sessionActivity)) this.patch({ live, sessions: history, sessionActivity })
       this.enrichUntitled(history)
+      void this.readFactoryNames([...live, ...history])
     }).finally(() => { if (this.sessionsRead === read) this.sessionsRead = null; if (read.again) this.refreshSessions() })
+  }
+
+  private factoryNamesRead = 0
+  private factoryNamesMissed = 0
+
+  /** Asks only when the list shows a Darius job without its name, and at most twice a minute. */
+  private async readFactoryNames(rows: readonly SessionRow[]): Promise<void> {
+    const unnamed = (known: Readonly<Record<string, string>>) => rows.some(row => !row.provider && !known[row.id] && unnamedFactoryTitle(row.title))
+    const known = this.peek('factoryNames') ?? {}
+    if (!unnamed(known) || Date.now() - this.factoryNamesRead < 30_000 || this.peek('storageScope') !== '' || isVscodeHost()) return
+    this.factoryNamesRead = Date.now()
+    try {
+      const result = await this.bridge.call('factory.names', {}), names = result.ok === true ? recOf(result.names) : null
+      const next = { ...known, ...Object.fromEntries(Object.entries(names ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && !unnamedFactoryTitle(entry[1]))) }
+      if (JSON.stringify(next) !== JSON.stringify(known)) this.patch({ factoryNames: next })
+      if (!unnamed(next)) { this.factoryNamesMissed = 0; return }
+    } catch { /* The list keeps the shared name. */ }
+    // A runtime that has just started may not know every job yet. An older one never answers, so stop after a few tries.
+    if (++this.factoryNamesMissed > 3) return
+    const retry = setTimeout(() => { this.factoryNamesRead = 0; void this.readFactoryNames([...this.frame.live, ...this.frame.sessions]) }, 3_000 * this.factoryNamesMissed) as unknown as { unref?: () => void }
+    retry.unref?.()
   }
 
   private enrichUntitled(rows: readonly SessionRow[]): void {
@@ -4162,6 +4501,20 @@ export class Store {
     }
   }
 
+  private nativeModelPicker(): boolean {
+    return !isVscodeHost() && ![this.peek('acpBinding'), this.peek('savedAcpBinding')].some(b => b && b.transport !== 'native')
+  }
+
+  private isModelFallbackWarning(payload: Readonly<Record<string, unknown>>): boolean {
+    const message = str(payload.message)
+    if (!message.startsWith(MODEL_FALLBACK_PREFIX) || (payload.severity ?? payload.level) !== 'warning' ||
+        payload.category || payload.type || payload.body || payload.error || payload.skill || !this.nativeModelPicker()) return false
+    // Match Composer: preserve notifications on older layouts.
+    const root = typeof document !== 'undefined' ? document.documentElement : undefined
+    const style = root?.getAttribute?.('data-style') ?? root?.dataset.style
+    return style === 'vibes' || style === 'neo' || Boolean(this.peek('factory')?.selected)
+  }
+
   private onEvent(event: DaemonEvent): void {
     const { type, payload } = event
     if (type === 'desktop_connection') {
@@ -4170,6 +4523,10 @@ export class Store {
       return
     }
     if (type === 'session_attention') { void this.refreshSessions(); return }
+    if (type === 'notification' && this.isModelFallbackWarning(payload)) {
+      if (this.matchesSession(payload)) this.patch({ models: [], modelsLoading: false, modelCatalogRevision: (this.peek('modelCatalogRevision') ?? 0) + 1 })
+      return
+    }
     this.pushLog(type, payload)
     if (type === 'learning_changed') {
       if (str(payload.workspace) !== (this.frame.learning?.workspace ?? this.frame.cwd)) return
@@ -4234,7 +4591,7 @@ export class Store {
         }
         this.preparingSubmissions.delete(this.sessionKey)
         for (const [id, steer] of this.pendingSteers) if (steer.session === this.sessionKey && steer.turnEnded) this.pendingSteers.delete(id)
-        this.builder.finalize(); this.builder.closeAgentsCard(); this.agentMembers.clear()
+        this.builder.finalize(); this.carryRunningAgents()
         this.startTurn(); this.refreshFleet(); return
       }
       case 'text_part': {
@@ -4259,7 +4616,7 @@ export class Store {
         this.builder.push(type, payload); this.notify(SLICE_TRANSCRIPT); return
       }
       case 'tool_result': {
-        const okResult = payload.permitted !== false && !payload.error, name = str(payload.name)
+        const okResult = payload.permitted !== false && !payload.error && !toolFailureText(payload), name = str(payload.name)
         if (okResult) {
           const todos = todosFromResult(payload.name, payload.return_value)
           if (todos !== null) this.patch({ todos })
@@ -4395,8 +4752,11 @@ export class Store {
         let structural = false
         if (payload.kind === 'compressing') { patch.compacting = str(payload.text) || 'Compacting the conversation…'; structural = true }
         else if (curCompacting && (payload.kind === 'compaction' || payload.turn_count !== undefined)) { patch.compacting = undefined; structural = true }
-        if (payload.kind === 'network_retry') { patch.networkRetrying = true; structural = true }
-        if (payload.kind === 'provider_ready') { patch.networkRetrying = false; structural = true }
+        if (payload.kind === 'network_retry' && this.peek('turnActive')) {
+          patch.networkRetrying = true; patch.retryProgress = retryProgressFrom(payload, now); structural = true
+        }
+        if (typeof payload.cwd_missing === 'boolean' && payload.cwd_missing !== (this.peek('cwdMissing') === true)) { patch.cwdMissing = payload.cwd_missing; structural = true }
+        if (payload.kind === 'provider_ready') { patch.networkRetrying = false; patch.retryProgress = null; structural = true }
         if (payload.kind === 'plan') { const t = todoItemsOf(payload.todos); if (t !== null) { patch.todos = t; structural = true } }
         if (payload.kind === 'focus') patch.liveFocus = str(payload.text).trim() || null
         if (typeof payload.model === 'string' && payload.model) { patch.model = payload.model; structural = true }
@@ -4505,6 +4865,9 @@ export class Store {
         return
       }
       case 'turn_end': {
+        // Factory decisions belong to the worker, not a parent prompt. Only a
+        // matching response may dismiss them, including during lease replay.
+        if (this.peek('factory')?.run && !this.peek('turnActive')) return
         if (payload.unstarted === true && (this.peek('question') || this.peek('approval'))) return
         const stopReason = typeof payload.stop_reason === 'string' ? payload.stop_reason : ''
         for (const [id, steer] of this.pendingSteers) {
@@ -4524,7 +4887,7 @@ export class Store {
         this.turnError = null; this.stopTick(); this.queue = []; this.pendingAgentCalls.clear(); this.activeMetricTools.clear()
         if (![...this.agentMembers.values()].some(m => m.status === 'working' && !m.backgroundTaskId)) this.stopFleetPoll()
         const elapsedSeconds = this.frame.turnStartedAt != null ? Math.max(this.frame.turnSeconds, Math.floor((Date.now() - this.frame.turnStartedAt) / 1000)) : this.frame.turnSeconds
-        this.patch({ turnActive: false, compacting: undefined, liveFocus: null, turnSeconds: elapsedSeconds, turnStartedAt: null, turnFailed: this.failure !== null, failed: this.failure, queue: this.queue, metricPhase: null, metricPhaseStartedAt: null, approval: null, question: null, waitingInteractions: [] })
+        this.patch({ turnActive: false, compacting: undefined, networkRetrying: false, retryProgress: null, liveFocus: null, turnSeconds: elapsedSeconds, turnStartedAt: null, turnFailed: this.failure !== null, failed: this.failure, queue: this.queue, metricPhase: null, metricPhaseStartedAt: null, approval: null, question: null, waitingInteractions: [] })
         void this.refreshGoal(); this.refreshFleet(); this.loadSkillSuggestions(); this.loadCreatorTrace(); void this.refreshSessions(); return
       }
       case 'local_setup': {
@@ -4618,7 +4981,7 @@ export class Store {
       wsMenuOpen: false, reasoningPickerOpen: false, reasoningLoading: false, reasoningLevels: [], reasoningDefault: '', reasoningNote: '',
       contextMenuOpen: false, contextBreakdownLoading: false, contextBreakdown: null, permissionUpdating: false, permissionError: null,
       fleet: [], queue: this.queue, changes: [], changesKept: false, log: this.logView, plan: null, todos: null, liveFocus: null, compacting: undefined, failed: null,
-      turnCount: 0, turnFailed: false, turnSeconds: 0, turnStartedAt: null, ttftMs: null, tokensPerSecond: null,
+      turnCount: 0, turnFailed: false, networkRetrying: false, retryProgress: null, turnSeconds: 0, turnStartedAt: null, ttftMs: null, tokensPerSecond: null,
       llmDurationMs: 0, llmSteps: 0, toolDurationMs: 0, toolSteps: 0, inputTokens: 0, outputTokens: 0, metricPhase: null, metricPhaseStartedAt: null,
       cacheHitRate: null, cacheReadTokens: null, cacheWriteTokens: null, skillSuggestions: [], creatorTrace: [],
       swarm: null, swarmMessages: [], swarmInspect: null, swarmInspectTarget: '', swarmLoading: false, swarmError: null, swarmOpen: false,
@@ -4637,7 +5000,7 @@ export class Store {
   private startTurn(startedAt?: number): void {
     this.activeMetricTools.clear(); this.stopTick(); this.metricPhaseValue = 'llm'
     const now = Date.now(), anchor = typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt > 0 ? Math.min(now, startedAt) : now
-    this.patch({ turnActive: true, compacting: undefined, networkRetrying: false, liveFocus: null, failed: null, turnFailed: false, turnSeconds: Math.max(0, Math.floor((now - anchor) / 1000)), turnStartedAt: anchor, metricPhase: 'llm', metricPhaseStartedAt: now })
+    this.patch({ turnActive: true, compacting: undefined, networkRetrying: false, retryProgress: null, liveFocus: null, failed: null, turnFailed: false, turnSeconds: Math.max(0, Math.floor((now - anchor) / 1000)), turnStartedAt: anchor, metricPhase: 'llm', metricPhaseStartedAt: now })
   }
 
   private stopTick(): void { if (this.tick) { clearInterval(this.tick); this.tick = null } }
@@ -4654,6 +5017,18 @@ export class Store {
     const base = this.baseFrame
     if (merge) {
       Object.assign(base, merge)
+      if (base.factory && ('acpBinding' in merge || 'savedAcpBinding' in merge) &&
+          [base.acpBinding, base.savedAcpBinding].some(binding => binding && recOf(binding)?.transport !== 'native')) {
+        base.factory = null
+        base.factoryHints = []
+        this.dirtyChannels |= SLICE_COMPOSER | SLICE_TRANSCRIPT | SLICE_SIDEBAR
+      }
+      if (base.factoryBoard && (!base.factory || base.connection !== 'online' || base.personalizationSupported !== true ||
+          base.cwd !== this.frame.cwd || base.sessionKey !== this.frame.sessionKey || base.currentId !== this.frame.currentId ||
+          base.storageScope !== '' || base.noWorkspace || base.acpConnecting || base.navigating)) {
+        base.factoryBoard = null
+        this.dirtyChannels |= SLICE_TRANSCRIPT
+      }
       if ('metricPhase' in merge) this.metricPhaseValue = (merge.metricPhase as 'llm' | 'tool' | null) ?? null
     }
     const nextTurnActive = base.turnActive === true
@@ -4787,6 +5162,7 @@ export interface XerxesLike {
   activateContext?(id: number, sessionId?: string): Promise<void>
   call(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>
   chooseWorkspace?(): Promise<unknown>; getWorkspaceDirectories?(): Promise<string[]>; removeWorkspace?(dir: string): Promise<string[]>; restoreWorkspace?(dir: string): Promise<string[]>
+  relocateWorkspace?(dir: string): Promise<string | null>
   remote?(action: string, params?: Record<string, unknown>): Promise<unknown>
   openWorkspaceWindow?(dir?: string, resumeSessionId?: string, options?: WorkspaceWindowOptions): Promise<unknown>
   freshDraft?(): Promise<FreshDraft | null>

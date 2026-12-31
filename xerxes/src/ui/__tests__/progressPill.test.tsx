@@ -2,18 +2,20 @@
 // Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
 import { act } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { addAttachment, clearAttachments } from '../app/attachmentsStore.js'
 import { beginTurnPulse, endTurnPulse, patchTurnState, resetTurnState } from '../app/turnStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
+import { adaptDaemonEvent } from '../gatewayAdapter.js'
 import { BRAILLE_SPINNER_FRAMES } from '../lib/liveness.js'
 import { AttachmentsPanel, LiveProgressPill, StreamingAssistant } from '../opentui/appLayout.js'
 import { MessageLine } from '../opentui/messageLine.js'
 import { resetShimmerClockForTests } from '../opentui/shimmerText.js'
 import { getSyntaxStyle } from '../opentui/syntax.js'
 import { DARK_THEME } from '../theme.js'
-import { expectFrame, frameText, settle, withScreen } from './support/overlayRenderHarness.js'
+import { makeGatewayEventHarness } from './support/opentuiHarness.js'
+import { advanceTimers, expectFrame, frameText, settle, withScreen } from './support/overlayRenderHarness.js'
 
 const hasSpinner = (frame: string) => BRAILLE_SPINNER_FRAMES.some(f => frame.includes(f))
 const withPill = (tick: number | undefined, fn: Parameters<typeof withScreen>[1]) =>
@@ -57,6 +59,24 @@ describe('LiveProgressPill', () => {
       act(() => resetTurnState()); await settle(screen)
       expect(hasSpinner(frameText(screen))).toBe(false)
     })
+  })
+
+  it('updates the live retry countdown on the existing tick even with motion disabled', async () => {
+    resetShimmerClockForTests()
+    const { handler } = makeGatewayEventHarness()
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.stubEnv('XERXES_REDUCE_MOTION', '1')
+    try {
+      for (const e of adaptDaemonEvent('turn_begin', {})) handler(e)
+      for (const e of adaptDaemonEvent('status_update', { kind: 'network_retry', cause: 'empty_reply', text: 'private upstream error', attempt: 3, delay: 4_000 })) handler(e)
+      await withPill(undefined, async ({ screen }) => {
+        expectFrame(screen, ['Empty reply · retry 3 in 4s'], ['private upstream error'])
+        await advanceTimers(screen, 2_100)
+        expectFrame(screen, ['Empty reply · retry 3 in 2s'])
+        await advanceTimers(screen, 2_100)
+        expectFrame(screen, ['Empty reply · retry 3'], ['in 2s', 'in 0s'])
+      })
+    } finally { vi.useRealTimers(); vi.unstubAllEnvs() }
   })
 
   it('stays hidden while idle', () => {

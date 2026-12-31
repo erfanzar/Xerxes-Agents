@@ -990,7 +990,6 @@ function renderSwarmBoardPostArticle(
           {(hasCustomChannels || message.channel !== 'main') && (
             <button type="button" className="swarm-msg__channel" title={`Filter channel #${message.channel}`} onClick={() => onSelectChannel(message.channel)}>#{message.channel}</button>
           )}
-          {message.broadcast && <span className="swarm-badge swarm-badge--broadcast">@all</span>}
           <span className="swarm-msg__spacer" />
           <button type="button" className="swarm-msg__seq" title={`Reference #${message.seq}`} onClick={() => onInsertSeqRef(message.seq)}>#{message.seq}</button>
           {message.time && <><span className="swarm-msg__sep" aria-hidden="true">·</span><time className="swarm-msg__time" dateTime={message.time} title={message.time}>{formatSwarmShortTime(message.time)}</time></>}
@@ -1391,7 +1390,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
               </div>
             </div>
           ) : (
-            <div className="swarm-ov-stack">
+            <div className="swarm-ov-stack" data-doc={Boolean(overview?.markdown.trim()) || undefined}>
               {members.length > 0 && (
                 <div className="team-progress">
                   <div className="team-progress__summary">
@@ -1653,7 +1652,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
                 return (
                   <button key={ch.name} type="button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1} data-archived={ch.archived ? 'true' : undefined} className={`swarm-channel${selected ? ' is-selected' : ''}${ch.archived ? ' is-archived' : ''}`} title={`#${ch.name}${ch.topic ? ` — ${ch.topic}` : ''}${ch.archived ? ' (archived)' : ''}`} onClick={() => onSelectChannel(ch.name)}>
                     <span className="swarm-channel__name">#{ch.name}</span>
-                    <span className="swarm-channel__count" title={`${ch.subscriber_count} subscribers`}>{ch.subscriber_count}</span>
+                    <span className="swarm-channel__count" title={`${ch.subscriber_count} subscribers`}>{messages.filter(m => m.channel === ch.name).length}</span>
                     {ch.archived && <span className="swarm-channel__archived">archived</span>}
                   </button>
                 )

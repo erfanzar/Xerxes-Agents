@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { menuDestination } from '../../client/menuNavigation.js'
 import type { DiffLine } from '../../workspace/gitDiff.js'
 import type { ScmBranch, ScmCommit, ScmCommitDetail, ScmFile, ScmStatus } from '../../workspace/gitScm.js'
@@ -70,6 +71,13 @@ function useScm(snap: Snapshot) {
   return { repo, reason, error, setError, busy, call, refresh, act }
 }
 
+/** Threads record absolute or project-relative paths; Git reports them from the repository root, which can sit above the project. */
+export function repoRelativePath(root: string, cwd: string, path: string): string {
+  const clean = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, ''), base = clean(root), target = clean(path).replace(/^\.\//, '')
+  const full = /^(?:\/|[a-z]:\/)/i.test(target) ? target : `${clean(cwd) || base}/${target}`
+  return full.startsWith(`${base}/`) ? full.slice(base.length + 1) : target
+}
+
 export function reconcilePreview(repo: Pick<ScmStatus, ScmGroupKey>, current: ScmSelection | null, requestedPath = ''): ScmSelection | null {
   if (!requestedPath && (!current || current.group === 'commit')) return current
   const path = requestedPath || current?.path
@@ -103,14 +111,14 @@ export function ChangesSplit({ children, preview, onClose }: { children: ReactEl
   )
 }
 
-export function GitPanel({ snap, initialPath = '', onPreviewChange, onSnapshots, onReviewSent }: {
-  snap: Snapshot; initialPath?: string; onPreviewChange?: (open: boolean) => void; onSnapshots?: () => void; onReviewSent?: () => void
+export function GitPanel({ snap, initialPath = '', initialRequest = 0, actionSlot = null, onPreviewChange, onSnapshots, onReviewSent }: {
+  snap: Snapshot; initialPath?: string; initialRequest?: number; actionSlot?: HTMLElement | null; onPreviewChange?: (open: boolean) => void; onSnapshots?: () => void; onReviewSent?: () => void
 }): ReactElement {
   const scm = useScm(snap), { repo, refresh } = scm
   const [selected, setSelected] = useState<ScmSelection | null>(null), [message, setMessage] = useState(''), [notice, setNotice] = useState(''), [filter, setFilter] = useState('')
   const [branchesOpen, setBranchesOpen] = useState(false), [historyOpen, setHistoryOpen] = useState(false)
   const [pendingDiscard, setPendingDiscard] = useState<{ readonly files: readonly ScmFile[]; readonly prompt: string } | null>(null)
-  const listRef = useRef<HTMLDivElement>(null), branchBtnRef = useRef<HTMLButtonElement>(null), linked = useRef('')
+  const listRef = useRef<HTMLDivElement>(null), branchBtnRef = useRef<HTMLButtonElement>(null), [missing, setMissing] = useState(''), linked = useRef(''), previewed = useRef('')
 
   useEffect(() => { void refresh() }, [refresh, snap.cwd, snap.branch])
   useEffect(() => { if (!snap.turnActive) void refresh() }, [snap.turnActive, snap.changes.length, refresh])
@@ -129,25 +137,33 @@ export function GitPanel({ snap, initialPath = '', onPreviewChange, onSnapshots,
   useLayoutEffect(() => { if (!previewOpen) return; onPreviewChange?.(true); return () => onPreviewChange?.(false) }, [previewOpen, onPreviewChange])
   const closePreview = () => {
     const row = listRef.current?.querySelector<HTMLButtonElement>('.scm-file__open[aria-current="true"]')
+    previewed.current = repo?.root ?? ''
     setSelected(null)
     requestAnimationFrame(() => { (row?.isConnected ? row : listRef.current?.querySelector<HTMLButtonElement>('.scm-switch [aria-pressed=true]'))?.focus({ preventScroll: true }) })
   }
   useEffect(() => {
     if (!repo) { setSelected(null); return }
     if (!initialPath) linked.current = ''
-    if (initialPath && linked.current !== initialPath) {
-      linked.current = initialPath
-      const hit = reconcilePreview(repo, null, initialPath)
-      if (hit) { setFilter(''); setHistoryOpen(false); setSelected(hit); return }
+    const link = initialPath ? `${initialRequest}:${initialPath}` : ''
+    if (initialPath && linked.current !== link) {
+      linked.current = link
+      const hit = reconcilePreview(repo, null, initialPath) ?? reconcilePreview(repo, null, repoRelativePath(repo.root, snap.cwd, initialPath))
+      setMissing(hit ? '' : initialPath)
+      if (hit) { previewed.current = repo.root; setFilter(''); setHistoryOpen(false); setSelected(hit); return }
     }
-    setSelected(c => reconcilePreview(repo, c))
-  }, [repo, initialPath])
+    // With room for the list and a diff (640px, as in layout.css), open the first diff so the evidence is on screen without another click.
+    const first = repo.conflicts[0] ?? repo.unstaged[0] ?? repo.untracked[0] ?? repo.staged[0], host = listRef.current?.closest('.desk')
+    const openFirst = Boolean(first && host && previewed.current !== repo.root && (listRef.current?.parentElement?.clientWidth ?? 0) > 640)
+    if (openFirst) previewed.current = repo.root
+    setSelected(c => reconcilePreview(repo, c) ?? (openFirst && !c ? reconcilePreview(repo, null, first!.path) : null))
+  }, [repo, initialPath, initialRequest])
+  const threadEdit = missing && <button type="button" className="btn" onClick={() => { setMissing(''); store.openChange(missing) }}>Show the thread’s edit</button>
 
   if (repo === undefined) {
     if (/Unknown method: git\./.test(scm.error)) return <div className="scm scm--empty"><div className="scm-empty"><Icon name="branch" size={22} /><strong>Update the workspace runtime</strong><p>The running runtime is older than this app and has no Git support yet. Updating restarts it once your running work finishes.</p></div><button type="button" className="btn" onClick={() => { void store.restartDaemon().then(() => refresh()) }}>Update runtime</button></div>
     return <div className="scm scm--empty"><p className="studio-muted" role="status">Reading the repository…</p>{scm.error && <p className="studio-error" role="alert">{scm.error}</p>}</div>
   }
-  if (repo === null) return <div className="scm scm--empty"><div className="scm-empty"><Icon name="branch" size={22} /><strong>No git repository</strong><p>{scm.reason || 'This folder is not a git repository.'}</p></div>{onSnapshots && <button type="button" className="btn" onClick={onSnapshots}>Snapshots &amp; restore</button>}</div>
+  if (repo === null) return <div className="scm scm--empty"><div className="scm-empty"><Icon name="branch" size={22} /><strong>No git repository</strong><p>{scm.reason || 'This folder is not a git repository.'}</p></div>{initialPath && <button type="button" className="btn" onClick={() => store.openChange(initialPath)}>Show the thread’s edit</button>}{onSnapshots && <button type="button" className="btn" onClick={onSnapshots}>Snapshots &amp; restore</button>}</div>
 
   const total = repo.counts.staged + repo.counts.unstaged + repo.counts.untracked + repo.counts.conflicts, unstagedTotal = repo.counts.unstaged + repo.counts.untracked
   const hasStaged = repo.counts.staged > 0, hasBothStagedAndUnstaged = hasStaged && unstagedTotal > 0, canCommit = Boolean(message.trim()) && !scm.busy && repo.counts.conflicts === 0 && total > 0
@@ -167,6 +183,17 @@ export function GitPanel({ snap, initialPath = '', onPreviewChange, onSnapshots,
     if (primary.kind === 'pull') { if (await scm.act('Pulling…', 'git.pull')) setNotice('Pulled.'); return }
     if (await scm.act(primary.kind === 'publish' ? 'Publishing…' : 'Pushing…', 'git.push')) setNotice(primary.kind === 'publish' ? 'Branch published.' : primary.kind === 'sync' ? 'Synced.' : `Pushed to ${repo.upstream}.`)
   }
+  // The next Git step sits in the sheet header, where it stays visible while a diff is open. An empty message sends focus to its field.
+  const headerAction = () => {
+    if (primary.kind !== 'commit' || canCommit) { void runPrimary(); return }
+    setHistoryOpen(false)
+    const field = (): HTMLTextAreaElement | null | undefined => listRef.current?.querySelector<HTMLTextAreaElement>('.scm__commit textarea')
+    if (!field()?.offsetWidth) setSelected(null)
+    requestAnimationFrame(() => field()?.focus())
+  }
+  const headerButton = actionSlot && showEditor ? createPortal(
+    <button type="button" className="btn btn--solid work-commit" disabled={Boolean(scm.busy) || (primary.kind === 'commit' && repo.counts.conflicts > 0)}
+      title={primary.kind === 'commit' && repo.counts.conflicts ? 'Resolve merge conflicts first' : primary.kind === 'commit' && !message.trim() ? 'Write a commit message first' : primary.title} onClick={headerAction}>{primary.label}</button>, actionSlot) : null
   const generate = async () => { const r = await scm.act('Drafting a message…', 'git.commitMessage'); if (r && typeof r.message === 'string') setMessage(r.message) }
   const review = () => {
     if (isAntigravityAcpSession(snap)) { prefillComposerPrompt(ANTIGRAVITY_REVIEW_PROMPT); setNotice('Review prompt pre-filled in the composer. Review and send when ready.') }
@@ -184,22 +211,24 @@ export function GitPanel({ snap, initialPath = '', onPreviewChange, onSnapshots,
   const sync = repo.upstream ? <>
     <button type="button" className="scm-tool" aria-label={pullLabel} title={repo.behind ? `${pullLabel} (fast-forward only)` : 'Pull'} disabled={Boolean(scm.busy)} onClick={() => runSync('Pulling…', 'git.pull', 'Pulled.')}><Icon name="arrowDown" size={13} />{repo.behind > 0 && <span>{repo.behind}</span>}</button>
     <button type="button" className="scm-tool" aria-label={pushLabel} title={pushLabel} disabled={Boolean(scm.busy)} onClick={() => runSync('Pushing…', 'git.push', `Pushed to ${repo.upstream}.`)}><Icon name="arrowUp" size={13} />{repo.ahead > 0 && <span>{repo.ahead}</span>}</button>
-  </> : repo.branch && repo.hasHead ? <button type="button" className="scm-tool scm-tool--label" title="Push this branch and track it on the remote" disabled={Boolean(scm.busy)} onClick={() => runSync('Publishing…', 'git.push', 'Branch published.')}><Icon name="cloud" size={13} /><span>Publish</span></button> : null
+  </> : repo.branch && repo.hasHead && primary.kind !== 'publish' ? <button type="button" className="scm-tool scm-tool--label" title="Push this branch and track it on the remote" disabled={Boolean(scm.busy)} onClick={() => runSync('Publishing…', 'git.push', 'Branch published.')}><Icon name="cloud" size={13} /><span>Publish</span></button> : null
 
   return (
     <ChangesSplit onClose={closePreview} preview={selected && <FileDiff scm={scm} selection={selected} repo={repo} onClose={closePreview} />}>
       <div className="scm__side" ref={listRef}>
+        {headerButton}
         <header className="scm__head">
           <button ref={branchBtnRef} type="button" className="scm-branch" aria-expanded={branchesOpen} title={repo.detached ? 'Detached HEAD · pick a branch' : 'Switch or create a branch'} onClick={() => setBranchesOpen(v => !v)}><Icon name="branch" size={14} /><span>{repo.detached ? 'Detached HEAD' : repo.branch ?? 'No branch'}</span><Icon name="caretDown" size={11} /></button>
           <span className="scm__tools">{sync}<button type="button" className="scm-tool" aria-label="Fetch from remotes" title="Fetch from remotes" disabled={Boolean(scm.busy)} onClick={() => void scm.act('Fetching…', 'git.fetch')}><Icon name="retry" size={13} /></button></span>
         </header>
         {branchesOpen && <BranchList scm={scm} triggerRef={branchBtnRef} onDone={() => setBranchesOpen(false)} />}
-        <div className="scm-switch" role="group" aria-label="Repository view">
-          <button type="button" aria-pressed={!historyOpen} onClick={() => showHistory(false)}><Icon name="changes" size={15} /> Files</button>
+        <div className="scm-switch" data-clean={total === 0 || historyOpen || undefined} role="group" aria-label="Repository view">
+          <button type="button" aria-pressed={!historyOpen} onClick={() => showHistory(false)}><Icon name="changes" size={15} /> Working tree</button>
           <button type="button" aria-pressed={historyOpen} onClick={() => showHistory(true)}><Icon name="clock" size={15} /> History</button>
         </div>
         {pendingDiscard && <div className="scm__confirm" role="alertdialog" aria-label="Confirm discard changes"><span>{pendingDiscard.prompt}</span><div className="scm__confirm-actions"><button type="button" className="btn btn--ghost" disabled={Boolean(scm.busy)} onClick={() => setPendingDiscard(null)}>Cancel</button><button type="button" className="btn btn--danger" disabled={Boolean(scm.busy)} onClick={confirmDiscard}>Discard</button></div></div>}
         {(scm.busy || scm.error || notice) && <div className="scm__status" role={scm.error ? 'alert' : 'status'}>{scm.busy ? <><span className="studio-spinner" /> {scm.busy}</> : scm.error ? <span className="scm__error">{scm.error}</span> : <span>{notice}</span>}{!scm.busy && (scm.error || notice) && <button type="button" className="scm-tool" aria-label="Dismiss" onClick={() => { scm.setError(''); setNotice('') }}><Icon name="close" size={11} /></button>}</div>}
+        {missing && <div className="scm__status" role="status"><span>No uncommitted changes in {basename(missing)}.</span>{threadEdit}</div>}
         {historyOpen ? <section className="scm__history" aria-label="Recent commits"><History scm={scm} head={repo.hasHead ? `${repo.branch}:${repo.ahead}:${repo.behind}:${repo.counts.staged}` : ''} selected={selected} onSelect={setSelected} onToggleCommit={() => setSelected(null)} /></section> : <>
           {(total > 8 || filter) && <input className="scm-filter" type="search" aria-label="Filter files" placeholder="Filter files…" value={filter} onChange={e => setFilter(e.target.value)} />}
           <div className="scm__groups">

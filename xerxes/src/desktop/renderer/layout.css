@@ -360,7 +360,7 @@
   & .modal__side{flex-basis:210px;padding:12px 6px;gap:1px}
   & .modal__main{padding:28px 40px;overflow:auto;scrollbar-gutter:stable;font:400 var(--ui-large)/1.5 var(--sans);&>*{max-width:690px;margin-inline:auto;box-sizing:border-box;width:100%;margin-left:auto !important;margin-right:auto !important}}
   & .backdrop>.modal:has(>.modal__side){width:100%;height:100%;max-width:none;max-height:none;border:0;& .modal__sidefoot{display:none}&>.modal__side{flex:0 0 var(--sidebar-width,240px);padding-top:44px;-webkit-app-region:drag}&>.modal__main{padding:44px 40px 40px}& .modal__side .cap{flex-direction:row-reverse;justify-content:flex-end;gap:6px;padding:4px 6px 12px}}
-  & .backdrop>.modal:has(>.modal__side)>.modal__side>*{-webkit-app-region:no-drag}
+  & .backdrop>.modal>.modal__side>*{-webkit-app-region:no-drag}
 }
 :root:not(#layout) .atelier{
   & .rsec__agent .agent-dock{flex:none;padding:6px 8px 8px}
@@ -506,6 +506,8 @@
   & .browser-panel__via.is-remote strong,& .activity-panel .command-activity__foot>button:hover:not(:disabled),& .rsec__search input{color:var(--x-title)}
   & .rsec__open>svg{color:var(--x-meta)}
   & .modal__main :is(.rowlist>.row,.optlist>.opt,.pcardlist>.pcard){display:flex;align-items:center;gap:12px;box-sizing:border-box;width:100%;min-height:50px;margin:0;padding:10px 14px;border:0;border-radius:0}
+  /* Buttons drop below the text once it would be narrower than 220px, instead of squeezing it to a word per line. */
+  & :is(.modal__main,.studio-sheet-content) .rowlist>.row:has(>.settings-row-actions){flex-wrap:wrap;&>.row__main{flex:1 1 220px}}
   & .modal__main :is(.tiercard__fields .field){display:flex;flex-direction:column;gap:5px;margin:0;font:400 var(--ui-small)/1.3 var(--sans)}
   & .modal__main .tiercard__head .chipbtn{margin-left:auto;margin-right:-8px}
   & .provgrid>.provgroup:first-child{margin-top:2px}
@@ -881,5 +883,789 @@
     & .execution-row[open]>.execution{margin-inline-start:0}
     & .filetool__head{flex-wrap:wrap}
     & .filetool__head>button.filetool__path{max-width:calc(100% - 9ch)}
+  }
+}
+
+/* Fixed local artwork palette, independent of the host theme's text and surface tokens. */
+.plugin-mark {
+  flex: none;
+  --mark-white: #fff; --mark-black: #151515; --mark-linear: #6769e8;
+  --mark-blue: #4285f4; --mark-red: #ea4335; --mark-yellow: #fbbc04; --mark-green: #34a853;
+  --mark-deep-blue: #1967d2; --mark-deep-red: #c5221f; --mark-fold: #a8c7fa;
+  --figma-1: #f24e1e; --figma-2: #ff7262; --figma-3: #a259ff; --figma-4: #1abcfe; --figma-5: #0acf83;
+  --slack-1: #36c5f0; --slack-2: #2eb67d; --slack-3: #ecb22e; --slack-4: #e01e5a;
+  --mark-canva: #7355eb; --mark-aqua: #00b9cb; --mark-atlassian: #2674ef; --mark-sky: #579dff;
+  --mark-supabase: #34c78b; --mark-pine: #209669; --mark-stripe: #635bff; --mark-cloud: #f48120; --mark-sun: #faae40;
+  --mark-neon: #18cea0; --mark-context7: #17ae7a; --mark-wiki: #3977ed;
+  --ms-1: #f35325; --ms-2: #81bc06; --ms-3: #05a6f0; --ms-4: #ffba08;
+  --mark-dropbox: #1674ff; --mark-discord: #5865f2; --mark-asana: #fa5870;
+  --mark-amplitude: #2f6bff; --mark-apifyBlue: #246dff; --mark-apifyGreen: #20a34e; --mark-apifyOrange: #f86606; --mark-astro: #bc52ee;
+  --mark-aws: #ff9900; --mark-buildkite: #14cc80; --mark-buildkiteLight: #30f2a2; --mark-clickup: #7b68ee; --mark-datadog: #8a5bd1;
+  --mark-exa: #1f40ed; --mark-firecrawl: #fa5d19; --mark-hugging: #ff9d00; --mark-mixpanel: #7856ff;
+  --mark-mondayRed: #f62b54; --mark-mondayYellow: #ffcc00; --mark-mondayGreen: #00ca72; --mark-netlify: #05aeab; --mark-nuxt: #00c475;
+  --mark-posthogYellow: #f9bd2b; --mark-posthogBlue: #1d4aff; --mark-posthogRed: #f54e00;
+  --mark-sanity: #f04939; --mark-shortcut: #6668e0; --mark-svelte: #ff3e00; --mark-webflow: #146ef5;
+  --monogram-1: #5463bb; --monogram-2: #a04674; --monogram-3: #26726e; --monogram-4: #98532c; --monogram-5: #7651a5;
+}
+/* Plugin library. Measure the pane, not the window: the sidebar and rails can both be open. */
+.plugins-library {
+  container: plugin-pane / inline-size;
+  width: 100%; min-width: 0; color: var(--x-title); background: var(--x-screen);
+  font: 400 var(--ui-font)/1.45 var(--sans);
+  & .plugins-library__inner {
+    width: min(940px, 100% - 2 * clamp(16px, 5cqw, 56px)); margin-inline: auto;
+    padding-block: clamp(24px, 5cqw, 60px) 60px;
+  }
+  & h1 { margin: 0 0 24px; font: 400 calc(var(--ui-large) + 13px)/1.25 var(--sans); letter-spacing: -.025em; color: var(--x-title) }
+  & .plugins-library__bar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(132px, 11em) auto; align-items: center; gap: 10px }
+  & .plugins-library__bar[data-hooks] { grid-template-columns: minmax(0, 1fr) auto auto }
+  & .hooks-panel { margin-top: 34px }
+  & :is(.plugins-library__search, .plugins-library__segments, .plugins-library__add, .plugins-library__category .select-field__trigger) {
+    box-sizing: border-box; display: flex; align-items: center; min-width: 0; min-height: 34px;
+    border: 1px solid var(--x-hairline); border-radius: var(--r-md, 9px); font: 400 var(--ui-font)/1.25 var(--sans);
+    background: var(--x-sunken); color: var(--x-secondary);
+  }
+  & .plugins-library__search { gap: 9px; padding-inline: 11px; cursor: text }
+  & .plugins-library__search:focus-within { border-color: var(--x-secondary) }
+  & .plugins-library__search input {
+    min-width: 0; width: 100%; height: 30px; border: 0; padding: 0; background: transparent;
+    box-shadow: none; color: var(--x-title); font: inherit; outline: none;
+    &::placeholder { color: var(--x-meta); opacity: 1 }
+  }
+  & .plugins-library__segments { padding: 2px; gap: 2px }
+  & .plugins-library__segments button {
+    flex: 1 0 auto; padding: 0 13px; min-height: 28px; border: 0; border-radius: var(--r-sm, 7px);
+    font: 500 var(--ui-font)/1 var(--sans); background: transparent; color: var(--x-secondary);
+    &:hover { background: var(--mac-control); color: var(--x-title) }
+    &[aria-pressed='true'] { background: var(--x-selected); color: var(--x-title); box-shadow: none }
+  }
+  & .plugins-library__category { min-width: 0 }
+  & .plugins-library__category .select-field__trigger { width: 100%; background: transparent; color: var(--x-title) }
+  & .plugins-library__add { padding-inline: 12px; gap: 6px; justify-content: center; color: var(--x-title); background: var(--x-selected); font-weight: 500 }
+  & :is(.plugins-library__add, .plugins-library__category .select-field__trigger):is(:hover, [aria-expanded='true']):not(:disabled) { background: var(--mac-control); border-color: var(--x-separator) }
+  & .plugins-library__group { margin-top: 34px }
+  & .plugins-library__group header { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 28px; margin-bottom: 5px }
+  & .plugins-library__group header h2 { margin: 0; font: 500 calc(var(--ui-large) + 2px)/1.4 var(--sans); color: var(--x-title); letter-spacing: -.012em }
+  & .plugins-library__rows { list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: clamp(28px, 5cqw, 56px); padding: 0; margin: 0 }
+  & .plugins-library__rows[data-single] { grid-template-columns: minmax(0, 1fr) }
+  & .plugins-library__rows li { min-width: 0; margin: 0; padding: 0; border-bottom: 1px solid var(--x-divider) }
+  & .plugins-library__row {
+    box-sizing: border-box; width: 100%; height: 100%; min-height: 82px; padding: 13px 0;
+    display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; column-gap: 14px;
+    background: transparent; border: 0; text-align: left; font: inherit; white-space: normal; color: var(--x-title);
+    & > svg { width: 28px; height: 28px }
+  }
+  & .plugins-library__copy { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere }
+  & .plugins-library__name { color: var(--x-title); font: 400 var(--ui-large)/1.3 var(--sans); white-space: normal }
+  & .plugins-library__description { color: var(--x-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 400 var(--ui-font)/1.4 var(--sans) }
+  & .plugins-library__meta { color: var(--x-meta); font: 400 var(--ui-small)/1.35 var(--sans); font-variant-numeric: tabular-nums }
+  & .plugins-library__action {
+    display: inline-flex; align-items: center; justify-content: center; min-height: 28px; padding-inline: 11px;
+    border: 1px solid var(--x-hairline); border-radius: var(--r-md); color: var(--x-title); font: 500 var(--ui-small)/1.25 var(--sans);
+  }
+  & .plugins-library__row:is(:hover, :focus-visible):not(:disabled) .plugins-library__action { background: var(--x-selected); border-color: var(--x-separator) }
+  & a.plugins-library__meta { justify-self: start; text-decoration: none; &:hover { color: var(--x-title); text-decoration: underline } }
+  & .plugins-library__meta[role='alert'] { color: var(--x-failed-text) }
+  & .plugins-library__row--install .plugins-library__description { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical }
+  & .plugins-library__row--install .plugins-library__action { min-width: 84px; background: transparent; &:hover:not(:disabled) { background: var(--x-selected); border-color: var(--x-separator) } &:disabled { color: var(--x-secondary); border-color: transparent; opacity: 1 } }
+  & .plugins-library__empty { margin: 9px 0 0; color: var(--x-secondary) }
+  & .plugins-library__note { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; color: var(--x-secondary); margin-top: 18px }
+  & .plugins-library__note[role='alert'] { color: var(--x-failed-text) }
+  & .plugins-library__links { margin-top: 32px }
+}
+.hooks-panel {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px;
+  & .hooks-panel__intro { margin: 0; color: var(--x-secondary) }
+  & .history-summary { margin-bottom: 4px }
+  & .history-row { align-items: center }
+  & .history-row__meta [data-failed] { color: var(--x-failed-text) }
+}
+:root:not(#layout) .hooks-panel .history-row__body > code.hooks-panel__command { display: block; margin-top: 6px; padding: 0; border: 0; background: none; color: var(--x-meta); font: 400 var(--ui-small)/1.5 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+:root[data-style='vibes'] .plugins-library :is(.plugins-library__action, .plugins-library__add) { border-radius: 999px }
+.input.sampling-input { flex: none; width: 104px; text-align: right; font-variant-numeric: tabular-nums }
+.plugins-library__links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px }
+:is(.plugins-library__links, .plugins-library__note, .plugins-library__group header) > button {
+  display: inline-flex; align-items: center; min-height: 28px; gap: 3px; padding: 0; border: 0;
+  background: transparent; color: var(--x-secondary); font: 500 var(--ui-small)/1.3 var(--sans);
+  &:hover:not(:disabled) { color: var(--x-title); text-decoration: underline; text-underline-offset: 3px }
+}
+.plugins-library__menu {
+  position: fixed; pointer-events: auto; box-sizing: border-box; width: min(218px, 100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto;
+  padding: 5px; background: var(--x-popover); border: 1px solid var(--x-separator); border-radius: var(--r-lg, 12px); box-shadow: var(--mac-shadow);
+  & button { display: flex; align-items: center; gap: 10px; background: transparent; color: var(--x-title); border: 0; border-radius: var(--r-sm); width: 100%; min-height: 32px; padding: 5px 10px; text-align: left; font: 400 var(--ui-font)/1.35 var(--sans) }
+  & button:hover { background: var(--mac-control) }
+}
+.plugins-library__backdrop { background: color-mix(in srgb, var(--x-backdrop) 56%, transparent) }
+.plugins-library__dialog {
+  font: 400 var(--ui-font)/1.5 var(--sans); overflow-wrap: anywhere; user-select: text;
+  & header { align-items: center; gap: 12px; color: var(--x-secondary) }
+  & header > div { flex: 1; min-width: 0 }
+  & h3 { margin: 20px 0 4px; color: var(--x-title); font: 500 var(--ui-large)/1.4 var(--sans) }
+  & p { margin: 6px 0; color: var(--x-secondary) }
+  & header + p { margin-top: 18px }
+  & p[role='alert'] { color: var(--x-failed-text) }
+  & summary { cursor: pointer }
+  & ul { list-style: none; padding: 0; margin: 6px 0; max-height: 150px; overflow: auto }
+  & code { white-space: normal; font-size: var(--ui-small) }
+  & .plugins-library__example { color: var(--x-prose) }
+  & .plugins-library__steps { display: grid; gap: 14px; margin: 12px 0 0; padding-left: 1.5em; & .btn { display: block; margin-top: 8px } & .input { display: block; box-sizing: border-box; width: 100%; margin-top: 8px } }
+  & .input {
+    height: 34px; padding: 0 10px; border: 1px solid var(--x-separator); border-radius: var(--r-md); background: var(--x-screen); color: var(--x-title); font: inherit;
+    &::placeholder { color: var(--x-meta) }
+    &:focus-visible { border-color: var(--x-accent); outline: 2px solid var(--x-accent); outline-offset: 0 }
+  }
+  & .plugins-library__key { display: grid; gap: 6px; margin-top: 16px }
+  & .plugins-library__key input { box-sizing: border-box; width: 100%; min-width: 0 }
+  & .plugins-library__readonly { display: flex; align-items: center; gap: 8px; margin-top: 16px; cursor: pointer }
+  & .plugins-library__readonly input { accent-color: var(--x-accent) }
+}
+:is(.plugins-library, .plugins-library__dialog) {
+  & [data-state='connected'] { color: var(--x-done) }
+  & [data-state='failed'] { color: var(--x-failed-text) }
+  & :is([data-state='pending'], [data-state='expired']) { color: var(--x-needs-text) }
+}
+:is(.plugins-library, .plugins-library__menu, .plugins-library__dialog) {
+  & button:not(:disabled) { cursor: pointer }
+  & button:disabled { opacity: .5 }
+  & :is(button, summary, input[type='checkbox']):focus-visible { outline: 2px solid var(--x-focus); outline-offset: 1px }
+}
+@container plugin-pane (max-width: 810px) {
+  .plugins-library .plugins-library__rows { grid-template-columns: minmax(0, 1fr) }
+  .plugins-library .plugins-library__bar { grid-template-columns: auto minmax(0, 1fr) auto }
+  .plugins-library .plugins-library__bar[data-hooks] { grid-template-columns: auto auto; justify-content: space-between }
+  .plugins-library .plugins-library__search { grid-column: 1/-1 }
+}
+@container plugin-pane (max-width: 570px) {
+  .plugins-library .plugins-library__bar { grid-template-columns: minmax(0, 1fr) auto }
+  .plugins-library .plugins-library__bar[data-hooks] { grid-template-columns: minmax(0, 1fr) }
+  .plugins-library .plugins-library__segments { grid-column: 1/-1 }
+  .plugins-library .plugins-library__segments button { min-width: 0; padding: 0 5px }
+  .plugins-library .plugins-library__group { margin-top: 24px }
+  .plugins-library .plugins-library__row { column-gap: 10px }
+  .plugins-library .plugins-library__description { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical }
+}
+@container plugin-pane (max-width: 370px) {
+  .plugins-library .plugins-library__row { grid-template-columns: 28px minmax(0, 1fr); align-items: start; row-gap: 8px }
+  .plugins-library .plugins-library__action { grid-column: 2; justify-self: start }
+}
+
+/* A long project name must yield to the thread title and the view controls. */
+:root[data-style]:not([data-host='vscode']):not(#layout) .atelier .chat[data-long-crumb] .t3-topbar {
+  & .t3-breadcrumb__project {
+    min-width: 0; max-width: 42%; flex-shrink: 1;
+    & > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  }
+  & .t3-breadcrumb__rename { min-width: 0; width: 100% }
+  @container (max-width: 460px) {
+    & .t3-breadcrumb__project, & .t3-breadcrumb__sep, & > .composer__flex { display: none }
+  }
+  @container (max-width: 350px) {
+    & .t3-panel-controls button.task-views-trigger { gap: 0; padding: 0; width: 28px; font-size: 0 }
+  }
+}
+
+/* A blank native Code thread has one writing surface. Keep attachment, mode,
+   model and send on that surface in both themes, without moving other docks. */
+:root[data-style]:not([data-host='vscode']):not(#layout) .atelier .chat__body--home[data-code-home] {
+  &::after { flex-grow: 1.22 }
+  & .composer-wrap:not(.agent-dock) {
+    container: code-input / inline-size; padding-bottom: 0;
+    &::before, & > .composer-dock > .composer::before { content: none }
+    & .composer__input, & .composer__images, & > .composer__toolbar { background: var(--sh-composer, var(--x-card)); border: 1px solid var(--x-hairline) }
+    &:focus-within :is(.composer__input, .composer__images, .composer__toolbar) { border-color: var(--x-separator) }
+    & .composer__input, & .composer__images { border-bottom: 0; border-radius: 18px 18px 0 0 }
+    & .composer__input { padding: 15px 16px 8px; min-height: 68px }
+    & .composer__images + .composer__input { border-top: 0; border-radius: 0; padding-top: 8px }
+    & .composer__send { grid-row: 6; align-self: end; width: 30px; height: 30px; margin: 0 10px 10px 0 }
+    & > .composer__toolbar {
+      display: flex; align-items: center; justify-content: flex-start; gap: 4px; flex-wrap: nowrap;
+      border-top: 0; border-radius: 0 0 18px 18px; padding: 2px 48px 9px 9px; min-height: 42px; margin: 0; overflow: visible;
+      &.factory-toolbar { padding-right: 9px }
+      & > .composer__icon:first-child, & > .dictation { position: static }
+      & > .composer__flex { display: block; flex: 1 1 0; min-width: 0 }
+      & > .btn { flex: none; min-height: 30px; padding-inline: 12px }
+      & .t3-model-trigger__glyph { display: none }
+      & .t3-model-anchor { min-width: 56px; flex: 0 1 auto; max-width: 46% }
+      & .t3-model-trigger { max-width: 100%; min-width: 0; gap: 5px; padding-inline: 7px }
+      & .t3-model-trigger__name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 400 }
+      & .t3-model-trigger__caret { flex: none; color: var(--x-meta) }
+      @container code-input (max-width: 520px) {
+        & .factory-mode-trigger:has(.factory-mode-trigger__short) > .factory-mode-trigger__label, & .t3-model-trigger__effort { display: none }
+        & .factory-mode-trigger__short { display: inline }
+      }
+      @container code-input (max-width: 470px) {
+        flex-wrap: wrap; row-gap: 3px; padding-right: 9px;
+        & > .composer__flex { display: none }
+        & > .t3-model-anchor { flex: 1 1 30%; max-width: none; justify-content: flex-end }
+        & > .t3-model-anchor + * { margin-left: auto }
+        &::before { content: ''; order: 1; flex-basis: 100%; height: 0 }
+        & > .t3-model-anchor ~ * { order: 2 }
+        &:not(.factory-toolbar) > :last-child { margin-right: 39px }
+      }
+    }
+  }
+  & .welcome__next { max-width: calc(var(--conversation-width) + 32px); padding-inline: 16px }
+  & .welcome__context { min-height: 30px; margin-top: 6px; padding-inline: 4px; gap: 4px; justify-content: flex-start; color: var(--x-meta); font-size: var(--ui-small) }
+  & .welcome__ctx { min-width: 0; height: 28px; margin: 0; & span { overflow: hidden; text-overflow: ellipsis } }
+  & .welcome__ctx-end { flex: 1 1 auto; gap: 4px; & button:last-child:not(.branch-trigger) { margin-left: auto; flex: none } }
+}
+.factory-mode-trigger {
+  display: inline-flex; align-items: center; flex: none; gap: 5px; height: 30px; padding: 0 7px; cursor: pointer;
+  border: 0; border-radius: var(--r-sm); background: transparent; color: var(--x-title); font: 400 var(--ui-font)/1 var(--sans);
+  & svg { color: var(--x-meta) }
+  &:is(:hover:not(:disabled), [aria-expanded='true']) { background: var(--mac-control) }
+  &:disabled { cursor: default; opacity: .5 }
+}
+.factory-mode-trigger__short { display: none }
+.picker-layer > .factory-mode-menu {
+  position: fixed; pointer-events: auto; z-index: 1; box-sizing: border-box; width: min(288px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px); overflow: auto; padding: 5px; background: var(--x-popover); color: var(--x-title);
+  border: 1px solid var(--x-hairline); border-radius: var(--r-md); box-shadow: var(--mac-shadow);
+  & button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; text-align: left; padding: 9px 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; font: 500 var(--ui-font)/1.4 var(--sans); cursor: pointer }
+  & button:is(:hover, :focus-visible) { background: var(--mac-control) }
+  & svg { flex: none; color: var(--x-accent-text) }
+  & small { display: block; margin-top: 2px; color: var(--x-secondary); font: 400 var(--ui-small)/1.4 var(--sans) }
+}
+.factory-mode-trigger:focus-visible, .factory-mode-menu button:focus-visible { outline: 2px solid var(--x-focus); outline-offset: -2px }
+
+/* The workbench lives between two independently sized sidebars. Size it from the stream, not the window. */
+:root[data-style]:not(#layout) .atelier .factory-stream[data-discuss='false'] {
+  flex: 1 1 0; min-height: 0; padding: 0; overflow: auto; scrollbar-gutter: auto; scroll-padding: 0;
+  & > div { height: 100% }
+}
+.factory-workbench {
+  container: factory / inline-size; width: 100%; max-width: 1150px; margin-inline: auto; min-width: 0; overflow-wrap: anywhere;
+  display: flex; flex-direction: column; height: 100%;
+  font: 400 var(--ui-font)/1.55 var(--sans); color: var(--x-secondary); font-variant-numeric: tabular-nums;
+  & > * { --job-pad: clamp(12px, 4cqw, 52px); min-width: 0 }
+  & :is(h1, h2, h3, p, ol, ul, dl, dd) { margin: 0 }
+  & h2 { font: 500 calc(var(--ui-font) + 3px)/1.4 var(--sans); letter-spacing: -.02em; color: var(--x-title) }
+  & :is(h3, label, dt, summary) { font: 500 var(--ui-font)/1.5 var(--sans); color: var(--x-title) }
+  & summary { width: fit-content; padding-block: 5px; cursor: pointer }
+  & :is(summary, details[open] > summary)::marker { content: '' }
+  /* One disclosure mark for every fold on this screen: the same chevron the file and check rows draw. */
+  & summary { list-style: none }
+  & summary::-webkit-details-marker { display: none }
+  & details:not(.factory-evidence) > summary::before { content: ''; display: inline-block; width: 5px; height: 5px; margin: 0 11px 0 6px; border: solid var(--x-meta); border-width: 1px 1px 0 0; transform: translateY(-2px) rotate(45deg) }
+  & details:not(.factory-evidence)[open] > summary::before { transform: translateY(-3px) rotate(135deg) }
+  & :is(button, summary):not(:disabled) { cursor: pointer }
+  & :disabled { opacity: .5 }
+  & .btn { min-height: 32px; padding-inline: 14px; border-radius: 999px }
+  & textarea { display: block; box-sizing: border-box; width: 100%; min-width: 0; padding: 8px 11px; resize: none; field-sizing: content; min-height: 38px; overflow-wrap: anywhere; border-radius: 9px; border: 1px solid var(--x-separator); background: var(--x-screen); color: var(--x-title); font: 400 var(--ui-font)/1.55 var(--sans) }
+  & textarea:focus { border-color: var(--x-focus) }
+  & label { display: block; min-width: 0; & textarea { margin-top: 5px } }
+  & :is([role='alert'], [data-success='false']) { color: var(--x-failed-text) }
+  & [data-success='true'] { color: var(--x-done) }
+  & [role='alert'] { white-space: pre-wrap }
+  & > :is([role='alert'], .factory-lead) { flex: none; margin: 10px var(--job-pad) 0; max-height: 24vh; overflow: auto; user-select: text; white-space: pre-wrap }
+  /* The brief scrolls right under this line. Keep its text from touching. */
+  & > :is([role='alert'], .factory-lead):has(+ .factory-editing) { margin-bottom: 12px }
+  & .factory-lead[data-state='blocked'] { color: var(--x-failed-text) }
+}
+/* Keep full command text and wrapping through the Vibes form and inline-code resets. */
+:root:not(#vibes) .factory-workbench .factory-command { display: block; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; font: 400 var(--ui-font)/1.55 var(--mono) }
+.factory-workbench :is(button, summary, select, input[type='checkbox'], input[type='radio']):focus-visible { outline: 2px solid var(--x-focus); outline-offset: 1px }
+.factory-line, .factory-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+.factory-line { justify-content: space-between; & > p { flex: 1 1 240px; min-width: 0 } }
+.factory-monitor {
+  flex: none; padding: clamp(12px, 2.4cqw, 26px) var(--job-pad) 0; border-bottom: 1px solid var(--x-divider);
+  --job-state: var(--x-working); --job-dot: var(--x-dot-working, var(--x-working));
+  &:is([data-state='paused'], [data-state='ready'], [data-state='waiting']) { --job-state: var(--x-needs-text); --job-dot: var(--x-dot-needs, var(--x-needs-text)) }
+  &[data-state='blocked'] { --job-state: var(--x-failed-text); --job-dot: var(--x-dot-failed, var(--x-failed-text)) }
+  &[data-state='applied'] { --job-state: var(--x-done); --job-dot: var(--x-dot-done, var(--x-done)) }
+  &:is([data-state='stopped'], [data-state='offline'], [data-state='queued']) { --job-state: var(--x-secondary); --job-dot: var(--x-meta) }
+  & h1 { flex: 1 1 160px; min-width: 0; font: 400 clamp(18px, 3cqw, 26px)/1.28 var(--sans); color: var(--x-title); letter-spacing: -.03em; text-wrap: pretty; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+  & .factory-controls { gap: 4px }
+  & .factory-controls:empty { display: none }
+  & .factory-heading .factory-quiet { font-size: var(--ui-small); font-weight: 400 }
+}
+.factory-progress { margin: 7px 0 8px; min-height: 32px }
+.factory-status {
+  flex: 1 1 220px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; font-size: var(--ui-small);
+  & > div { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px }
+  & h2 { font: 500 var(--ui-font)/1.5 var(--sans); letter-spacing: 0; color: var(--job-state) }
+  & h2::before { content: ''; display: inline-block; vertical-align: .18em; width: 6px; height: 6px; margin-right: 9px; border-radius: 50%; background: var(--job-dot) }
+  & .factory-elapsed { font-variant-numeric: tabular-nums; color: var(--x-prose) }
+  & .factory-next { padding-left: 12px; border-left: 1px solid var(--x-separator) }
+}
+.factory-route {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: clamp(2px, .8cqw, 8px);
+  & button { position: relative; padding: 7px 0 11px; min-height: 32px; border: 0; border-radius: 6px 6px 0 0; background: transparent; color: var(--x-secondary); font: 400 var(--ui-small)/1.4 var(--sans) }
+  & button::after { content: ''; position: absolute; bottom: -1px; left: 0; right: 0; height: 2px; border-radius: 1px; background: var(--x-separator) }
+  & [data-phase='done']::after { background: var(--x-done) }
+  & [data-phase='current'] { color: var(--job-state) }
+  & [data-phase='current']::after { background: var(--job-dot) }
+  & [aria-pressed='true'] { color: var(--x-title); font-weight: 500 }
+  & [aria-pressed='true']:not([aria-current]) { background: var(--x-selected) }
+  & button:hover { background: var(--mac-control); color: var(--x-title) }
+}
+.factory-content, .factory-brief-grid {
+  flex: 1 1 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scroll-padding: 18px;
+  padding: clamp(14px, 2.6cqw, 26px) var(--job-pad) 32px; user-select: text;
+}
+.factory-split, .factory-brief-grid {
+  display: grid; align-content: start; align-items: start; grid-template-columns: minmax(0, 1.55fr) minmax(248px, 1fr); gap: clamp(24px, 4.3cqw, 56px);
+  & > * { min-width: 0 }
+}
+/* A wide column to read in, and a narrow one that keeps the live status in view. A full patch takes the whole width. */
+.factory-split { grid-template-columns: minmax(0, 1fr) 232px; & > .factory-support { position: sticky; top: 0 } }
+.factory-split:is(:has(> .factory-support:empty), :has(.factory-apply)) { grid-template-columns: minmax(0, 1fr) }
+.factory-split:has(> .factory-main:empty) { grid-template-columns: minmax(0, 1fr); & .factory-main { display: none } }
+.factory-workbench :is(.factory-main, .factory-support, .factory-content) > :is(.factory-results, .factory-context, .factory-review, .factory-history, .factory-pages):first-child { margin: 0; padding-top: 0; border-top: 0 }
+.factory-workbench :is(.factory-pending-stage, .factory-scope) p { margin-top: 8px; white-space: pre-wrap; font-size: calc(var(--ui-font) + 1px); color: var(--x-prose) }
+:is(.factory-workbench, .railcard--job) .factory-events {
+  margin-block: 12px; padding: 0; list-style: none;
+  & li { position: relative; padding-left: 19px; white-space: pre-wrap }
+  & li:first-child { color: var(--x-title) }
+  & li:not(:last-child) { padding-bottom: 15px }
+  & li::before { content: ''; position: absolute; left: 1px; top: .55em; width: 6px; height: 6px; border-radius: 50%; background: var(--x-meta) }
+  & li:not(:last-child)::after { content: ''; position: absolute; left: 3.5px; top: calc(.55em + 10px); bottom: 0; border-left: 1px solid var(--x-separator) }
+}
+.factory-destination + .factory-history { margin-top: 24px }
+.factory-dialog {
+  width: min(600px, calc(100vw - 36px)); max-height: 80vh; padding: 20px; box-sizing: border-box; color: var(--x-prose); background: var(--x-dialog); border: 1px solid var(--x-separator); border-radius: var(--r-lg); box-shadow: var(--mac-shadow); font: inherit; user-select: text; overscroll-behavior: contain;
+  &::backdrop { background: color-mix(in srgb, var(--x-backdrop) 62%, transparent) }
+  & > .factory-line { margin-bottom: 12px }
+  &.factory-stop { width: min(420px, calc(100vw - 36px)); & > p { margin-block: 8px 18px } & .factory-controls { justify-content: end } }
+}
+@container factory (max-width: 710px) {
+  .factory-split { grid-template-columns: minmax(0, 1fr); & > .factory-support { position: static } & > .factory-support:has(.factory-flow) { order: -1 } }
+  .factory-monitor .factory-heading { gap: 2px 6px }
+  .factory-monitor .factory-heading .factory-quiet { padding-inline: 5px }
+  .factory-route button { padding-bottom: 9px }
+}
+@container factory (max-width: 460px) {
+  .factory-progress { row-gap: 4px }
+  .factory-status { flex-basis: 160px; gap: 2px 8px }
+  .factory-status .factory-next { padding: 0; border: 0 }
+  .factory-monitor .factory-heading h1 { flex-basis: 100% }
+}
+.factory-drafting { max-width: 810px; margin-inline: auto }
+.factory-flow {
+  --signal: var(--x-accent-text);
+  & .factory-lanes { display: grid; grid-auto-rows: 1fr }
+  & [data-worker] { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 52px; padding: 5px 0; box-sizing: border-box }
+  & [data-worker] > svg { flex: none; color: var(--x-meta) }
+  & [data-worker] > div { min-width: 0 }
+  & [data-worker] p, & .factory-agent small { color: var(--x-secondary); font: 400 var(--ui-small)/1.5 var(--sans) }
+  & .factory-agent { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 10px; font: 500 var(--ui-font)/1.6 var(--sans); color: var(--x-title) }
+  & [data-state='active'] > svg { color: var(--signal) }
+  & [data-state='done'] > :is(svg, div p) { color: var(--x-done) }
+  & :is([data-state='failed'], [data-state='quiet'], [data-state='needsEdit']) p { color: var(--x-needs-text) }
+  &[data-draft='true'] {
+    display: grid; grid-template-columns: minmax(0, clamp(168px, 35cqw, 252px)) minmax(0, 1fr) 48px; align-items: center; gap: 14px;
+    padding-block: clamp(8px, 4.5cqw, 48px) clamp(22px, 5.5cqw, 60px);
+    & [data-worker] { min-height: 74px }
+    & .factory-agent { font-size: calc(var(--ui-font) + 1px) }
+  }
+  &[data-draft='false'] [data-worker] { position: relative; padding-block: 9px; overflow: hidden }
+  &[data-draft='false'] [data-state='active']::after { content: ''; width: 22%; height: 2px; background: var(--signal); position: absolute; bottom: 1px; left: 0; border-radius: 1px }
+}
+.factory-wires {
+  display: block; width: 100%; align-self: stretch; height: 100%; fill: none; stroke-linecap: round; overflow: visible;
+  & path { vector-effect: non-scaling-stroke }
+  & .factory-track { stroke-width: 1.5; stroke: color-mix(in srgb, var(--x-meta) 34%, var(--x-screen)) }
+  & .factory-track[data-state='done'] { stroke: var(--x-done) }
+  & .factory-signal { stroke-width: 2.5; stroke: var(--signal); stroke-dasharray: 32 520; opacity: 0 }
+}
+.factory-sheet {
+  position: relative; display: grid; place-items: center; color: var(--x-secondary);
+  & svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round }
+  & span { position: absolute; top: calc(100% + 7px); font-size: var(--ui-small) }
+}
+.factory-draft-context {
+  border-block: 1px solid var(--x-divider); padding-block: 10px;
+  & > details.factory-context { margin: 0 }
+  & > details[open] { padding-bottom: 10px }
+  & > details > p { color: var(--x-prose) }
+  & + .factory-note { margin-top: 16px }
+}
+@container factory (max-width: 420px) {
+  .factory-flow[data-draft='true'] { grid-template-columns: minmax(0, 58%) minmax(0, 1fr) 32px; gap: 8px }
+  .factory-flow [data-worker] { gap: 7px }
+  .factory-flow .factory-agent { column-gap: 7px }
+  .factory-sheet svg { width: 25px }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-perf-paused]) .factory-flow {
+    & .factory-signal[data-state='active'] { animation: factory-signal 3.25s cubic-bezier(.32,0,.22,1) infinite }
+    & .factory-signal[data-role='planner'] { animation-delay: -1.76s }
+    & .factory-signal[data-role='critic'] { animation-delay: -.9s }
+    &:has(.factory-signal[data-state='active']) .factory-last-line { stroke-dasharray: 15; animation: factory-write 3.25s ease-out infinite }
+    &[data-draft='false'] [data-state='active']::after { animation: factory-pass 2.8s ease-in-out infinite }
+  }
+  .factory-route button::after { transition: background-color .24s ease }
+  /* Move the page inside its padded scroller, never the pinned footer or the scroller itself. */
+  :root:not([data-perf-paused]) :is(.factory-content, .factory-brief-grid) > * { animation: factory-enter .22s ease-out }
+}
+@keyframes factory-signal {
+  from { stroke-dashoffset: 32; opacity: 0 }
+  9%, 72% { opacity: 1 }
+  to { stroke-dashoffset: -326; opacity: 0 }
+}
+@keyframes factory-write { 0%, 40% { stroke-dashoffset: 15 } 58%, 93% { stroke-dashoffset: 0 } 100% { stroke-dashoffset: 15 } }
+@keyframes factory-pass { from { transform: translateX(-110%) } to { transform: translateX(460%) } }
+@keyframes factory-enter { from { transform: translateY(4px); opacity: .65 } to { transform: translateY(0); opacity: 1 } }
+.factory-recovery {
+  margin-bottom: 18px;
+  & label { max-width: 76ch; color: var(--x-secondary); font-size: var(--ui-small) }
+  & > * + * { margin-top: 12px }
+}
+.factory-names { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; list-style: none }
+.factory-built { margin-bottom: 22px; & h3 { margin-bottom: 6px } }
+.factory-answers > * + * { padding-top: 12px; border-top: 1px solid var(--x-divider) }
+.factory-evidence > summary > span:first-child { flex: 1 1 0; min-width: 0 }
+.factory-evidence > summary > small { flex: none; color: var(--x-meta); font-size: var(--ui-small); margin-left: auto; & + span:last-child:not(:only-child) { margin-left: 0 } }
+/* One box for telling Darius what to change. The box carries the focus ring, so the text field has none of its own. */
+.factory-askbox {
+  border: 1px solid var(--x-separator); border-radius: 13px; background: var(--x-card); cursor: text;
+  &:focus-within:has(textarea:focus) { border-color: var(--x-focus) }
+  & > .factory-line { padding: 4px 8px 8px 14px; & > p { flex: 1 1 200px } }
+}
+:root[data-style]:not(#layout) .atelier :is(.factory-job, .factory-discussion) .factory-askbox > textarea { padding: 11px 14px 7px; min-height: 40px; max-height: 30vh; overflow-y: auto; border: 0; border-radius: 12px 12px 0 0; background: transparent }
+.factory-concerns {
+  grid-column: 1 / -1; padding: 14px 16px; border-radius: 13px; border: 1px solid var(--x-hairline); background: var(--x-card);
+  & h2 { color: var(--x-needs-text); margin-bottom: 8px }
+  & ul { padding-left: 18px; & li + li { margin-top: 8px } }
+  & > .factory-note { margin-top: 10px }
+}
+.factory-note { color: var(--x-meta); font: 400 var(--ui-small)/1.55 var(--sans) }
+.factory-context, .factory-review, .factory-revision { margin-top: 18px; & > p { white-space: pre-wrap; margin-block: 6px } }
+.factory-context + .factory-context, .factory-history { margin-top: 4px }
+.factory-context > summary, .factory-options > summary { color: var(--x-secondary); font-weight: 400 }
+.factory-context > summary:hover, .factory-options > summary:hover { color: var(--x-title) }
+.factory-options {
+  & summary span { margin-left: 8px; color: var(--x-meta); font-size: var(--ui-small) }
+  & label { display: flex; align-items: baseline; gap: 10px; padding: 6px; cursor: pointer; font-weight: 400 }
+  & input { margin: 0; accent-color: var(--x-accent); flex: none }
+  & small { display: block; font-size: var(--ui-small); color: var(--x-secondary) }
+}
+.factory-brief-grid { row-gap: 14px; & > .factory-brief-more { grid-column: 1 / -1 } }
+.factory-brief-more .factory-context { margin-top: 2px }
+.factory-cases .factory-check-heading { margin: 0; padding-top: 0; border: 0; & h3 { display: none } }
+.factory-options .factory-note { margin-left: 29px }
+.factory-case-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; margin-block: 8px 12px }
+.factory-workbench .factory-case {
+  padding: 14px 16px 16px; border: 1px solid var(--x-separator); border-radius: 12px; background: var(--x-card); user-select: text; color: var(--x-prose);
+  & h4 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font: 600 var(--ui-font)/1.4 var(--sans); color: var(--x-title); & svg { flex: none; color: var(--x-done) } }
+  &[data-kind='negative'] h4 svg { color: var(--x-needs-text) }
+}
+/* Darius text: the chat's markdown at the workbench's reading size. */
+.factory-workbench .factory-md {
+  max-width: 76ch; max-height: none; overflow: visible; padding: 0; color: var(--x-prose); user-select: text; font: 400 calc(var(--ui-font) + 1px)/1.6 var(--sans);
+  & p, & ul, & ol { margin: 0; font: inherit; color: inherit; white-space: normal }
+  & > * + *, & + .factory-md { margin-top: 10px }
+  & > p:has(> strong:only-child) + :is(ol, ul) { margin-top: 4px }
+  & ol { padding-left: 24px }
+  & strong { font-weight: 600; color: var(--x-title) }
+}
+.factory-workbench :is(.factory-md code, .factory-code) { padding: 1px 5px; border: 0; border-radius: 5px; background: var(--x-chip); color: var(--x-title); font: 400 .92em/1.4 var(--mono); overflow-wrap: anywhere }
+.factory-context > .factory-md { margin-block: 6px; & + .factory-summary { margin-top: 18px } }
+.factory-scope .factory-line + .factory-md { margin-top: 4px }
+/* The brief reads as formatted text and becomes the plain field while it is edited. */
+.factory-editor .factory-fields label:has(.factory-field-view):not(:focus-within) {
+  position: relative;
+  & textarea { position: absolute; inset: 0; height: 100%; margin: 0; opacity: 0; cursor: text }
+}
+.factory-field-view { margin-top: 4px; pointer-events: none }
+.factory-fields label:focus-within .factory-field-view { display: none }
+.factory-editor .factory-options .factory-prerequisite {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px;
+  & select { width: min(100%, 360px); height: 32px; padding-inline: 8px; color: var(--x-title); background: var(--x-sunken); border: 1px solid var(--x-separator); border-radius: var(--r-sm); font: inherit }
+}
+.factory-workbench .factory-facts {
+  & > div { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: baseline; gap: 2px 12px; padding-block: 5px }
+  & dt { font-weight: 400; color: var(--x-secondary) }
+  & dd { color: var(--x-prose); white-space: pre-wrap; user-select: text }
+  @container factory (max-width: 410px) { & > div { grid-template-columns: minmax(0, 1fr) } }
+}
+.factory-workbench .factory-overlap { margin-top: 12px; color: var(--x-needs-text) }
+.factory-raster img { display: block; width: 100%; height: auto; margin-top: 10px; border-radius: var(--r-sm); border: 1px solid var(--x-divider); box-sizing: border-box }
+.factory-replay > button { margin-block: 6px }
+.factory-opinions {
+  & .factory-pending { min-height: 36px; margin: 0; padding-inline: 22px 6px }
+  & [data-live='true'] span:last-child { color: var(--x-working) }
+  & .factory-evidence > p { white-space: pre-wrap; padding-inline: 22px 6px; user-select: text }
+  & .factory-evidence > summary { flex-wrap: wrap }
+  & .factory-evidence > summary > span:first-child { flex: 1 1 72px }
+  & .factory-evidence > summary > span:last-child { max-width: 100% }
+  & .factory-prior { padding-inline-start: 12px }
+}
+.factory-summary {
+  & > div + div { margin-top: 16px }
+  & dd { padding-top: 3px; white-space: pre-wrap; color: var(--x-prose); font: 400 calc(var(--ui-font) + 1px)/1.6 var(--sans) }
+}
+.factory-check-heading { margin-top: 22px; border-top: 1px solid var(--x-divider); padding-top: 16px }
+.factory-checklist {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 20px clamp(24px, 4cqw, 44px); padding: 0; list-style: none; counter-reset: check;
+  & li { position: relative; padding-left: 30px; counter-increment: check }
+  & li::before { content: counter(check); position: absolute; left: 0; color: var(--x-secondary); font-variant-numeric: tabular-nums }
+  & p { color: var(--x-prose) }
+  & li > .factory-command { margin-top: 4px; padding: 0; color: var(--x-secondary); user-select: text }
+}
+/* The agreed brief, one part per page, with its headings in the margin. */
+.factory-pages {
+  & > .factory-brief-switch { display: inline-flex; margin: 0 0 20px }
+  & > h3 { margin-bottom: 8px }
+  * + & { margin-top: 22px }
+  & .factory-check-heading { margin: 0; padding: 0; border: 0; & h3 { display: none } }
+  & .factory-case-list { margin: 0 }
+  & .factory-summary > div { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 4px 20px; & + div { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--x-divider) } & dt { padding-top: 2px } & dd { padding: 0 } }
+}
+@container factory (max-width: 560px) { .factory-pages .factory-summary > div { grid-template-columns: minmax(0, 1fr) } }
+.factory-editing, .factory-editor { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0 }
+.factory-brief-page > h2, .factory-check-page > .factory-heading { display: flex; align-items: center; min-height: 32px; margin-bottom: 11px }
+.factory-heading h2 span { color: var(--x-meta); font: 400 var(--ui-font)/1.5 var(--sans); margin-left: 5px }
+.factory-editor .factory-fields, .factory-editor .factory-check-list {
+  border-radius: 13px; border: 1px solid var(--x-hairline); background: var(--x-card); overflow: clip; list-style: none; padding: 0;
+  & > * + * { border-top: 1px solid var(--x-divider) }
+}
+.factory-editor .factory-fields {
+  & label { padding: 12px 16px; cursor: text; color: var(--x-secondary); font-size: var(--ui-small) }
+  & label > span { display: flex; align-items: center; gap: 7px }
+  & label:hover { background: var(--mac-control) }
+  & label:focus-within { color: var(--x-accent-text); background: var(--x-sunken); box-shadow: inset 0 0 0 1px var(--x-focus) }
+  & label:first-child:focus-within { border-radius: 12px 12px 0 0 }
+  & label:last-child:focus-within { border-radius: 0 0 12px 12px }
+  & label:has([aria-invalid='true']) { color: var(--x-failed-text) }
+  & label textarea { field-sizing: content; padding: 0; min-height: 24px; background: transparent; border: 0; border-radius: 0; margin-top: 4px; color: var(--x-prose); font: 400 calc(var(--ui-font) + 1px)/1.6 var(--sans); letter-spacing: normal }
+}
+:root[data-style]:not(#layout) .atelier .factory-job textarea:focus { outline: none }
+.factory-check-row {
+  display: grid; grid-template-columns: 22px minmax(0, 1fr) 15px; align-items: center; gap: 10px; width: 100%; min-height: 50px; padding: 11px 14px;
+  text-align: left; font: 400 var(--ui-font)/1.5 var(--sans); color: var(--x-title); background: transparent; border: 0; white-space: normal; overflow-wrap: anywhere;
+  &:hover:not(:disabled) { background: var(--mac-control) }
+  & svg { color: var(--x-secondary) }
+  & .factory-check-number { color: var(--x-meta); font-size: var(--ui-small); font-variant-numeric: tabular-nums }
+}
+.factory-editor .factory-check {
+  padding: 12px 14px;
+  & label { margin-block: 10px; font-weight: 400; color: var(--x-secondary) }
+  & textarea[aria-invalid='true'] { border-color: var(--x-failed-text) }
+  & .factory-note { flex: 1 1 100px }
+}
+.factory-start {
+  flex: none; padding: 10px var(--job-pad) 14px;
+  & .factory-controls { margin-inline-start: auto }
+  & .factory-problem { flex: 1 1 220px; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px }
+  & [role='status'] { color: var(--x-needs-text) }
+}
+.factory-brief-switch, .factory-board__switch, .factory-board__statuses {
+  display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; max-width: 100%; box-sizing: border-box; background: var(--x-sunken); border-radius: 10px; border: 1px solid var(--x-hairline);
+  & button { min-height: 28px; padding-inline: 10px; color: var(--x-secondary); background: transparent; border: 0; border-radius: 7px; font: 500 var(--ui-small)/1.3 var(--sans) }
+  & button:hover { color: var(--x-title) }
+  & [aria-pressed='true'] { color: var(--x-title); background: color-mix(in srgb, var(--x-title) 13%, transparent) }
+}
+.factory-brief-switch { display: none; margin: 12px var(--job-pad) 0; align-self: start }
+@container factory (max-width: 710px) {
+  .factory-brief-switch { display: flex }
+  .factory-brief-grid { grid-template-columns: minmax(0, 1fr); padding-top: 12px }
+  .factory-editor[data-pane='brief'] .factory-check-page, .factory-editor[data-pane='checks'] :is(.factory-brief-page, .factory-brief-more) { display: none }
+  .factory-start { padding-block: 10px }
+  .factory-start .factory-line > p { flex-basis: 160px }
+}
+/* With an approval card or a very short window let the whole pane scroll rather than losing the editor. */
+.factory-job > .factory-content { min-height: 140px }
+.factory-job > .factory-editing { min-height: 295px }
+.factory-quiet { padding: 0 8px; border: 0; background: transparent; color: var(--x-secondary); font: 500 var(--ui-font)/1.4 var(--sans); min-height: 28px; border-radius: var(--r-sm) }
+.factory-quiet:hover:not(:disabled) { background: var(--mac-control); color: var(--x-title) }
+.factory-results, .factory-review {
+  margin-top: 24px; border-top: 1px solid var(--x-divider); padding-top: 16px;
+  & > .factory-line, & > h3 { margin-bottom: 6px }
+}
+.factory-file > button, .factory-evidence > summary {
+  display: flex; align-items: baseline; gap: 9px; width: 100%; min-height: 36px; box-sizing: border-box;
+  padding: 8px 6px; text-align: left; border: 0; border-radius: var(--r-sm); color: var(--x-title);
+  background: transparent; font: 400 var(--ui-font)/1.5 var(--sans); overflow-wrap: anywhere;
+  &::before { content: ''; flex: none; width: 5px; height: 5px; border: solid var(--x-meta); border-width: 1px 1px 0 0; transform: translateY(-2px) rotate(45deg) }
+  &:hover { background: var(--mac-control) }
+  & > span:last-child:not(:only-child) { flex: none; margin-left: auto }
+}
+.factory-file > button[aria-expanded='true']::before, .factory-evidence[open] > summary::before { transform: translateY(-3px) rotate(135deg) }
+.factory-counts { display: inline-flex; gap: 10px; font: 400 var(--ui-small)/1.5 var(--mono) }
+.factory-path { display: flex; min-width: 0; font-family: var(--mono); white-space: pre }
+.factory-dir { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--x-meta) }
+.factory-name { flex: 0 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis }
+.factory-evidence[open] { padding-bottom: 10px; & .factory-command { margin: 4px 0; color: var(--x-secondary) } }
+:root:not(#layout) .atelier .factory-detail pre.change-review__source {
+  display: block; max-width: 100%; max-height: 55vh; --code-width: minmax(0, 1fr); --diff-gutter-w: 4ch;
+  & .diff-note { flex-wrap: wrap; white-space: pre-wrap; overflow-wrap: anywhere }
+  & .diff-code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere }
+  @container factory (max-width: 360px) { --diff-gutter-w: 3ch }
+}
+/* The whole patch: files by folder on the left, the one being read on the right. */
+.factory-patch {
+  display: grid; grid-template: minmax(0, 1fr) / clamp(180px, 29cqw, 260px) minmax(0, 1fr); overflow: hidden;
+  height: clamp(220px, var(--patch-rows) * 21px + 74px, min(70vh, 760px)); margin-top: 6px; border: 1px solid var(--x-separator); border-radius: 12px; background: var(--x-sunken);
+  &[data-single] { grid-template-columns: minmax(0, 1fr); height: auto; max-height: min(70vh, 760px) }
+}
+.factory-patch__files {
+  overflow: auto; overscroll-behavior: contain; padding: 8px; border-right: 1px solid var(--x-divider); background: var(--x-card);
+  & h4 { margin: 0; padding: 0 8px; overflow: hidden; direction: rtl; text-align: left; text-overflow: ellipsis; white-space: nowrap; color: var(--x-meta); font: 400 var(--ui-small)/24px var(--sans) }
+  & > div + div { margin-top: 8px }
+  & ul { margin: 0; padding: 0; list-style: none }
+  & button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 28px; box-sizing: border-box; padding: 0 8px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--x-title); text-align: left; font: 400 var(--ui-font)/1.4 var(--sans) }
+  & button > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  & button[data-seen]:not([aria-current]) { color: var(--x-secondary) }
+  & button:hover { background: var(--mac-control) }
+  & button[aria-current] { background: var(--x-selected) }
+  & .factory-counts { flex: none; gap: 6px }
+}
+.factory-patch__file {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  & > header { flex: none; display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--x-divider); color: var(--x-title) }
+  & > header > .factory-path { flex: 0 1 auto; font-family: var(--sans) }
+}
+.factory-patch__state { flex: none; color: var(--x-secondary); font: 400 var(--ui-small)/1.4 var(--sans) }
+.factory-patch__step {
+  flex: none; display: flex; align-items: center; margin-left: auto; color: var(--x-secondary); font: 400 var(--ui-small)/1.4 var(--sans); font-variant-numeric: tabular-nums;
+  & .factory-quiet { display: grid; place-items: center; width: 28px; padding: 0 }
+  & .factory-quiet:first-child svg { transform: rotate(180deg) }
+}
+:root:not(#layout):not(#neo) .atelier .factory-patch__code > pre.factory-output { border: 0; border-radius: 0; background: transparent }
+.factory-patch__code { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; & > pre.factory-output { max-height: none; margin: 0; border: 0; border-radius: 0; background: transparent } }
+.factory-patch__more { display: block; width: 100%; min-height: 36px; padding: 0 14px; border: 0; border-top: 1px solid var(--x-divider); background: transparent; color: var(--x-secondary); text-align: left; font: 500 var(--ui-font)/1.4 var(--sans); &:hover { background: var(--mac-control); color: var(--x-title) } }
+.factory-patch__empty { padding: 14px }
+:root:not(#layout) .atelier .factory-detail .factory-patch pre.change-review__source { max-height: none; margin: 0; padding-block: 6px; overflow: visible; border: 0; border-radius: 0; background: transparent }
+/* A new file has nothing to compare with, so it reads as plain numbered code. */
+:root:not(#layout) .atelier .factory-detail pre.change-review__source[data-new] > .studio-diff-add {
+  grid-template-columns: var(--diff-gutter-w) minmax(0, 1fr); background: transparent;
+  & > :is(.diff-gutter:first-child, .diff-sign) { display: none }
+  & > .diff-gutter { left: 0; background-image: none; color: var(--x-meta) }
+  & > .diff-code { padding-left: 14px }
+}
+@container factory (max-width: 600px) {
+  .factory-patch:not([data-single]) { grid-template: minmax(0, 3fr) minmax(0, 7fr) / minmax(0, 1fr); height: min(78vh, 760px) }
+  .factory-patch__files { border-right: 0; border-bottom: 1px solid var(--x-divider) }
+}
+.factory-detail .factory-apply { margin-top: 14px; color: var(--x-title) }
+.factory-output { margin: 8px 0 0; padding: 12px; max-height: 55vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; background: var(--x-sunken); border-radius: 8px; color: var(--x-prose); font: 400 var(--ui-font)/1.6 var(--mono) }
+.factory-outline { font: var(--t-prose); color: var(--x-prose); & > * + * { margin-top: 8px } & h3 { font-size: var(--ui-large) } }
+.factory-log {
+  clear: both; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; padding: 6px 0;
+  & .factory-note { grid-area: 2 / 1; user-select: text }
+  & .build-activity-copy { grid-area: 2 / 2; font-size: var(--ui-small) }
+}
+.build-activity, .build-activity-empty { grid-column: 1 / -1 }
+.build-activity {
+  padding: 0; list-style: none; color: var(--x-secondary); user-select: text;
+  & > li { padding-block: 5px }
+  & .build-activity-row { white-space: pre-wrap }
+  & .build-activity-worker { display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: baseline; row-gap: 3px }
+  & .build-activity-worker + .build-activity-worker { margin-top: 8px }
+  & .build-activity-worker > span, & dd { color: var(--x-title) }
+  & dl { display: flex; flex-wrap: wrap; gap: 4px 20px }
+  & dl > div { display: flex; align-items: baseline; gap: 7px }
+  & dl dt { color: var(--x-secondary); font-weight: 400 }
+  @container factory (max-width: 420px) { & .build-activity-worker { grid-template-columns: minmax(0, 1fr) } }
+}
+.factory-conversation-head, .factory-discussion { width: 100%; max-width: var(--conversation-width); margin-inline: auto; box-sizing: border-box; padding: 8px 16px 16px; font: 400 var(--ui-font)/1.5 var(--sans); color: var(--x-secondary) }
+.factory-conversation-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px }
+.factory-conversation { overflow-wrap: anywhere; & p { white-space: pre-wrap; margin: 0 0 18px } & strong { display: block; font-size: var(--ui-small); font-weight: 500; color: var(--x-secondary) } }
+.factory-discussion textarea { display: block; box-sizing: border-box; width: 100%; resize: none; field-sizing: content; color: var(--x-title); font: 400 var(--ui-font)/1.5 var(--sans) }
+@container factory (max-width: 360px) {
+  .factory-options summary span { display: block; margin-left: 16px }
+}
+
+/* Jobs and Insights occupy the existing conversation pane, never a second navigation rail. */
+.factory-jobs-trigger { flex: none; -webkit-app-region: no-drag; cursor: pointer }
+.factory-jobs-trigger:focus-visible, .factory-board :is(button, summary):focus-visible { outline: 2px solid var(--x-focus); outline-offset: -2px }
+.factory-board {
+  container: factory-board / inline-size; flex: 1 1 0; min-height: 0; min-width: 0; display: flex; flex-direction: column;
+  background: var(--x-screen); color: var(--x-secondary); font: 400 var(--ui-font)/1.45 var(--sans);
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+  & :is(h1, h2, h3, h4, p, dl, dd, ul) { margin: 0; padding: 0 }
+  & h1 { color: var(--x-title); font: 400 clamp(21px, 3cqw, 28px)/1.3 var(--sans); letter-spacing: -.03em }
+  & h2 { color: var(--x-title); font: 500 calc(var(--ui-font) + 3px)/1.4 var(--sans); letter-spacing: -.015em }
+  & :is(h3, h4) { font: 500 var(--ui-font)/1.5 var(--sans); color: var(--x-title) }
+  & :is(button, summary):not(:disabled) { cursor: pointer }
+  & :disabled { opacity: .5 }
+  & .btn { min-height: 32px; border-radius: 999px; padding-inline: 14px }
+  & > [role='alert'] { padding: 8px 4cqw; color: var(--x-failed-text) }
+  & :is(.factory-board__bar, .factory-board__scroll) { padding-inline: max(clamp(12px, 4cqw, 44px), (100cqw - 1080px) / 2) }
+  & .factory-board__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-block: 14px; border-bottom: 1px solid var(--x-divider) }
+  & .factory-board__scroll { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; padding-block: clamp(16px, 3cqw, 32px) 36px }
+  & .factory-board__header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 20px }
+  & .factory-board__counts, & .factory-board__notice { font-size: var(--ui-small); margin-top: 4px }
+  & .factory-board__empty { text-align: center; margin: 12vh auto 0; max-width: 36ch }
+  & .factory-board__filter { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 18px; font-size: var(--ui-small) }
+  & .factory-board__filter .factory-quiet { font-size: inherit }
+  & .factory-board__filter input { flex: 1 1 145px }
+  & .factory-board__filter input, & .factory-board__draft textarea {
+    min-width: 0; box-sizing: border-box; width: 100%; padding: 6px 10px; min-height: 32px; font: 400 var(--ui-font)/1.4 var(--sans);
+    border: 1px solid var(--x-separator); border-radius: 8px; color: var(--x-title); background: transparent;
+    &::placeholder { color: var(--x-meta) }
+    &:focus { border-color: var(--x-focus) }
+  }
+  & .factory-board__draft {
+    margin-bottom: 22px; padding: clamp(12px, 2.4cqw, 22px); border: 1px solid var(--x-hairline); border-radius: 14px; background: var(--x-card);
+    & .factory-board__compose { margin-top: 14px }
+    & label, & summary { color: var(--x-title); font-weight: 500 }
+    & textarea { display: block; resize: vertical; min-height: 112px; max-height: 35vh; field-sizing: content; background: var(--x-screen); padding: 10px; margin: 8px 0 }
+    & summary { margin-top: 12px; padding-block: 6px }
+    & :is(p, ol) { margin: 0; padding: 0 }
+    & li { padding-block: 6px; border-bottom: 1px solid var(--x-divider) }
+    & .factory-board__line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; & span { flex: 1 1 220px } }
+    & p, & .factory-board__compose .factory-board__line span { font-size: var(--ui-small) }
+  }
+  & .factory-board__list { list-style: none }
+  & :is(.factory-board__head, .factory-board__job) {
+    display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 1fr) 8ch; align-items: center; gap: 6px 16px;
+    padding: 12px 10px; font: 400 var(--ui-small)/1.5 var(--sans); font-variant-numeric: tabular-nums;
+    & > :last-child { text-align: right }
+  }
+  & .factory-board__head { color: var(--x-meta); padding-block: 8px; border-bottom: 1px solid var(--x-divider) }
+  & .factory-board__job {
+    --job-dot: var(--x-meta); width: 100%; box-sizing: border-box; margin-top: 3px; border: 0; border-radius: 9px; background: transparent;
+    text-align: left; color: var(--x-secondary); white-space: normal; overflow-wrap: anywhere;
+    &[data-group='Working'] { --job-dot: var(--x-dot-working, var(--x-working)) }
+    &[data-group='Needs you'] { --job-dot: var(--x-dot-needs, var(--x-needs-text)) }
+    &[data-group='Ready'] { --job-dot: var(--x-dot-done, var(--x-done)) }
+    &[aria-current='true'] { background: var(--x-sunken) }
+    &:hover:not(:disabled) { background: var(--mac-control) }
+    & .factory-board__title { display: block; color: var(--x-title); font-size: var(--ui-font) }
+    & .factory-board__status { display: flex; align-items: baseline; gap: 8px; color: var(--x-prose) }
+    & .factory-board__dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--job-dot); align-self: flex-start; margin-top: .5em }
+    & .factory-board__stage { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px }
+    & .factory-board__track { display: flex; gap: 2px; & span { width: 9px; height: 3px; border-radius: 2px; background: var(--x-separator) } }
+    & .factory-board__track [data-state='complete'] { background: var(--x-done) }
+    & .factory-board__track [data-state='current'] { background: var(--job-dot) }
+    & .factory-board__progress { flex-basis: 100% }
+  }
+  @container factory-board (max-width: 630px) {
+    & .factory-board__head, & .factory-board__meta { display: none }
+    & .factory-board__statuses { flex-basis: 100%; & button { flex: 1 1 auto; padding-inline: 6px } }
+    & .factory-board__job { grid-template-columns: minmax(0, 1fr) auto; align-items: start }
+    & .factory-board__time { grid-area: 1 / 2 }
+    & .factory-board__stage { grid-column: 1 / -1 }
+    & .factory-board__job .factory-board__progress { flex-basis: auto }
+  }
+}
+
+.factory-insights {
+  user-select: text;
+  & .factory-insights__metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; margin-bottom: 14px }
+  & .factory-insights__metrics dt { font-size: var(--ui-small) }
+  & .factory-insights__metrics dd { font-size: clamp(21px, 3.2cqw, 30px); color: var(--x-title); letter-spacing: -.025em }
+  & :is(.factory-insights__summary, .factory-insights__proposal, .factory-insights__preferences) {
+    border: 1px solid var(--x-hairline); border-radius: 14px; padding: clamp(14px, 2.4cqw, 24px); background: var(--x-card)
+  }
+  & .factory-insights__notes, & .factory-insights__examples, & .factory-insights__active { border-top: 1px solid var(--x-divider); margin-top: 12px; padding-top: 12px }
+  & :is(.factory-insights__notes, .factory-insights__note, .factory-insights__version) { font-size: var(--ui-small); font-weight: 400; color: var(--x-secondary) }
+  & .factory-insights__body { display: grid; grid-template-columns: minmax(0, 1.32fr) minmax(245px, 1fr); align-items: start; gap: 24px; margin-top: 26px }
+  & .factory-insights__proposal { margin-top: 12px }
+  & .factory-insights__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px }
+  & :is(.factory-insights__active, .factory-insights__proposal, .factory-insights__preferences, .factory-insights__suggestions) > p:not(:empty) { margin-top: 6px }
+  & .factory-insights__review { margin-top: 9px; & summary { padding-block: 6px; color: var(--x-title) } }
+  & .factory-insights__comparison { margin-bottom: 10px; & div { margin-block: 8px } & dt { color: var(--x-title); font-weight: 500 } }
+  & .factory-insights__review .factory-insights__actions { margin-top: 12px }
+  & .factory-insights__examples ul { list-style: none; margin-top: 6px }
+  & .factory-insights__examples button { color: var(--x-accent-text); font-weight: 400 }
+  & .factory-insights__parallel { min-width: 0; margin: 16px 0 0; border: 0; padding: 0; & legend { padding: 0; color: var(--x-title) } }
+  & .factory-insights__parallel label { display: flex; align-items: center; gap: 6px; min-height: 32px; padding-right: 12px; cursor: pointer; accent-color: var(--x-accent) }
+  & .factory-quiet { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; padding-block: 4px }
+  @container factory-board (max-width: 680px) {
+    & .factory-insights__body { grid-template-columns: minmax(0, 1fr) }
+    & .factory-insights__metrics { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   }
 }

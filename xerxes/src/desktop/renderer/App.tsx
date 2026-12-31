@@ -2,6 +2,14 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { moveMenuFocus } from '../../client/menuNavigation.js'
+import { factoryThreadStatus, type FactoryRun } from '../../client/factory.js'
+import { FactoryModePicker } from './FactoryModePicker.js'
+import { AskBox } from './FactoryAskBox.js'
+import { FactoryBoard } from './FactoryBoard.js'
+import { stageNames } from './FactoryMonitor.js'
+import { FactoryWorkbench } from './FactoryWorkbench.js'
+import { factoryDisplayTitle } from './factoryView.js'
+import { LEGACY_RETRY_LABEL, retryProgressLabel } from '../../client/retryProgress.js'
 import { GoalInspectorDisclosure } from './GoalInspector.js'
 import { createPortal } from 'react-dom'
 import { Fragment, Suspense, createContext, lazy, memo, useCallback, useContext, useLayoutEffect, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
@@ -11,14 +19,14 @@ import { SessionSearch } from './SearchPanel.js'
 import { captureHistoryScrollAnchor, restoreHistoryScrollAnchor, useTranscriptScroll, type HistoryScrollAnchor } from './transcriptScroll.js'
 import {
   SLICE_ALL, SLICE_COMPOSER, SLICE_CONNECTION, SLICE_OVERLAY, SLICE_SIDEBAR, SLICE_SIDE_Q, SLICE_SWARM, SLICE_TELEMETRY, SLICE_TRANSCRIPT,
-  ageOf, resolveExternalAcpCatalog, showsImmortalsForSession, store, isPlanReview, isBlankTask, isEmptyConversation,
+  ageOf, resolveExternalAcpCatalog, showsImmortalsForSession, store, isPlanReview, isBlankTask, isEmptyConversation, canDraftFactory, canViewFactoryBoard, factoryPeerJobs,
   type CompletionHintItem, type ComposerImage, type Snapshot,
 } from './store.js'
 import { connectionFailureKind } from './connectionFailure.js'
 import { failureView } from './turnFailure.js'
 import type { AgentMember, ApprovalResponse, Block } from './types.js'
 import { applyCompletion, wantsHints } from './hints.js'
-import { SIDEBAR_SECTION_ROWS, THIS_MAC, groupByWorkspace, hostOfScope, recentWorkspaces, limitRows, loadCollapsedSections, saveCollapsedSections, sidebarOrder, sidebarSections } from './workspaceGroups.js'
+import { SIDEBAR_SECTION_ROWS, THIS_MAC, groupByWorkspace, hostOfScope, parentFolder, recentWorkspaces, workspacesByHost, limitRows, loadCollapsedSections, saveCollapsedSections, sidebarOrder, sidebarSections } from './workspaceGroups.js'
 import { CopyButton } from './CopyButton.js'
 import { currentSessionDensity, subscribeSessionDensity } from './displayPrefs.js'
 import { ChangesTab, LogTab, PlanTab } from './Workspaces.js'
@@ -49,7 +57,7 @@ import { trimmedChangedLines } from './blocks.js'
 import { ToolTimelineGroup } from './ToolTimeline.js'
 import { ArtifactToast, latestArtifactId } from './ArtifactCard.js'
 import {
-  AcpActiveBanner, AcpExtraConfigPickers, AcpModePicker, AcpModelPicker, AcpRuntimePicker, AcpThinkingPicker,
+  AcpActiveBanner, AcpExtraConfigPickers, MissingFolderBanner, AcpModePicker, AcpModelPicker, AcpRuntimePicker, AcpThinkingPicker,
   activeAcpModelLabel, activeAcpSummaryParts, isExternalAcpBinding, transportBadgeLabel,
 } from './AcpRuntimePicker.js'
 import { RuntimeBrandIcon, XerxesLogoMark } from './BrandMark.js'
@@ -63,6 +71,7 @@ import { Icon } from './Icon.js'
 import { RelayBadge } from './RelayBadge.js'
 import { isVscodeHost } from './host.js'
 import { pageIsInactive } from './pageVisibility.js'
+import { RailJob } from './RailJob.js'
 import { RailStatus, currentActionOf, orbStateOf } from './RailStatus.js'
 import { AgentOrb } from './AgentOrb.js'
 import { AgentsCard } from './AgentsCard.js'
@@ -73,27 +82,29 @@ import { HubHealthNotice } from './HubHealthNotice.js'
 export { SessionDiagnostics } from './SessionDiagnostics.js'
 import { ErrorBoundary } from './ErrorBoundary.js'
 import { FindBar } from './FindBar.js'
-import { ElapsedClock } from './ElapsedClock.js'
+import { elapsedSecondsAt, useProgressNow } from './ElapsedClock.js'
 import { Shortcuts } from './Shortcuts.js'
 import { FirstRunSetup } from './Setup.js'
 import { ModelSplitChip } from './TaskModels.js'
 import { RemoteWorkspaceGate } from './RemoteWorkspaceGate.js'
-import { DesktopNavigation, DesktopSheet, DesktopPage, DesktopRail, desktopPageTitle, RAIL_PANELS, useDesktopNavigation, useVibesStyle, workspaceFilePath, type DesktopPageName, type DesktopPanel, type RailPanel } from './DesktopPanels.js'
+import { DesktopNavigation, DesktopSheet, DesktopPage, DesktopRail, desktopPageTitle, RAIL_PANELS, useDesktopNavigation, useVibesStyle, WorkViewLinks, workspaceFilePath, type DesktopPageName, type DesktopPanel, type RailPanel } from './DesktopPanels.js'
 import { desktopCall } from './desktopRpc.js'
 import { ConnectedReflectionCard, LearnedBadge } from './LearnedPanel.js'
 import { ANTIGRAVITY_PULL_REQUEST_PROMPT, BranchPicker, isAntigravityAcpSession, prefillComposerPrompt, pullRequestPrompt } from './GitPanel.js'
 import { elapsedOf } from './duration.js'
 import { swarmMemberCounts } from './swarmState.js'
 import type { ScmStatus } from '../../workspace/gitScm.js'
+import { useSidebarAutoHide } from './sidebarAutoHide.js'
 import { T3Sidebar, brandProviderOf, type T3SidebarRow } from './T3Sidebar.js'
 import { ThreadDetailsCard } from './ThreadDetailsCard.js'
 import { TerminalDrawer, loadTerminalDrawerHeight } from './TerminalDrawer.js'
-import { RightPanelLauncher } from './RightPanelLauncher.js'
+import { DeskBar, type DeskDestination } from './DeskBar.js'
+import { CONVERSATION_MIN, deskDestinationsInline, deskSplit, deskTabLimit, deskTabs } from './deskTabs.js'
 import { T3ModelPicker } from './T3ModelPicker.js'
 import { ProjectMonogram } from './ProjectMonogram.js'
 import { T3Icon } from './T3Icons.js'
 import { ActionDialog } from './ActionDialog.js'
-import { isSnoozedActive, setSnoozedInState, setThreadInboxState, snoozePresets, togglePinInState, useThreadInbox } from './threadInbox.js'
+import { holdJob, isSnoozedActive, recordAbandonedJobs, recordThreadProgress, threadProgressStatus, setSnoozedInState, setThreadInboxState, snoozePresets, togglePinInState, useThreadInbox, useThreadMetaCache } from './threadInbox.js'
 
 const LazySupervisorPage = lazy(() => import('./SupervisorPage.js').then(m => ({ default: m.SupervisorPage })))
 const ActivityVisible = createContext(false)
@@ -139,7 +150,7 @@ const announcerMessageOf = (snap: Snapshot): string =>
   snap.approval ? `Approval required for ${snap.approval.toolName || 'a tool call'}`
   : snap.question?.replyState === 'reviewing' ? 'Superagent is reviewing a question'
   : snap.question ? 'The agent is asking a question'
-  : snap.turnActive ? 'Working'
+  : snap.turnActive ? (snap.retryProgress ? retryProgressLabel(snap.retryProgress) : 'Working')
   : snap.submissionPending ? 'Starting'
   : snap.failed ? `Turn failed: ${snap.failed.error}`
   : snap.connection === 'offline' ? 'Disconnected from the workspace runtime'
@@ -158,9 +169,8 @@ const railLabel = (rail: RailPanel): string => RAIL_LABELS[rail]
 const CARET = <span className="caret" />
 const thinkingTailOf = (text: string, max = 110): string => { const clean = (text.split('\n').findLast(l => l.trim()) ?? '').trim(); return clean.length > max ? `…${clean.slice(-(max - 1))}` : clean }
 const toolLabelOf = (verb: string): string => { const s = verb.replace(/[_-]+/g, ' ').trim(); return s ? s[0]!.toUpperCase() + s.slice(1) : '' }
-const turnDurOf = (seconds: number): string => elapsedOf(seconds)
-function composerPhraseOf(snap: Snapshot): string {
-  if (snap.networkRetrying) return 'Retrying connection…'
+function composerPhraseOf(snap: Snapshot, now: number): string {
+  if (snap.networkRetrying) return snap.retryProgress ? retryProgressLabel(snap.retryProgress, now) : LEGACY_RETRY_LABEL
   if (snap.question?.replyState === 'reviewing') return 'Superagent is reviewing a question…'
   if (snap.question?.replyState === 'sending') return 'Sending answer…'
   if (snap.question?.replyState === 'checking') return 'Checking reply access…'
@@ -190,12 +200,12 @@ function subscribeViewportWidth(notify: () => void): () => void {
 
 interface DetailsLayout {
   readonly vibesStyle: boolean; readonly isVscode: boolean; readonly noWorkspace: boolean
-  readonly railOpen: boolean; readonly railLauncherOpen: boolean; readonly agentOpen: boolean
+  readonly railOpen: boolean; readonly agentOpen: boolean
   readonly focused: boolean; readonly sidebarWidth: number; readonly windowWidth: number
 }
 
 function detailsAvailable(params: DetailsLayout): boolean {
-  return params.vibesStyle && !params.isVscode && !params.noWorkspace && !params.railOpen && !params.railLauncherOpen && !params.agentOpen
+  return params.vibesStyle && !params.isVscode && !params.noWorkspace && !params.railOpen && !params.agentOpen
 }
 
 export function isDetailsInlineEligible(params: DetailsLayout): boolean {
@@ -303,7 +313,7 @@ function DesktopNotifications(): ReactElement | null {
 
 function LiveRailSlot(props: {
   rail: RailPanel; snap: Snapshot; close: () => void; filesExpanded: boolean; fullWidth: boolean
-  reviewPath: string; onReviewPreviewChange: (open: boolean) => void
+  reviewTarget: { path: string; count: number }; onReviewPreviewChange: (open: boolean) => void
   filesTarget: { path: string; count: number }; artifactTarget: { id: string; count: number }
   tabs: readonly RailTab[]; activeKey: string; onSelectTab: (key: string) => void; onCloseTab: (key: string) => void
   onRetitle: (key: string, title: string) => void; toggleFilesExpanded?: () => void; setExpanded?: (open: boolean) => void; selectedAgent: string
@@ -314,7 +324,7 @@ function LiveRailSlot(props: {
     <ErrorBoundary label={railLabel(props.rail)}>
       <DesktopRail
         panel={props.rail} snap={snap} close={props.close} filesExpanded={props.filesExpanded} fullWidth={props.fullWidth}
-        reviewPath={props.reviewPath} onReviewPreviewChange={props.onReviewPreviewChange} filesTarget={props.filesTarget}
+        reviewTarget={props.reviewTarget} onReviewPreviewChange={props.onReviewPreviewChange} filesTarget={props.filesTarget}
         artifactTarget={props.artifactTarget} tabs={props.tabs} activeKey={props.activeKey} onSelectTab={props.onSelectTab}
         onCloseTab={props.onCloseTab} onRetitle={props.onRetitle}
         {...(props.toggleFilesExpanded ? { toggleFilesExpanded: props.toggleFilesExpanded } : {})}
@@ -360,7 +370,6 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   const [terminalDrawerOpen, setTerminalDrawerOpen] = useState(false)
   const [terminalDrawerHeight, setTerminalDrawerHeight] = useState<number>(loadTerminalDrawerHeight)
   const lastRailRef = useRef<RailPanel | null>(null)
-  const [railLauncherOpen, setRailLauncherOpen] = useState(false)
   const [narrowNavigation, setNarrowNavigation] = useState(false)
   // Electron may restore/maximize between render and subscription. React rechecks
   // this snapshot on subscription, even if the resize event was already missed.
@@ -376,15 +385,15 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   }, [snap.connection, snap.cwd, snap.currentId])
   useEffect(() => { if (snap.connection === 'online' && snap.cwd && !snap.turnActive) void store.refreshBranch() }, [snap.connection, snap.cwd, snap.turnActive])
   const narrow = windowWidth < 640
-  const focused = narrow ? !narrowNavigation : layout.sidebarHidden
+  const focused = narrow ? !narrowNavigation : vibesStyle ? !layout.threadsOpen : layout.sidebarHidden
   const [railChoice, setRailChoice] = useState<string | null | undefined>(undefined)
   const [railTabs, setRailTabs] = useState<readonly RailTab[]>([])
   const [dismissedActiveSwarmId, setDismissedActiveSwarmId] = useState('')
   useEffect(() => { if (!snap.swarm?.active) setDismissedActiveSwarmId('') }, [snap.swarm?.active, snap.currentId])
   const [filesExpanded, setFilesExpanded] = useState(false)
-  const [reviewPath, setReviewPath] = useState('')
+  const [reviewTarget, setReviewTarget] = useState({ path: '', count: 0 })
   const [reviewPreviewOpen, setReviewPreviewOpen] = useState(false)
-  const onReviewPreviewChange = useCallback((open: boolean) => { setReviewPreviewOpen(open); if (open) setReviewPath('') }, [])
+  const onReviewPreviewChange = useCallback((open: boolean) => { setReviewPreviewOpen(open); if (open) setReviewTarget(t => ({ ...t, path: '' })) }, [])
   const [filesTarget, setFilesTarget] = useState({ path: '', count: 0 })
   const [artifactTarget, setArtifactTarget] = useState({ id: '', count: 0 })
   const [selectedAgent, setSelectedAgent] = useState('')
@@ -397,14 +406,15 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   const listOnly = shownPanel === 'review' && !reviewPreviewOpen
   const panelMin = listOnly ? REVIEW_LIST_SIZE.min : PANEL_SIZES[shownPanel].min
   const preferredWidth = listOnly ? layout.reviewListWidth ?? REVIEW_LIST_SIZE.width : panelWidthOf(layout, shownPanel)
+  const split = vibesStyle ? deskSplit(windowWidth, focused ? 0 : layout.sidebarWidth, layout.conversationWidth) : null
   const inspectorMax = Math.max(panelMin, windowWidth - (focused ? 0 : layout.sidebarWidth) - CHAT_MIN_WIDTH)
-  const panelWidth = Math.max(panelMin, Math.min(inspectorMax, preferredWidth))
-  const contextRequiresFullWidth = windowWidth < (focused ? 0 : layout.sidebarWidth) + panelWidth + CHAT_MIN_WIDTH
-  const railKey = railChoice === undefined ? (vibesStyle ? null : (!snap.noWorkspace && !contextRequiresFullWidth ? 'activity' : null)) : railChoice
+  const panelWidth = split ? split.sheet : Math.max(panelMin, Math.min(inspectorMax, preferredWidth))
+  const contextRequiresFullWidth = split ? split.full : windowWidth < (focused ? 0 : layout.sidebarWidth) + panelWidth + CHAT_MIN_WIDTH
+  const railKey = railChoice === undefined ? (vibesStyle ? (!snap.noWorkspace && !contextRequiresFullWidth && !isBlankTask(snap) ? (snap.changes.length > 0 ? 'review' : 'activity') : null) : (!snap.noWorkspace && !contextRequiresFullWidth ? 'activity' : null)) : railChoice
   const rail: RailPanel | null = railKey ? panelOfKey(railKey) : null
   if (rail) lastRailRef.current = rail
   const agentOpen = page === null && Boolean(selectedAgent)
-  const detailsLayout = { vibesStyle, isVscode: isVscodeHost(), noWorkspace: Boolean(snap.noWorkspace), railOpen: rail !== null, railLauncherOpen, agentOpen, focused, sidebarWidth: layout.sidebarWidth, windowWidth }
+  const detailsLayout = { vibesStyle, isVscode: isVscodeHost(), noWorkspace: Boolean(snap.noWorkspace), railOpen: rail !== null, agentOpen, focused: vibesStyle ? false : focused, sidebarWidth: layout.sidebarWidth, windowWidth }
   const canShowDetails = page === null && detailsAvailable(detailsLayout)
   const detailsMode = isDetailsInlineEligible(detailsLayout) ? 'inline' : 'popover'
   const detailsOpen = canShowDetails && (detailsMode === 'inline' ? !inlineDetailsHidden : detailsPopoverOpen)
@@ -416,19 +426,18 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   const railChoiceRef = useRef(railChoice); railChoiceRef.current = railChoice
   const prevCwdRef = useRef(snap.cwd), prevSessionIdRef = useRef(snap.currentId)
   const setRail = useCallback((next: RailPanel | null, item?: string, title?: string): void => {
-    if (next === null) { setPageInspector(false); setFilesExpanded(false); setRailLauncherOpen(false); setRailChoice(null); return }
+    if (next === null) { setPageInspector(false); setFilesExpanded(false); setRailChoice(null); return }
     if (next === 'swarm') setDismissedActiveSwarmId('')
     if (next === 'btw' && !store.getSnapshot().sideQuestionOpen) store.openSideQuestion()
-    setRailLauncherOpen(false); lastRailRef.current = next
+    lastRailRef.current = next
     const tab: RailTab = item ? { panel: next, item, ...(title ? { title } : {}) } : { panel: next }
     const key = tabKey(tab)
     setRailTabs(openTab(railTabsRef.current, tab, key)); setRailChoice(key)
   }, [])
   const toggleRightPanel = (): void => {
-    if (rail !== null || railLauncherOpen) { setRail(null); store.closeSwarmBoard(); store.closeSideQuestion() }
+    if (rail !== null) { setRail(null); store.closeSwarmBoard(); store.closeSideQuestion() }
     else if (shownTabs.length > 0 || lastRailRef.current !== null) setRail(lastRailRef.current ?? shownTabs[shownTabs.length - 1]!.panel)
-    else if (vibesStyle) setRailLauncherOpen(true)
-    else setRail('activity')
+    else setRail(vibesStyle && snap.changes.length > 0 ? 'review' : 'activity')
   }
   const toggleTerminalDrawer = () => setTerminalDrawerOpen(v => !v)
   const toggleDetails = () => {
@@ -436,8 +445,9 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
     if (detailsMode === 'inline') setInlineDetailsHidden(v => !v)
     else setDetailsPopoverOpen(v => !v)
   }
-  const toggleSidebar = () => narrow ? setNarrowNavigation(v => !v) : setLayout({ sidebarHidden: !focused })
+  const toggleSidebar = () => narrow ? setNarrowNavigation(v => !v) : setLayout(vibesStyle ? { threadsOpen: focused } : { sidebarHidden: !focused })
   useEffect(() => { setNarrowNavigation(false) }, [snap.currentId])
+  useSidebarAutoHide({ open: !focused, menuOpen: snap.wsMenuOpen || snap.sessionMenu !== null, hide: toggleSidebar })
   type NavEntry = { readonly sessionId: string; readonly page: DesktopPageName | null }
   const [navHistory, setNavHistory] = useState<{ readonly entries: readonly NavEntry[]; readonly index: number }>(() => ({ entries: snap.currentId || page ? [{ sessionId: snap.currentId, page }] : [], index: snap.currentId || page ? 0 : -1 }))
   const navReplaying = useRef(false)
@@ -470,14 +480,14 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
     window.addEventListener('xerxes:t3-action', onAction); return () => window.removeEventListener('xerxes:t3-action', onAction)
   }, [])
   const chrome: WindowChromeState = {
-    sidebarVisible: !focused, inspectorOpen: rail !== null || railLauncherOpen, toggleSidebar,
+    sidebarVisible: !focused, inspectorOpen: rail !== null, toggleSidebar,
     detailsOpen, detailsMode, ...(canShowDetails ? { toggleDetails } : {}), terminalDrawerOpen, terminalDrawerHeight, setTerminalDrawerHeight,
     toggleTerminalDrawer, toggleRightPanel, canGoBack, canGoForward, goBack, goForward, inbox,
   }
   const taskSurface = page === null || (pageInspector && rail !== null)
-  const contextFull = taskSurface && Boolean((rail || railLauncherOpen) && (filesExpanded || contextRequiresFullWidth))
+  const contextFull = taskSurface && Boolean(rail && (filesExpanded || contextRequiresFullWidth))
   const navigate = useCallback((next: DesktopPanel, filePath?: string): void => {
-    if (next === 'review') setReviewPath(filePath ?? '')
+    if (next === 'review') setReviewTarget(t => ({ path: filePath ?? '', count: t.count + 1 }))
     if (next === 'docs' && filePath) { setArtifactTarget(t => ({ id: filePath, count: t.count + 1 })); setFilesExpanded(false) }
     if (next === 'activity' && filePath) { setSelectedAgent(filePath); setPage(null); setPanel(null); return }
     if (next === 'activity') requestAnimationFrame(() => document.querySelector('.desktop-rail .studio-sheet-content')?.scrollTo({ top: 0 }))
@@ -500,7 +510,11 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
     if (target.artifactId) pendingArtifact.current = { artifactId: target.artifactId, ...(target.sessionId ? { sessionId: target.sessionId } : {}) }
     if (target.sessionId && target.sessionId !== current) { void store.openSession(target.sessionId); return }
     if (target.artifactId) { pendingArtifact.current = null; navigate('docs', target.artifactId); return }
-    if (target.sessionId) navigate(null)
+    if (target.sessionId) {
+      const owner = store.getSnapshot()
+      if (owner.factoryBoard?.open) store.showFactoryBoard(owner, false)
+      navigate(null)
+    }
   }
   useEffect(() => window.xerxes.onNavigate?.(handleExternalNavigate), [])
   useEffect(() => {
@@ -511,7 +525,7 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
       const pruned = pruneRailTabsForContext(railTabsRef.current, railChoiceRef.current, { cwdChanged, sessionChanged })
       if (pruned.tabs !== railTabsRef.current) setRailTabs(pruned.tabs)
       if (pruned.activeKey !== railChoiceRef.current) { setRailChoice(pruned.activeKey); if (pruned.activeKey === null) lastRailRef.current = null }
-      if (cwdChanged) { setFilesTarget({ path: '', count: 0 }); setReviewPath('') }
+      if (cwdChanged) { setFilesTarget({ path: '', count: 0 }); setReviewTarget({ path: '', count: 0 }) }
       if (sessionChanged) setArtifactTarget({ id: '', count: 0 })
     }
     const pending = pendingArtifact.current
@@ -529,35 +543,36 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   }, [snap.sideQuestionOpen, snap.sideQuestionOpenRevision])
   return (
     <DesktopNavigation.Provider value={navigate}><WidgetSessionContext.Provider value={snap.sessionKey}><WidgetOpenArtifactContext.Provider value={openWidgetArtifact}><ActivityVisible.Provider value={rail === 'activity'}><WindowChrome.Provider value={chrome}>
-    <div className={`app atelier${trafficLights ? '' : ' app--no-traffic-lights'}${focused ? ' atelier--focus' : ''}${narrow ? ' app--narrow' : ''}`} style={{ '--sidebar-width': `${layout.sidebarWidth}px`, '--inspector-width': `${panelWidth}px` } as React.CSSProperties}>
+    <div className={`app atelier${trafficLights ? '' : ' app--no-traffic-lights'}${focused ? ' atelier--focus' : ''}${narrow ? ' app--narrow' : ''}${vibesStyle ? ' desk' : ''}`} style={{ '--sidebar-width': `${layout.sidebarWidth}px`, '--inspector-width': `${panelWidth}px`, ...(split ? { '--conversation-pane': `${split.conversation}px` } : {}) } as React.CSSProperties}>
       <FirstRunSetup snap={snap} />
-      <LiveVoiceHost requests={<VoiceRequests snap={snap} />}>
+      {vibesStyle && <DeskHeader snap={snap} page={page} windowWidth={windowWidth} narrow={narrow} />}
+      <LiveVoiceHost requests={<InteractionCard snap={snap} />}>
       <div className="app__body" data-context-full={contextFull || undefined} data-review={(rail === 'review' && contextFull) || undefined}>
         <Sidebar snap={snap} page={page} />
         {narrow && narrowNavigation && <div className="side-scrim" aria-hidden="true" onClick={() => setNarrowNavigation(false)} />}
         {!focused && <PanelDivider label="Resize sessions" value={layout.sidebarWidth} min={180} max={360} onChange={sidebarWidth => setLayout({ sidebarWidth })} />}
         {snap.noWorkspace ? snap.storageScope?.startsWith('ssh:') ? <RemoteWorkspaceGate /> : <WorkspaceGate /> : <ErrorBoundary label="This conversation"><Chat snap={snap} page={page} agent={agentOpen ? selectedAgent : ''} openAgent={setSelectedAgent} /></ErrorBoundary>}
-        {!rail && !railLauncherOpen && !snap.noWorkspace && taskSurface && !vibesStyle && <FloatingRail open={navigate} swarmActive={Boolean(snap.swarm?.active)} externalAcp={isExternalAcpBinding(snap.acpBinding)} showImmortals={showsImmortalsForSession(snap)} />}
-        {(rail || railLauncherOpen) && taskSurface && <PanelDivider label="Resize inspector" value={panelWidth} min={panelMin} max={inspectorMax} reverse onChange={width => setLayout(listOnly ? { reviewListWidth: width } : { panelWidths: { ...layout.panelWidths, [rail ?? 'activity']: width } })} />}
+        {!rail && !snap.noWorkspace && taskSurface && !vibesStyle && <FloatingRail open={navigate} swarmActive={Boolean(snap.swarm?.active)} externalAcp={isExternalAcpBinding(snap.acpBinding)} showImmortals={showsImmortalsForSession(snap)} />}
+        {rail && taskSurface && split && <PanelDivider label="Resize conversation" value={split.conversation} min={CONVERSATION_MIN} max={split.max} onChange={conversationWidth => setLayout({ conversationWidth })} />}
+        {rail && taskSurface && !split && <PanelDivider label="Resize inspector" value={panelWidth} min={panelMin} max={inspectorMax} reverse onChange={width => setLayout(listOnly ? { reviewListWidth: width } : { panelWidths: { ...layout.panelWidths, [rail]: width } })} />}
         {rail && taskSurface && (
           <LiveRailSlot
             rail={rail} snap={snap} close={() => { setRail(null); store.closeSwarmBoard(); store.closeSideQuestion() }}
-            filesExpanded={filesExpanded} fullWidth={contextFull} reviewPath={reviewPath} onReviewPreviewChange={onReviewPreviewChange}
+            filesExpanded={filesExpanded} fullWidth={contextFull} reviewTarget={reviewTarget} onReviewPreviewChange={onReviewPreviewChange}
             filesTarget={filesTarget} artifactTarget={artifactTarget} tabs={shownTabs} activeKey={railKey ?? rail}
             onSelectTab={key => setRailChoice(key)}
             onCloseTab={key => {
               if (key === 'swarm') { store.closeSwarmBoard(); if (activeSwarmIdentity) setDismissedActiveSwarmId(activeSwarmIdentity) }
               if (key === 'btw') store.closeSideQuestion()
               const next = closeTab(shownTabs, key, railKey ?? rail)
-              setRailTabs(next.tabs); setRailChoice(next.active)
-              if (next.active === null) { setPageInspector(false); setFilesExpanded(false); lastRailRef.current = null; if (vibesStyle && !page) setRailLauncherOpen(true) }
+              setRailTabs(next.tabs); setRailChoice(next.active ?? (vibesStyle && !page ? 'review' : null))
+              if (next.active === null) { setPageInspector(false); setFilesExpanded(false); lastRailRef.current = null }
             }}
             onRetitle={(key, title) => setRailTabs(tabs => retitleTab(tabs, key, title))}
             {...(!contextRequiresFullWidth ? { toggleFilesExpanded: () => setFilesExpanded(v => !v), setExpanded: setFilesExpanded } : {})}
             selectedAgent={agentOpen ? selectedAgent : ''}
           />
         )}
-        {!rail && railLauncherOpen && taskSurface && <RightPanelLauncher snap={snap} onPick={surface => navigate(surface)} onClose={() => { setFilesExpanded(false); setRailLauncherOpen(false) }} fullWidth={contextFull} />}
         {!snap.noWorkspace && (typeof window === 'undefined' || typeof window.xerxes?.onToast !== 'function') && <ArtifactToast sessionId={snap.currentId} showingArtifacts={rail === 'docs'} />}
       </div>
       <DesktopNotifications />
@@ -686,6 +701,11 @@ function WorkspaceTrigger({ snap, className, children, newThread = false, showCa
   </button>
 }
 
+/** Name first. The folder it sits in is cut from the left, so the end that tells two projects apart stays. */
+function WorkspaceRowText({ cwd }: { cwd: string }): ReactElement {
+  return <><Icon name="folder" size={15} /><span className="wsrow__t">{workspaceLabel(cwd)}</span><span className="wsrow__s"><bdi dir="ltr">{parentFolder(cwd)}</bdi></span></>
+}
+
 function WorkspaceMenu({ snap }: { snap: Snapshot }): ReactElement {
   const chrome = useContext(WindowChrome)
   const newThread = snap.wsMenuIntent === 'new-thread'
@@ -714,7 +734,18 @@ function WorkspaceMenu({ snap }: { snap: Snapshot }): ReactElement {
     snap.cwd, currentHost, snap.workspaceDirectories ?? [], sidebarOrder([...snap.live, ...snap.sessions], snap.sessionActivity),
     snap.contexts ?? [], chrome.inbox?.state.hiddenWorkspaces ?? [],
   ), [snap.cwd, currentHost, snap.workspaceDirectories, snap.live, snap.sessions, snap.sessionActivity, snap.contexts, chrome.inbox?.state.hiddenWorkspaces])
-  const matches = choices.filter(item => `${item.host} ${item.cwd}`.toLowerCase().includes(needle))
+  const [missing, setMissing] = useState<readonly string[]>([])
+  useEffect(() => {
+    if (!store.canLocateFolder()) return
+    let open = true
+    void window.xerxes.missingFolders?.(choices.filter(item => item.host === THIS_MAC).map(item => item.cwd)).then(gone => { if (open) setMissing(gone) }, () => {})
+    return () => { open = false }
+  }, [choices])
+  const found = (item: { host: string; cwd: string }) => `${item.host} ${item.cwd}`.toLowerCase().includes(needle)
+  const isGone = (item: { host: string; cwd: string }) => item.host === THIS_MAC && missing.includes(item.cwd)
+  const groups = workspacesByHost(choices.filter(found).sort((a, b) => Number(isGone(a)) - Number(isGone(b))), currentHost)
+  const showCurrent = Boolean(snap.cwd) && found({ host: currentHost, cwd: snap.cwd })
+  const shown = groups.filter(group => group.rows.length > 0 || group.host === currentHost && showCurrent)
   return <>
     <div className="backdrop backdrop--clear" onClick={() => store.closeWorkspaceMenu()} />
     <div className="wsmenu" ref={menu} role="dialog" aria-label={newThread ? 'Choose workspace for new thread' : 'Switch workspace'} aria-modal="true" onKeyDown={e => {
@@ -729,15 +760,18 @@ function WorkspaceMenu({ snap }: { snap: Snapshot }): ReactElement {
     }}>
       <label className="wsmenu__search"><Icon name="search" size={14} /><input ref={input} aria-label="Search workspaces" placeholder="Search workspaces" value={query} onChange={e => setQuery(e.target.value)} /></label>
       <div className="wsmenu__list">
-        {!needle && snap.cwd && <div className="wsrow is-cur" aria-current="true"><Icon name="folder" size={15} /><span className="wsrow__main"><span className="wsrow__t">{workspaceLabel(snap.cwd) || snap.cwd}</span><span className="wsrow__s">{currentHost} · {snap.cwd}</span></span><span className="kbd" aria-hidden="true"><Icon name="check" size={11} /></span></div>}
-        {matches.length > 0 && <div className="cap wsmenu__cap">Recent workspaces</div>}
-        {matches.map(choice => {
-          const { cwd, host } = choice
-          return <button key={`${host}\0${cwd}`} type="button" className="wsrow" title={`${newThread ? 'New thread in' : 'Switch to'} ${cwd} · ${host}`} onClick={() => void store.selectWorkspace(choice)}>
-            <Icon name="folder" size={15} /><span className="wsrow__main"><span className="wsrow__t">{workspaceLabel(cwd) || cwd}</span><span className="wsrow__s">{host} · {cwd}</span></span>
-          </button>
-        })}
-        {!matches.length && <div className="wsmenu__empty" role="status">{needle ? 'No matching workspaces' : 'No other recent workspaces'}</div>}
+        {shown.map(group => <section key={group.host} className="wsmenu__group" aria-label={group.host}>
+          {(shown.length > 1 || group.host !== THIS_MAC) && <h3 className="wsmenu__host">{group.host}</h3>}
+          {group.host === currentHost && showCurrent && <div className="wsrow is-cur" aria-current="true" title={snap.cwd}><WorkspaceRowText cwd={snap.cwd} /><span className="kbd" aria-hidden="true"><Icon name="check" size={13} /></span></div>}
+          {group.rows.map(choice => {
+            const { cwd, host } = choice
+            if (isGone(choice)) return <button key={cwd} type="button" className="wsrow is-missing" title={`${cwd} was renamed, moved or deleted. Choose where it is now.`} onClick={() => void store.locateWorkspace(cwd)}>
+              <Icon name="folder" size={15} /><span className="wsrow__t">{workspaceLabel(cwd)}</span><span className="wsrow__gone">Folder not found</span><span className="wsrow__find">Find…</span>
+            </button>
+            return <button key={cwd} type="button" className="wsrow" title={`${newThread ? 'New thread in' : 'Switch to'} ${cwd} · ${host}`} onClick={() => void store.selectWorkspace(choice)}><WorkspaceRowText cwd={cwd} /></button>
+          })}
+        </section>)}
+        {(needle ? shown.length === 0 : choices.length === 0) && <div className="wsmenu__empty" role="status">{needle ? 'No matching workspaces' : 'No other recent workspaces'}</div>}
       </div>
       <button type="button" className="wsrow wsmenu__new" onClick={() => void store.selectWorkspace()}><Icon name="plus" size={15} /> New workspace…</button>
     </div>
@@ -929,7 +963,7 @@ export function SidebarViews({ page, open }: { page: DesktopPageName | null; ope
 }
 
 const sidebarFields = [
-  'acpBinding', 'savedAcpBinding', 'branch', 'contextHost', 'contexts', 'currentId', 'currentTitle', 'cwd',
+  'acpBinding', 'savedAcpBinding', 'branch', 'contextHost', 'contexts', 'currentId', 'currentTitle', 'cwd', 'factory', 'factoryHints', 'factoryNames',
   'live', 'sessions', 'sessionKey', 'sessionActivity', 'snippets', 'approval', 'question', 'turnActive', 'turnCount', 'turnFailed',
   'turnSeconds', 'turnStartedAt', 'workspaceDirectories', 'learningCounts', 'swarm', 'appUpdate', 'connection',
   'daemonWarning', 'error', 'noWorkspace', 'runtimeBlockers', 'runtimeUpdate', 'runtimeUpdateMessage', 'storageScope',
@@ -943,6 +977,90 @@ export function Sidebar({ snap, page }: { snap: Snapshot; page: DesktopPageName 
   return <SidebarContents snap={data} page={page} chrome={chrome} />
 }
 
+/** Every thread the shell can list, with the open one first-class. The thread list and the top bar share it. */
+function sidebarModel(snap: SidebarSnapshot, needle = '') {
+  // Keep owner-only labels out of shared session rows, cached thread metadata and snippets.
+  const buildTitles = new Map<string, string>()
+  const hints = new Map(snap.factory ? snap.factoryHints?.map(h => [h.id, h]) : [])
+  const match = (row: { title: string; id: string }): boolean => !needle || Boolean((buildTitles.get(row.id) ?? snap.snippets[row.id])?.toLowerCase().includes(needle)) || row.title.toLowerCase().includes(needle) || row.id.includes(needle)
+  const activeExternal = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : snap.savedAcpBinding && snap.savedAcpBinding.transport !== 'native' ? snap.savedAcpBinding : null
+  const activeProvider = activeExternal ? activeExternal.provider : ('xerxes' as const)
+  const currentHost = snap.contextHost ?? hostOfScope(snap.storageScope) ?? THIS_MAC
+  const factoryStatus = factoryThreadStatus(snap.factory?.run)
+  const pinned = snap.turnActive || factoryStatus === 'working' || !!snap.factory?.busy
+  const currentRow: Snapshot['live'][number] | null = snap.currentId ? {
+    id: snap.currentId, key: snap.sessionKey || snap.currentId, title: snap.currentTitle || (snap.factory?.run ? 'Darius Immortals' : 'New task'),
+    status: snap.approval || (snap.question && snap.question.replyState !== 'reviewing') ? 'waiting' : snap.turnActive ? 'working' : snap.turnFailed ? 'failed' : factoryStatus,
+    age: snap.turnActive ? elapsedOf(snap.turnSeconds, true) : '',
+    ...(snap.turnActive && snap.turnStartedAt != null ? { turnStartedAt: snap.turnStartedAt } : {}),
+    ...(snap.sessionActivity?.[snap.currentId] !== undefined ? { activeAt: snap.sessionActivity[snap.currentId]! } : {}),
+    provider: activeProvider, ...(snap.branch ? { branch: snap.branch } : {}),
+    current: true, kind: 'main', turns: snap.turnCount, messages: 0, cwd: snap.cwd, untitled: false,
+  } : null
+  if (snap.factory?.run) buildTitles.set(snap.currentId, factoryDisplayTitle(snap.currentTitle, snap.factory.run.title))
+  const rows = sidebarOrder([...snap.live.filter(r => r.id !== snap.currentId), ...snap.sessions.filter(r => r.id !== snap.currentId), ...(currentRow ? [currentRow] : [])], snap.sessionActivity ?? {})
+    .map(r => {
+      const hint = hints.get(r.id), name = r.provider || r.id === snap.currentId ? undefined : snap.factoryNames?.[r.id]
+      if (name) buildTitles.set(r.id, factoryDisplayTitle(r.untitled ? '' : r.title, name))
+      if (!hint || r.cwd !== hint.cwd || r.provider) return r
+      buildTitles.set(r.id, factoryDisplayTitle(r.untitled ? '' : r.title, hint.title ?? name))
+      return hint.waiting && r.status !== 'working' ? { ...r, status: 'waiting' } : r
+    }).filter(match)
+  return { rows, buildTitles, activeProvider, currentHost, pinned }
+}
+
+function DeskHeader({ snap, page, windowWidth, narrow }: { snap: Snapshot; page: DesktopPageName | null; windowWidth: number; narrow: boolean }): ReactElement {
+  const chrome = useContext(WindowChrome), open = useDesktopNavigation(), online = snap.connection === 'online'
+  const { rows: listed, buildTitles } = sidebarModel(snap), threadMeta = useThreadMetaCache()
+  // The bar is always on screen, so it is what notices a thread finishing, even with the list closed.
+  useEffect(() => {
+    if (!online) return
+    const note = (): void => {
+      recordThreadProgress([
+        ...listed.map(r => ({ id: r.id, open: r.current, waiting: r.status === 'waiting',
+          busy: r.current ? snap.turnActive ? 'turn' as const : factoryThreadStatus(snap.factory?.run) === 'working' ? 'job' as const : null : r.status === 'working' || r.status === 'running' ? 'turn' as const : null })),
+        ...(snap.contexts ?? []).filter(c => c.availability !== 'offline' && c.availability !== 'no-runtime')
+          .flatMap(c => c.sessions.map(r => ({ id: r.id, open: false, busy: r.status === 'working' ? 'turn' as const : null }))).filter(r => !listed.some(l => l.id === r.id)),
+      ], document.hasFocus())
+    }
+    // A Darius job pauses when its window closes, and then needs the owner.
+    const leave = (): void => {
+      if (factoryThreadStatus(snap.factory?.run) === 'working') recordThreadProgress([{ id: snap.currentId, open: true, waiting: true, busy: null }], false)
+    }
+    note(); window.addEventListener('focus', note); window.addEventListener('pagehide', leave)
+    return () => { window.removeEventListener('focus', note); window.removeEventListener('pagehide', leave) }
+  })
+  const runningJob = online && factoryThreadStatus(snap.factory?.run) === 'working' ? snap.currentId : ''
+  useEffect(() => runningJob ? holdJob(runningJob) : undefined, [runningJob])
+  useEffect(() => {
+    // Give the windows of this launch time to reopen their threads first.
+    const timer = setTimeout(() => { void navigator.locks?.query().then(({ held }) => { recordAbandonedJobs((held ?? []).flatMap(l => l.name ?? [])) }) }, 5_000)
+    return () => clearTimeout(timer)
+  }, [])
+  const rows = listed.map(r => {
+    const known = r.current || r.status === 'waiting' ? undefined : threadProgressStatus(threadMeta[r.id])
+    return known ? { ...r, status: known === 'done' && r.failed ? 'failed' : known } : r
+  })
+  const tabs = deskTabs(rows, deskTabLimit(windowWidth)), byId = new Map(rows.map(row => [row.id, row]))
+  const destinations: readonly DeskDestination[] = [
+    { id: 'xerxes', label: 'Superagent' }, { id: 'agents', label: 'Agents' },
+    { id: 'extensions', label: desktopPageTitle('extensions', snap), badge: <LearnedBadge snap={snap} /> },
+    { id: 'schedules', label: 'Schedules', disabled: !online }, { id: 'artifacts', label: 'Artifacts', disabled: !online },
+  ]
+  const untabbed = rows.filter(row => !tabs.includes(row))
+  return <DeskBar
+    hidden={{ waiting: untabbed.filter(row => row.status === 'waiting').length, failed: untabbed.filter(row => row.status === 'failed' || row.status === 'error').length }}
+    threads={tabs.map(row => ({ id: row.id, title: buildTitles.get(row.id) ?? snap.snippets[row.id] ?? row.title, status: row.status, current: row.current }))}
+    page={page} destinations={destinations} inline={deskDestinationsInline(windowWidth)} threadsOpen={chrome.sidebarVisible} online={online}
+    newDisabled={!online && !snap.noWorkspace} runtimeStatus={online && !snap.daemonWarning ? null : <RuntimeStatus snap={snap} compact />}
+    onToggleThreads={chrome.toggleSidebar} onHome={() => open(null)} onOpen={id => open(page === id ? null : id)}
+    onThread={thread => { if (thread.current) open(null); else void store.openSession(thread.id); if (narrow && chrome.sidebarVisible) chrome.toggleSidebar() }}
+    onThreadMenu={(thread, x, y) => { const row = byId.get(thread.id); if (row) store.openSessionMenu({ id: row.id, key: row.key, title: row.title }, x, y) }}
+    onSearch={() => store.openSessionSearch()} onSettings={() => store.openSettings()}
+    onNew={() => { if (!snap.turnActive) open(null); store.newChat() }}
+  />
+}
+
 const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
   snap: SidebarSnapshot; page: DesktopPageName | null
   chrome: { [K in 'inbox' | 'canGoBack' | 'canGoForward' | 'goBack' | 'goForward']: WindowChromeState[K] }
@@ -954,20 +1072,7 @@ const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
   const [showAll, setShowAll] = useState<ReadonlySet<string>>(() => new Set())
   const toggleCollapsed = (key: string) => setCollapsed(prev => { const next = new Set(prev); if (!next.delete(key)) next.add(key); saveCollapsedSections(next); return next })
   const toggleShowAll = (key: string) => setShowAll(prev => { const next = new Set(prev); if (!next.delete(key)) next.add(key); return next })
-  const match = (row: { title: string; id: string }): boolean => !needle || Boolean(snap.snippets[row.id]?.toLowerCase().includes(needle)) || row.title.toLowerCase().includes(needle) || row.id.includes(needle)
-  const activeExternal = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : snap.savedAcpBinding && snap.savedAcpBinding.transport !== 'native' ? snap.savedAcpBinding : null
-  const activeProvider = activeExternal ? activeExternal.provider : ('xerxes' as const)
-  const currentHost = snap.contextHost ?? hostOfScope(snap.storageScope) ?? THIS_MAC
-  const currentRow: Snapshot['live'][number] | null = snap.currentId ? {
-    id: snap.currentId, key: snap.sessionKey || snap.currentId, title: snap.currentTitle || 'New task',
-    status: snap.approval || (snap.question && snap.question.replyState !== 'reviewing') ? 'waiting' : snap.turnActive ? 'working' : snap.turnFailed ? 'failed' : 'idle',
-    age: snap.turnActive ? elapsedOf(snap.turnSeconds, true) : '',
-    ...(snap.turnActive && snap.turnStartedAt != null ? { turnStartedAt: snap.turnStartedAt } : {}),
-    ...(snap.sessionActivity?.[snap.currentId] !== undefined ? { activeAt: snap.sessionActivity[snap.currentId]! } : {}),
-    provider: activeProvider, ...(snap.branch ? { branch: snap.branch } : {}),
-    current: true, kind: 'main', turns: snap.turnCount, messages: 0, cwd: snap.cwd, untitled: false,
-  } : null
-  const rows = sidebarOrder([...snap.live.filter(r => r.id !== snap.currentId), ...snap.sessions.filter(r => r.id !== snap.currentId), ...(currentRow ? [currentRow] : [])], snap.sessionActivity ?? {}).filter(match)
+  const { rows, buildTitles, activeProvider, currentHost, pinned } = sidebarModel(snap, needle)
   const groups = groupByWorkspace(rows, '', snap.workspaceDirectories)
   const sections = sidebarSections(groups, snap.contexts ?? [], currentHost)
   const online = snap.connection === 'online', vibes = useVibesStyle()
@@ -985,9 +1090,9 @@ const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
           status: r.status, age: r.age || (activeAt !== undefined ? ageOf(activeAt) : ''),
           ...(r.turnStartedAt !== undefined ? { turnStartedAt: r.turnStartedAt } : {}),
           ...(activeAt !== undefined ? { activeAt } : {}),
-          current: r.current, turns: r.turns, cwd: r.cwd || snap.cwd, host: currentHost,
+          current: r.current, turns: r.turns, cwd: r.cwd || snap.cwd, host: currentHost, ...(r.failed ? { failed: true } : {}),
           ...(branch ? { branch } : {}), ...(parsedProvider ? { provider: parsedProvider } : {}),
-          opensWindow: snap.turnActive && r.id !== snap.currentId,
+          opensWindow: pinned && r.id !== snap.currentId,
         }
       }),
       ...sections.filter((s): s is Extract<typeof s, { kind: 'context' }> => s.kind === 'context').flatMap(s =>
@@ -1007,7 +1112,7 @@ const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
     ]
     return (
       <T3Sidebar
-        snap={snap} page={page} sections={sections} allRows={t3Rows} filter={filter} setFilter={setFilter}
+        snap={snap} page={page} sections={sections} allRows={t3Rows} buildTitles={buildTitles} filter={filter} setFilter={setFilter}
         inbox={inbox.state} undo={inbox.undo}
         onUndo={() => { const entry = inbox.undo; inbox.applyUndo(); if (entry?.verb === 'Removed' && entry.threadId) void store.restoreWorkspace(entry.threadId) }}
         onDismissUndo={inbox.dismissUndo} onSetViewMode={inbox.setViewMode} onToggleProjectScope={inbox.toggleProjectScope}
@@ -1017,7 +1122,7 @@ const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
         onRemoveRemoteHost={alias => { void store.removeRemoteHost(alias) }}
         canGoBack={chrome.canGoBack ?? false} canGoForward={chrome.canGoForward ?? false}
         onGoBack={chrome.goBack ?? (() => {})} onGoForward={chrome.goForward ?? (() => {})}
-        onOpen={open} sidebarToggle={<SidebarToggle />} runtimeStatus={<RuntimeStatus snap={snap} />}
+        onOpen={open} sidebarToggle={<SidebarToggle />} runtimeStatus={snap.connection === 'online' && !snap.daemonWarning ? <RuntimeStatus snap={snap} /> : null}
       />
     )
   }
@@ -1029,7 +1134,7 @@ const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
         <div className="sidebar-wordmark" aria-label="Xerxes">XERXES</div>
         <SidebarViews page={page} open={open} />
         <button className="newchat" disabled={!online} onClick={() => { if (!snap.turnActive) open(null); store.newChat() }} title={homeLabel(snap) ? `Start a new task in ${homeLabel(snap)} (⌘N, or ⌥⌘N to choose a preset and worktree)` : 'Start a new task (⌘N)'}><Icon name="plus" /><span>New task</span><kbd>⌘ N</kbd></button>
-        <button className={`studio-nav${page === 'extensions' ? ' is-selected' : ''}`} aria-pressed={page === 'extensions'} disabled={!online} onClick={() => open('extensions')}><Icon name="tools" /><span>Skills & tools</span><LearnedBadge snap={snap} /></button>
+        <button className={`studio-nav${page === 'extensions' ? ' is-selected' : ''}`} aria-pressed={page === 'extensions'} onClick={() => open('extensions')}><Icon name="tools" /><span>{desktopPageTitle('extensions', snap)}</span><LearnedBadge snap={snap} /></button>
         <button className={`studio-nav${page === 'schedules' ? ' is-selected' : ''}`} aria-pressed={page === 'schedules'} disabled={!online} onClick={() => open('schedules')}><Icon name="clock" /><span>Scheduled jobs</span></button>
         <input className="side__search" value={filter} onChange={e => setFilter(e.target.value)} placeholder="Filter tasks…" disabled={!online} aria-label="Filter tasks in this list" spellCheck={false} />
         <button className="side__find" disabled={!online} title="Full-text search across the messages of every saved task" onClick={() => store.openSessionSearch()}>Search message history <Icon name="arrow" size={12} /></button>
@@ -1072,7 +1177,7 @@ const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
             <div key={section.key} className={`wgroup${section.cwd === snap.cwd ? ' is-home' : ''}`} data-collapsed={folded || undefined}>
               {head}
               {!folded && <>
-                {shown.map(r => { const snippet = snap.snippets[r.id]; return <SessionCell key={r.id} row={r} {...(snippet !== undefined ? { snippet } : {})} opensWindow={snap.turnActive && r.id !== snap.currentId} /> })}
+                {shown.map(r => { const snippet = buildTitles.get(r.id) ?? snap.snippets[r.id]; return <SessionCell key={r.id} row={r} {...(snippet !== undefined ? { snippet } : {})} opensWindow={pinned && r.id !== snap.currentId} /> })}
                 {more(hidden, section.rows.length)}
               </>}
             </div>
@@ -1119,7 +1224,7 @@ export function VibesSideNav({ snap, page, filter, setFilter, defaultMoreOpen = 
       <button className="vibes-nav__row" disabled={!online} onClick={() => { if (!snap.turnActive) open(null); store.newChat() }} title={homeLabel(snap) ? `Start a new task in ${homeLabel(snap)} (⌘N)` : 'Start a new task (⌘N)'}><Icon name="plus" /><span>New</span></button>
       <button className="vibes-nav__row" disabled={!online} title="Search the messages of every saved task" onClick={() => store.openSessionSearch()}><Icon name="search" /><span>Search</span></button>
       <button className={row(page === 'artifacts')} aria-pressed={page === 'artifacts'} disabled={!online} onClick={() => open('artifacts')}><Icon name="stack" /><span>Artifacts</span></button>
-      <button className={row(page === 'extensions')} aria-pressed={page === 'extensions'} disabled={!online} title="Skills & tools" onClick={() => open('extensions')}><Icon name="tools" /><span>Customize</span><LearnedBadge snap={snap} /></button>
+      <button className={row(page === 'extensions')} aria-pressed={page === 'extensions'} onClick={() => open('extensions')}><Icon name="tools" /><span>{desktopPageTitle('extensions', snap)}</span><LearnedBadge snap={snap} /></button>
       <div className="vibes-nav__anchor">
         <button ref={trigger} className={row(page === 'agents' || page === 'schedules')} aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(v => !v)}><Icon name="dots" /><span>More</span></button>
         {moreOpen && <div ref={menu} className="vibes-nav__menu" role="menu" aria-label="More" onKeyDown={e => moveMenuFocus(e, e.currentTarget)}>
@@ -1163,12 +1268,77 @@ function SessionCell({ row, snippet, opensWindow = false }: { row: Snapshot['liv
 }
 // ── Chat column ─────────────────────────────────────────────────────────
 
-function VoiceRequests({ snap: propSnap }: { snap: Snapshot }): ReactElement | null {
+function InteractionCard({ snap: propSnap }: { snap: Snapshot }): ReactElement | null {
   const snap = useLiveSnap(propSnap, SLICE_TRANSCRIPT | SLICE_COMPOSER | SLICE_OVERLAY)
   if (snap.interactionHidden) return null
   if (snap.approval) return <ApprovalCard key={snap.approval.id} approval={snap.approval} policy={snap.permissionMode} />
   if (snap.question && snap.question.replyState !== 'reviewing') return <QuestionCard key={snap.question.requestId} question={snap.question} plan={snap.plan} />
   return null
+}
+
+function FactoryThread({ snap, run }: { snap: Snapshot; run: FactoryRun }): ReactElement {
+  const [discuss, setDiscuss] = useState(false), [question, setQuestion] = useState('')
+  const conversation = useRef<HTMLDivElement>(null)
+  const active = factoryThreadStatus(run) === 'working'
+  const jobs = factoryPeerJobs(snap)
+  const online = profileAvailable(snap), busy = !online || Boolean(snap.factory?.busy), error = snap.factory?.error ?? ''
+  const notice = snap.blocks.at(-1)
+  useEffect(() => {
+    if (!online) return
+    const refresh = () => {
+      const current = store.getSnapshot()
+      if (current.currentId === run.sessionId && current.factory?.run?.id === run.id) void store.requestFactory(current, { action: 'status' })
+    }
+    const timer = active ? setInterval(refresh, 1_000) : undefined
+    window.addEventListener('focus', refresh)
+    return () => { clearInterval(timer); window.removeEventListener('focus', refresh) }
+  }, [online, active, run.sessionId, run.id])
+  useEffect(() => {
+    if (online && !snap.navigating && run.interrupted) void store.resumeInterruptedFactory()
+  }, [online, snap.navigating, run.id, run.revision, run.interrupted])
+  useLayoutEffect(() => {
+    const el = conversation.current
+    if (discuss && el) el.scrollTop = el.scrollHeight
+  }, [discuss, run.conversation.length])
+  useLayoutEffect(() => {
+    // Starting a build from a long brief must not strand the owner at the bottom of the next stage.
+    if (!discuss && conversation.current) conversation.current.scrollTop = 0
+  }, [discuss, run.stage])
+  const ask = async () => {
+    const text = question.trim()
+    if (!busy && !active && text && await store.requestFactory(snap, { action: 'discuss', text })) setQuestion('')
+  }
+  return <>
+    {(snap.approval || snap.question) && !snap.interactionHidden && <div className="stream" style={{ flex: '0 0 auto', maxHeight: '50%', paddingBlock: 12 }}>
+      <div className="stream__col"><InteractionCard snap={snap} /></div>
+    </div>}
+    {notice?.kind === 'notice' && notice.error && <div className="stream__col" role="alert">{notice.text}</div>}
+    {discuss && <div className="factory-conversation-head">
+      <button type="button" className="btn" onClick={() => setDiscuss(false)}>← Back to build</button>
+      <span role="status">{stageNames[run.stage]} · {run.status}</span>
+    </div>}
+    <div ref={conversation} className="stream factory-stream" data-discuss={discuss} role="region" aria-label={discuss ? 'Build conversation' : 'Darius Immortals build'}>
+      <div hidden={discuss}>
+        <FactoryWorkbench run={run} title={factoryDisplayTitle(snap.currentTitle, run.title)} busy={busy} error={error} offline={!online}
+          waiting={Boolean(snap.approval || snap.question)} {...(jobs === undefined ? {} : { jobs })}
+          onAction={input => store.requestFactory(snap, input)} onDiscuss={() => setDiscuss(true)}
+          {...(snap.permissionMode === 'manual' ? { onApprovals: () => store.openSettings('permissions') } : {})} />
+      </div>
+      {discuss && <div className="stream__col factory-conversation">
+        <p><strong>Original request</strong>{run.request}</p>
+        <div role="log" aria-label="Questions and answers">
+          {run.conversation.map((entry, index) => <Fragment key={index}><p><strong>You</strong>{entry.question}</p><p><strong>Darius Immortals</strong>{entry.answer}</p></Fragment>)}
+        </div>
+        {error && <p role="alert">{error}</p>}
+      </div>}
+    </div>
+    {discuss && <form className="factory-discussion" onSubmit={e => { e.preventDefault(); void ask() }}>
+      <AskBox label="Ask about this build" placeholder="Ask about this build" text={question} setText={setQuestion} busy={busy || active} onSend={() => void ask()}>
+        <p className="factory-note">{active ? 'You can ask when the build is paused or finished' : 'Darius answers here. Asking never changes the build.'}</p>
+        <button className="btn" disabled={busy || active || !question.trim()}>{snap.factory?.busy ? 'Waiting…' : 'Ask'}</button>
+      </AskBox>
+    </form>}
+  </>
 }
 
 function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap: Snapshot; page: DesktopPageName | null; agent?: string; openAgent?: (id: string) => void }): ReactElement {
@@ -1177,19 +1347,31 @@ function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap
   const fleet = useMemo(() => activityFleetRows(snap.fleet, snap.blocks), [snap.fleet, snap.blocks])
   const agentRow = agent ? fleet.find(r => r.id === agent || r.agentDetails?.requestKey === agent) : undefined
   const working = useMemo(() => fleet.filter(r => agentState(r.status).priority < 2).length, [fleet])
-  const taskTitle = snap.currentTitle || (snap.connection === 'online' ? 'New thread' : 'Not connected')
+  const taskTitle = snap.factory?.run ? factoryDisplayTitle(snap.currentTitle, snap.factory.run.title)
+    : snap.currentTitle || (snap.connection === 'online' ? 'New thread' : 'Not connected')
+  const menuTitle = snap.factory?.run ? snap.currentTitle || 'Darius Immortals' : taskTitle
   const projectLabel = workspaceLabel(snap.cwd)
   const [renamingTitle, setRenamingTitle] = useState(false), [titleDraft, setTitleDraft] = useState(taskTitle)
-  useEffect(() => { setRenamingTitle(false); setTitleDraft(taskTitle) }, [snap.currentId, taskTitle])
+  useEffect(() => { setRenamingTitle(false) }, [snap.currentId])
   const commitTitleRename = (): void => { const trimmed = titleDraft.trim(); setRenamingTitle(false); if (trimmed && trimmed !== taskTitle && snap.currentId) void store.renameSession(snap.sessionKey || snap.currentId, trimmed) }
   const changes = snap.changes
   const totals = useMemo(() => ({ adds: changes.reduce((s, f) => s + f.adds, 0), dels: changes.reduce((s, f) => s + f.dels, 0) }), [changes])
   const needsInput = snap.approval !== null || (snap.question !== null && snap.question.replyState !== 'reviewing')
   const onPage = page !== null
+  const run = snap.factory?.run
   const voice = useVoiceTarget() === 'chat' && !onPage && !agent && snap.tab === 'activity'
   const home = !onPage && !agent && !isVscodeHost() && isBlankTask(snap)
+  const codeHome = home && ![snap.acpBinding, snap.savedAcpBinding].some(binding => binding && binding.transport !== 'native')
+  const jobsAvailable = !onPage && !agent && !voice && snap.tab === 'activity' && canViewFactoryBoard(snap)
+  const jobsOpen = jobsAvailable && Boolean(snap.factoryBoard?.open)
+  const jobsTrigger = useRef<HTMLButtonElement>(null), wasOpen = useRef(false)
+  useLayoutEffect(() => {
+    if (wasOpen.current && !jobsOpen) jobsTrigger.current?.focus({ preventScroll: true })
+    wasOpen.current = jobsOpen
+  }, [jobsOpen])
   const pageHeading = page === null ? null : desktopPageTitle(page, snap)
   const reviewRequest = (): void => {
+    if (jobsOpen) store.showFactoryBoard(snap, false)
     store.showInteraction()
     if (!document.querySelector('.voice-surface')) {
       store.setTab('activity'); if (page) open(null); if (agent) openAgent('')
@@ -1206,10 +1388,13 @@ function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap
   </> : null
 
   return (
-    <main className="chat">
+    <main className="chat" data-long-crumb={Boolean(run) || codeHome || undefined}>
       <header className={`chat__head chat__head--minimal${vibes ? ' t3-topbar' : ''}`} data-workspace-header={vibes ? 'true' : undefined}>
-        {!chrome.sidebarVisible && <SidebarToggle />}
-        {pageHeading ? (
+        {!vibes && !chrome.sidebarVisible && <SidebarToggle />}
+        {pageHeading && vibes ? <>
+          <h1 className="desk-page-title">{page === 'schedules' ? 'Schedules' : pageHeading}</h1>
+          <button type="button" className="workspace-page-nav__back" title="Back to conversation (Esc)" onClick={() => { store.setTab('activity'); open(null) }}>Back to conversation</button>
+        </> : pageHeading ? (
           <div className="workspace-page-nav">
             <button type="button" className="workspace-page-nav__back" aria-label="Back to conversation" title="Back to conversation (Esc)" onClick={() => { store.setTab('activity'); open(null) }}><span aria-hidden="true">←</span> Back to conversation</button>
             <span className="workspace-page-nav__separator" aria-hidden="true">/</span><h1 className="workspace-page-nav__title">{pageHeading}</h1>
@@ -1227,8 +1412,8 @@ function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap
               {renamingTitle ? (
                 <input className="t3-breadcrumb__rename" autoFocus spellCheck={false} aria-label="Rename thread" value={titleDraft} onChange={e => setTitleDraft(e.target.value)} onBlur={commitTitleRename} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); commitTitleRename() } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setRenamingTitle(false); setTitleDraft(taskTitle) } }} />
               ) : <>
-                <button type="button" className="chat__title t3-breadcrumb__thread" title={snap.currentId ? 'Double-click to rename thread' : undefined} onDoubleClick={() => { if (snap.currentId) { setTitleDraft(taskTitle); setRenamingTitle(true) } }} onContextMenu={e => { if (!snap.currentId) return; e.preventDefault(); store.openSessionMenu({ id: snap.currentId, key: snap.sessionKey || snap.currentId, title: taskTitle }, e.clientX, e.clientY) }}><span className="t3-breadcrumb__thread-text">{taskTitle}</span></button>
-                {snap.currentId && <button type="button" className="t3-icon-btn t3-breadcrumb__actions" aria-label="Thread actions" aria-haspopup="menu" title="Thread actions" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); store.openSessionMenu({ id: snap.currentId, key: snap.sessionKey || snap.currentId, title: taskTitle }, r.left, r.bottom + 4) }}><T3Icon name="chevronDown" size={12} /></button>}
+                <button type="button" className="chat__title t3-breadcrumb__thread" title={snap.currentId ? 'Double-click to rename thread' : undefined} onDoubleClick={() => { if (snap.currentId) { setTitleDraft(taskTitle); setRenamingTitle(true) } }} onContextMenu={e => { if (!snap.currentId) return; e.preventDefault(); store.openSessionMenu({ id: snap.currentId, key: snap.sessionKey || snap.currentId, title: menuTitle }, e.clientX, e.clientY) }}><span className="t3-breadcrumb__thread-text">{taskTitle}</span></button>
+                {snap.currentId && <button type="button" className="t3-icon-btn t3-breadcrumb__actions" aria-label="Thread actions" aria-haspopup="menu" title="Thread actions" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); store.openSessionMenu({ id: snap.currentId, key: snap.sessionKey || snap.currentId, title: menuTitle }, r.left, r.bottom + 4) }}><T3Icon name="chevronDown" size={12} /></button>}
               </>}
             </nav>
           )
@@ -1238,12 +1423,14 @@ function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap
             <AgentMenu rows={fleet} {...(agentRow ? { currentId: agentRow.id } : {})} label={agentRow?.title ?? 'Agent'} title="Switch agent" onPick={openAgent} />
           </nav> : <span className="chat__title">{taskTitle}</span>
         )}
-        {!onPage && !agent && fleet.length > 0 && <AgentMenu variant="count" rows={fleet} label={<>{fleet.length} agent{fleet.length === 1 ? '' : 's'}{working > 0 && <span className="agent-menu__live">{working} working</span>}</>} title="Open a sub-agent" onPick={openAgent} />}
+        {!onPage && !agent && !jobsAvailable && fleet.length > 0 && <AgentMenu variant="count" rows={fleet} label={<>{fleet.length} agent{fleet.length === 1 ? '' : 's'}{working > 0 && <span className="agent-menu__live">{working} working</span>}</>} title="Open a sub-agent" onPick={openAgent} />}
         {!onPage && !agent && (isExternalAcpBinding(snap.acpBinding) ? (() => {
           const summary = activeAcpSummaryParts(snap.acpBinding).join(' · ')
           return <span className="hchip chat__kind chat__acp" data-provider={snap.acpBinding.provider} title={`External runtime: ${snap.acpBinding.name} (${transportBadgeLabel(snap.acpBinding.transport)})${summary ? ` · ${summary}` : ''}`}><RuntimeBrandIcon provider={snap.acpBinding.provider} size={12} /><span>{snap.acpBinding.name} · {transportBadgeLabel(snap.acpBinding.transport)}</span></span>
         })() : (!vibes && <span className="hchip chat__kind" title="Agent preset for this session · fixed after its first turn">{snap.currentAgentPreset === 'creator' ? 'Creator mode' : (snap.currentAgentPreset || 'default')}</span>))}
         <span className="composer__flex" />
+        {jobsAvailable && !jobsOpen && <button type="button" ref={jobsTrigger} className="factory-jobs-trigger factory-quiet" disabled={snap.factory?.busy}
+          aria-label={run ? 'Back to Jobs' : 'Jobs'} onClick={() => store.showFactoryBoard(snap, true)}>{run ? '← Jobs' : 'Jobs'}</button>}
         {needsInput && <button type="button" className="badge badge--need" title={snap.turnActive ? 'Needs input · acting paused' : 'Needs input'} onClick={reviewRequest}>Review request{snap.waitingInteractions?.length ? ` · ${snap.waitingInteractions.length + 1}` : ''}</button>}
         {page === null && snap.tab !== 'activity' && <button type="button" className="chat__view chat__back" aria-label="Back to conversation" title="Back to conversation (Esc)" onClick={() => store.setTab('activity')}><span aria-hidden="true">←</span> Back to conversation</button>}
         {!onPage && !agent && snap.swarm?.active && (() => {
@@ -1254,9 +1441,9 @@ function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap
         {vibes ? (
           !onPage && !snap.noWorkspace && (
             <div className="t3-panel-controls" data-panel-layout-controls="true" role="group" aria-label="Panel layout controls">
-              <button type="button" className={`t3-icon-btn${chrome.terminalDrawerOpen ? ' is-selected' : ''}`} aria-pressed={Boolean(chrome.terminalDrawerOpen)} aria-label="Toggle terminal drawer" title="Toggle terminal drawer (⌘J)" onClick={() => chrome.toggleTerminalDrawer?.()}><T3Icon name="panelBottom" size={15} /></button>
-              {chrome.toggleDetails && <button type="button" className={`t3-icon-btn${chrome.detailsOpen ? ' is-selected' : ''}`} data-thread-details-toggle="true" aria-pressed={Boolean(chrome.detailsOpen)} aria-label="Toggle thread details" title="Thread details" onClick={chrome.toggleDetails}><T3Icon name="squareMenu" size={15} /></button>}
-              <button type="button" className={`t3-icon-btn task-views-trigger${chrome.inspectorOpen ? ' is-selected' : ''}`} aria-pressed={chrome.inspectorOpen} aria-label="Views" title="Toggle views (⌘\)" onClick={() => chrome.toggleRightPanel?.()}><T3Icon name="panelRight" size={15} /> Views</button>
+              {!chrome.inspectorOpen && <button type="button" className={`t3-icon-btn${chrome.terminalDrawerOpen ? ' is-selected' : ''}`} aria-pressed={Boolean(chrome.terminalDrawerOpen)} aria-label="Toggle terminal drawer" title="Toggle terminal drawer (⌘J)" onClick={() => chrome.toggleTerminalDrawer?.()}><T3Icon name="panelBottom" size={15} /></button>}
+              {chrome.toggleDetails && !jobsOpen && <button type="button" className={`t3-icon-btn${chrome.detailsOpen ? ' is-selected' : ''}`} data-thread-details-toggle="true" aria-pressed={Boolean(chrome.detailsOpen)} aria-label="Toggle thread details" title="Thread details" onClick={chrome.toggleDetails}><T3Icon name="squareMenu" size={15} /></button>}
+              {!chrome.inspectorOpen && <WorkViewLinks snap={snap} onPick={panel => open(panel)} />}
             </div>
           )
         ) : <>
@@ -1266,25 +1453,31 @@ function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap
         </>}
       </header>
 
-      {!onPage && !agent && snap.connection !== 'online' && snap.blocks.length > 0 && <ConnectionBanner snap={snap} />}
+      {!onPage && !agent && snap.connection !== 'online' && (snap.blocks.length > 0 || run) && <ConnectionBanner snap={snap} />}
 
-      <div className={`chat__body${home ? ' chat__body--home' : ''}`} data-voice-stage={voice || undefined}>
-        {vibes && !onPage && !agent && chrome.detailsOpen && <ThreadDetailsCard snap={snap} mode={chrome.detailsMode ?? 'popover'} onClose={() => chrome.toggleDetails?.()} onNavigate={open} onOpenTerminal={() => chrome.toggleTerminalDrawer?.()} />}
+      <div className={`chat__body${home && !jobsOpen ? ' chat__body--home' : ''}`} data-code-home={codeHome || undefined} data-voice-stage={voice || undefined}>
+        {vibes && !onPage && !agent && !jobsOpen && chrome.detailsOpen && <ThreadDetailsCard snap={snap} mode={chrome.detailsMode ?? 'popover'} onClose={() => chrome.toggleDetails?.()} onNavigate={open} onOpenTerminal={() => chrome.toggleTerminalDrawer?.()} />}
+        {snap.factoryBoard && <FactoryBoard key={snap.sessionKey} snap={snap} active={jobsOpen} />}
         {page === 'xerxes' && <Suspense fallback={null}><LazySupervisorPage /></Suspense>}
         {page && page !== 'xerxes' && <DesktopPage panel={page} snap={snap} />}
         {agent && !onPage && (agentRow
           ? <AgentInspector key={snap.sessionKey + ':' + agentRow.id} row={agentRow} rows={fleet} sessionKey={snap.sessionKey} online={snap.connection === 'online'} />
           : <section className="agent-inspector agent-pane" aria-label="Agent inspector"><div className="stream"><div className="stream__col"><p role="status">This agent is no longer available in this session.</p><button className="btn" onClick={() => openAgent('')}>Back to the conversation</button></div></div></section>)}
-        <div className="conversation-surface" inert={voice} hidden={onPage || Boolean(agent) || home}>
+        <div className="conversation-surface" inert={voice} hidden={onPage || Boolean(agent) || home || jobsOpen}>
           {vibes && <div className="t3-topbar-fade" aria-hidden="true" />}
-          {!home && snap.tab === 'activity' && <ConversationStream snap={snap} hidden={onPage || Boolean(agent) || voice} />}
+          {run ? <div hidden={snap.tab !== 'activity'} style={snap.tab === 'activity' ? { display: 'contents' } : undefined}>
+            <FactoryThread key={`${snap.currentId}:${run.id}`} snap={snap} run={run} />
+          </div> : !home && snap.tab === 'activity' && <ConversationStream snap={snap} hidden={onPage || Boolean(agent) || voice} />}
           {snap.tab === 'changes' && <div className="workspace"><ChangesTab snap={snap} /></div>}
           {snap.tab === 'plan' && <div className="workspace"><PlanTab snap={snap} /></div>}
           {snap.tab === 'log' && <div className="workspace workspace--log"><LogTab snap={snap} /></div>}
         </div>
-        {home && <div className="welcome welcome--dispatch"><DesktopWelcomeIntro snap={snap} /></div>}
-        <div className="chat__composer-host" inert={voice} hidden={onPage || Boolean(agent)}><Composer snap={snap} /></div>
-        {home && <WelcomeTasks snap={snap} />}
+        {home && !jobsOpen && <DesktopWelcomeIntro snap={snap} codeHome={codeHome} />}
+        {!run && <div className="chat__composer-host" inert={voice} hidden={onPage || Boolean(agent) || jobsOpen}>
+          {snap.factory?.error && <div role="alert" style={{ maxWidth: 'var(--conversation-width)', margin: '0 auto 8px', overflowWrap: 'anywhere' }}>{snap.factory.error}</div>}
+          <Composer snap={snap} codeHome={codeHome} />
+        </div>}
+        {home && !jobsOpen && <WelcomeTasks snap={snap} />}
         {voice && <VoiceSurface />}
       </div>
       {vibes && !onPage && !agent && chrome.terminalDrawerOpen && (
@@ -1515,15 +1708,16 @@ function CompactWelcome({ snap }: { snap: Snapshot }): ReactElement {
   </div>
 }
 
-function DesktopWelcomeIntro({ snap }: { snap: Snapshot }): ReactElement {
+function DesktopWelcomeIntro({ snap, codeHome }: { snap: Snapshot; codeHome: boolean }): ReactElement | null {
   const notices = snap.blocks.filter(b => b.kind === 'notice'), project = snap.cwd ? workspaceLabel(snap.cwd) : ''
-  return <div className="welcome__desk">
-    <h1 className="welcome__wordmark">{project
+  if (codeHome && !notices.length) return null
+  return <div className="welcome welcome--dispatch"><div className="welcome__desk">
+    {!codeHome && <h1 className="welcome__wordmark">{project
       ? <>What should we work on in <WorkspaceTrigger snap={snap} newThread showCaret={false} className="welcome__project">{project}</WorkspaceTrigger>?</>
-      : 'What are we working on?'}</h1>
-    {!project && <p className="welcome__hint">Choose a project or start a task below</p>}
+      : 'What are we working on?'}</h1>}
+    {!codeHome && !project && <p className="welcome__hint">Choose a project or start a task below</p>}
     {notices.length > 0 && <div className="welcome-notices" aria-live="polite">{notices.map(b => <BlockView key={b.id} block={b} />)}</div>}
-  </div>
+  </div></div>
 }
 
 function WelcomeTasks({ snap }: { snap: Snapshot }): ReactElement {
@@ -1650,10 +1844,7 @@ export const BlockView = memo(function BlockView({ block }: { block: Snapshot['b
   if (block.kind === 'thinking') return <details className="thinkrow"><summary><span className="frow__icon"><Icon name="activity" size={14} /></span><span className="frow__label">Reasoning</span><span className="frow__sep">·</span><span className="frow__excerpt">{thinkingTailOf(block.text)}{block.streaming ? ' …' : ''}</span></summary><div className="thinkrow__body">{block.text}</div></details>
   if (block.kind === 'tools') return <div className="tlist">{block.items.map(item => <ToolCallRow key={item.id} item={item} label={toolLabelOf(item.verb)} />)}</div>
   if (block.kind === 'checkpoint') return <div className="frow frow--sys"><span className="frow__icon"><Icon name="clock" size={13} /></span><span className="frow__label">Checkpoint</span><span className="frow__sep">·</span><span className="frow__excerpt">turn {block.turn} end · <b>+{block.adds} −{block.dels}</b> cumulative</span></div>
-  if (block.planDecision) return <section className="plancard" role="status">
-    <h2 className="plancard__title">Decided by XERXES: {block.planDecision === 'continue' ? 'continued' : 'sent back'}</h2>
-    {block.text && <div className="plancard__feedback">{block.text}</div>}
-  </section>
+  if (block.planDecision === 'continue' || (block.planDecision && !block.text.trim())) return <></>
   const update = !block.error && immortalsUpdate(block.text)
   if (update) return <ImmortalsUpdates updates={[update]} />
   if (block.text.length > 320 || block.text.split('\n').length > 4) return <details className="activity-notice"><summary><Icon name="activity" size={14} /><span>{block.text.split('\n')[0]!.slice(0, 160)}</span><Icon name="chevron" size={12} /></summary><OutputViewer text={block.text} label="Activity details" /></details>
@@ -1746,6 +1937,9 @@ export function ApprovalCard(props: { approval: NonNullable<Snapshot['approval']
   return isPlanExitApproval(props.approval) ? <PlanApprovalCard approval={props.approval} planId={props.approval.planId ?? latestArtifactId(blocks ?? store.getSnapshot().blocks)} policy={props.policy} external={isExternalAcpBinding(store.getSnapshot().acpBinding)} /> : <ToolApprovalCard {...rest} />
 }
 
+/** Matches `.plancard__doc` in layout.css. */
+const PLAN_PREVIEW_HEIGHT = 200
+
 type PlanChoice = 'current' | 'accept-all' | 'manual' | 'keep'
 export const PLAN_CHOICES: readonly { readonly value: PlanChoice; readonly shortcut: string; readonly label: string; readonly detail: string }[] = [
   { value: 'current', shortcut: '4', label: 'Yes, keep current permissions', detail: 'Continue without changing the approval mode' },
@@ -1775,6 +1969,9 @@ function PlanApprovalDecision({ approval, planId, policy, external = false }: Pl
   const choice = choices.some(opt => opt.value === selected) ? selected : 'current'
   const modeLabel = external ? '' : policy === 'auto' ? 'Auto' : policy === 'manual' ? 'Manual' : policy === 'accept-all' ? 'Accept all' : ''
   const [plan, setPlan] = useState<{ readonly title: string; readonly content: string } | null>(null), [expanded, setExpanded] = useState(false)
+  const doc = useRef<HTMLDivElement>(null), [clipped, setClipped] = useState(false)
+  // A plan that already fits needs no fade and no "Show all".
+  useLayoutEffect(() => { const el = doc.current; if (el) setClipped(el.scrollHeight > PLAN_PREVIEW_HEIGHT) }, [plan])
   const card = useRef<HTMLDivElement>(null)
   useEffect(() => { if (document.activeElement === document.body) card.current?.focus() }, [approval.id])
   useEffect(() => {
@@ -1807,8 +2004,8 @@ function PlanApprovalDecision({ approval, planId, policy, external = false }: Pl
       <div className="plancard__head"><AgentOrb size={20} state="needs" /><h2 className="plancard__title">Review plan</h2><button type="button" className="plancard__hide" title="Hide this request without answering" aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
       {plan ? (
         <section className="plancard__plan" aria-label={plan.title}>
-          <div className={`plancard__doc${expanded ? ' is-open' : ''}`}><Markdown text={plan.content} className="md--compact" /></div>
-          <div className="plancard__tools"><button type="button" onClick={() => setExpanded(v => !v)}>{expanded ? 'Show less' : 'Show the whole plan'}</button><button type="button" onClick={() => open('docs', planId)}><Icon name="file" size={12} /> Open beside the chat</button></div>
+          <div ref={doc} className={`plancard__doc${expanded || !clipped ? ' is-open' : ''}`}><Markdown text={plan.content} className="md--compact" /></div>
+          <div className="plancard__tools">{clipped && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? 'Show less' : 'Show all'}</button>}<button type="button" onClick={() => open('docs', planId)}><Icon name="file" size={12} /> Open beside</button></div>
         </section>
       ) : <button type="button" className="plancard__open" onClick={() => open('docs', planId)}><Icon name="file" size={13} /> Open the plan</button>}
       <div className="plancard__opts" role="radiogroup" aria-label="How to proceed">
@@ -1859,9 +2056,9 @@ function ToolApprovalCard({ approval, policy, inline }: { approval: NonNullable<
           {optionWarnings.map((w, i) => <p key={i} className="vq__reason" role="note">{w}</p>)}
           <div className="vq__actions">
             {dynamicOptions ? renderDynamic(true) : <>
-              <button type="button" className="vq__skip" onClick={() => store.approve(approval.id, 'deny')}>Deny <kbd>{canAllowSession ? '3' : '2'}</kbd></button>
-              {canAllowSession && <button type="button" className="vq__skip" onClick={() => store.approve(approval.id, 'allow_session')}>Allow for this session <kbd>2</kbd></button>}
               <button type="button" className="vq__submit" onClick={() => store.approve(approval.id, 'allow_once')}>Allow once <kbd>⌘</kbd><kbd>↵</kbd></button>
+              {canAllowSession && <button type="button" className="vq__skip" onClick={() => store.approve(approval.id, 'allow_session')}>Allow for this session <kbd>2</kbd></button>}
+              <button type="button" className="vq__skip" onClick={() => store.approve(approval.id, 'deny')}>Deny <kbd>{canAllowSession ? '3' : '2'}</kbd></button>
             </>}
           </div>
         </div>
@@ -2278,16 +2475,32 @@ export const IMAGE_ONLY_MESSAGE = 'See the attached image.'
 
 function composerSendBlock(snap: Snapshot, sending: boolean): string | undefined {
   if (snap.connection !== 'online') return 'Waiting for workspace runtime…'
+  if (snap.factory?.selected && (sending || snap.factory.busy)) return 'Drafting build brief…'
+  if (snap.factory?.selected && !canDraftFactory(snap)) return 'Use a new Code thread to draft a build brief'
   if (snap.compacting) return snap.compacting
   if (snap.steeringPending) return 'Steering… waiting for the current step to hand over.'
   if (snap.submissionPending || sending) return 'Sending the previous message…'
   return undefined
 }
 
-function Composer({ snap }: { snap: Snapshot }): ReactElement {
+function ComposerTurnStatus({ snap, steerBlock }: { snap: Snapshot; steerBlock: string | undefined }): ReactElement {
+  const retry = !snap.stopArmed && !steerBlock ? snap.retryProgress : null
+  const now = useProgressNow(snap.turnStartedAt != null || Boolean(retry?.delayMs), snap.turnStartedAt)
+  return <div className={`streamstatus composer-status${snap.stopArmed ? ' streamstatus--armed' : ''}`}>
+    <AgentOrb size={20} state={orbStateOf(snap)} />
+    <span role="status" aria-live={retry ? 'off' : 'polite'}>{snap.stopArmed
+      ? <span className="streamstatus__phrase">Press <kbd>Esc</kbd> again to stop this task and its agents</span>
+      : <span className="streamstatus__phrase">{steerBlock ?? composerPhraseOf(snap, now)}</span>}</span>
+    <span className="streamstatus__clock">{elapsedOf(elapsedSecondsAt(now, snap.turnStartedAt, snap.turnSeconds))}</span>
+  </div>
+}
+
+function Composer({ snap, codeHome = false }: { snap: Snapshot; codeHome?: boolean }): ReactElement {
   const open = useDesktopNavigation(), workspace = (snap.storageScope ?? '') + snap.cwd, key = draftKey(workspace, snap.currentId || snap.sessionKey)
+  const factory = Boolean(snap.factory?.selected), imagePicker = useRef<HTMLInputElement>(null)
   const [initialDraft] = useState(() => readDraft(key)), [hasText, setHasText] = useState(() => /\S/.test(initialDraft))
-  const [hintQuery, setHintQuery] = useState(() => wantsHints(initialDraft) ? initialDraft : ''), [hints, setHints] = useState<{ items: CompletionHintItem[]; index: number } | null>(null)
+  const [hintQuery, setHintQuery] = useState(() => wantsHints(initialDraft) ? initialDraft : ''), [completions, setHints] = useState<{ items: CompletionHintItem[]; index: number } | null>(null)
+  const hints = factory ? null : completions
   const [images, showImages] = useState(() => readDraftImages(key))
   const setImages = (update: (prev: ComposerImage[]) => ComposerImage[]) => {
     const updated = updateDraftImages(key, update)
@@ -2315,13 +2528,14 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
     setDraft(input.value); return prev
   }
   useEffect(() => {
+    if (factory) return
     const prepareTeam = (e: Event) => {
       const cmd: unknown = (e as CustomEvent<unknown>).detail
       if (e.defaultPrevented || typeof cmd !== 'string' || !cmd.startsWith('/immortals ') || !ref.current || ref.current.disabled || latestDraft.current.text.trim() || images.length || sendingDraft.current) return
       e.preventDefault(); setDraft(cmd); setHints(null); requestAnimationFrame(() => ref.current?.focus())
     }
     window.addEventListener('xerxes:prepare-immortals', prepareTeam); return () => window.removeEventListener('xerxes:prepare-immortals', prepareTeam)
-  }, [images.length])
+  }, [images.length, factory])
   useLayoutEffect(() => {
     const cur = latestDraft.current, next = { key, workspace, sessionId: snap.currentId }, prev = cur.identity; cur.identity = next
     if (prev.key === key) return
@@ -2335,6 +2549,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
     const prefill = (e: Event) => {
       const d = (e as CustomEvent<unknown>).detail
       if (typeof d === 'string') {
+        const owner = store.getSnapshot()
         setDraft(d); setHints(null); ref.current?.focus()
         if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { const el = ref.current; if (el) { el.focus(); el.setSelectionRange(d.length, d.length) } })
       }
@@ -2344,18 +2559,20 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
   }, [])
   const send = async (mode: 'default' | 'steer' = 'default', dictated = false): Promise<void> => {
     const live = store.getSnapshot(), draft = latestDraft.current.text, attached = liveImages.current
+    if (factory !== Boolean(live.factory?.selected) || (factory && (live.factory !== snap.factory || mode === 'steer'))) return
     if (live.sessionKey !== snap.sessionKey || live.currentId !== snap.currentId || latestDraft.current.identity.key !== key || composerSendBlock(live, sendingDraft.current)) return
     if (mode === 'steer' && (!live.turnActive || (!dictated && speechPending))) return
     if (!dictated && dictation.current?.finishAndSend(prev => { if (prev === draft && latestDraft.current.identity.key === key && images === liveImages.current) void send(mode, true) })) return
     if (mode === 'default' && !dictated && hints && hints.items.length > 0 && wantsHints(draft)) { const item = hints.items[hints.index]; if (item) { pickHint(item); return } }
-    if (!draft.trim() && !attached.length) return
+    if (!draft.trim() && (factory || !attached.length)) return
     open(null)
     const origin = latestDraft.current.identity, sent = draft
     writeDraft(origin.key, sent); sendingDraft.current = true; setSending(true)
     try {
       const payload = sent.trim() || IMAGE_ONLY_MESSAGE
       const inputOrigin = sent.trim() && !live.turnActive && profileAvailable(live) ? 'composer' : undefined
-      const delivered = mode === 'steer' ? await store.steerNow(payload, attached) : await store.submit(payload, undefined, attached, inputOrigin)
+      const delivered = factory ? await store.requestFactory(live, { action: 'draft', text: payload, images: attached })
+        : mode === 'steer' ? await store.steerNow(payload, attached) : await store.submit(payload, undefined, attached, inputOrigin)
       if (delivered) {
         setImages(c => c.filter(img => !attached.includes(img)))
         const cur = latestDraft.current, next = acceptedDraft(origin, cur.identity, sent, cur.text)
@@ -2365,12 +2582,12 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
   }
   useEffect(() => {
     const seq = ++hintSeq.current
-    if (!hintQuery || snap.connection !== 'online') { setHints(null); return }
+    if (factory || !hintQuery || snap.connection !== 'online') { setHints(null); return }
     const timer = setTimeout(() => {
       void store.completeText(hintQuery).then(items => { if (hintSeq.current === seq) setHints({ items, index: 0 }) }).catch(() => { if (hintSeq.current === seq) setHints({ items: [], index: 0 }) })
     }, 90)
     return () => clearTimeout(timer)
-  }, [key, hintQuery, snap.connection, snap.acpBinding?.connected, snap.acpBinding?.agent_id, snap.acpBinding?.available_commands, snap.acpBinding?.discovered_skills])
+  }, [key, factory, hintQuery, snap.connection, snap.acpBinding?.connected, snap.acpBinding?.agent_id, snap.acpBinding?.available_commands, snap.acpBinding?.discovered_skills])
   const pickHint = (item: CompletionHintItem): void => { hintSeq.current += 1; setDraft(applyCompletion(item.value)); setHints(null); ref.current?.focus() }
   const hintsRef = useRef<HTMLDivElement>(null)
   useEffect(() => { hintsRef.current?.querySelector('.hints__row.is-on')?.scrollIntoView({ block: 'nearest' }) }, [hints?.index, hints?.items.length])
@@ -2385,11 +2602,14 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
   const liveAntigravitySteer = Boolean(snap.acpBinding?.connected && snap.acpBinding.provider === 'antigravity')
   const placeholder = snap.connection !== 'online' ? 'Waiting for workspace runtime…' : snap.compacting ? 'Compacting the conversation. You can send when it finishes.' : snap.turnActive ? (liveAntigravitySteer ? 'Send a live follow-up…' : 'Add a follow-up…') : inPlanMode ? 'Planning · describe the outcome, or /plan <msg> to steer' : 'Describe what you need'
   const vscode = isVscodeHost(), vibes = useVibesStyle()
+  const modePicker = factory || (codeHome && canDraftFactory(snap))
+    ? <FactoryModePicker key={key} selected={factory} disabled={Boolean(snap.factory?.busy || sending)} onChange={value => store.selectFactory(snap, value)} />
+    : null
   const mic = !vscode && !snap.settingsOpen && <>
     <Dictation key={key} compact control={dictation} input={ref} onPhase={setVoicePhase} onText={insertSpeech} onSettings={() => store.openSettings('voice')} />
-    {hasText && !sendBlock && !hasExternalAcpSession && voicePhase === 'idle' && snap.currentId && snap.sessionKey && snap.model &&
+    {!factory && hasText && !sendBlock && !hasExternalAcpSession && voicePhase === 'idle' && snap.currentId && snap.sessionKey && snap.model &&
       <RefineDraft key={JSON.stringify([key, snap.sessionKey, snap.model])} input={ref} write={setDraft} target={{ key: snap.sessionKey, id: snap.currentId, model: snap.model }} />}
-    <LiveVoiceButton disabled={voicePhase !== 'idle'} />
+    {!factory && <LiveVoiceButton disabled={voicePhase !== 'idle'} />}
   </>
   const attachTitle = acpSupportsImages ? 'Add files or folders as context' : `Add files or folders as context · ${snap.acpBinding!.name} does not support image attachments`
   const steerBtn = snap.turnActive && (hasText || images.length > 0) ? <button type="button" className="cchip composer__text composer__steer" disabled={Boolean(steerBlock)} title={steerBlock ?? (liveAntigravitySteer ? 'Send a live follow-up now when supported (⌘⏎)' : 'Stop the running step and send this message now (⌘⏎)')} onClick={() => void send('steer')}>Steer now</button> : null
@@ -2412,19 +2632,21 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
         </div>
       )}
       {!snap.turnActive && (snap.compacting || snap.submissionPending || snap.steeringPending || sending) && <div className="streamstatus composer-status" role="status" aria-live="polite"><AgentOrb size={20} state={snap.compacting ? 'working' : 'connecting'} /><span className="streamstatus__phrase">{sendBlock}</span></div>}
-      {snap.turnActive && <div className={`streamstatus composer-status${snap.stopArmed ? ' streamstatus--armed' : ''}`}><AgentOrb size={20} state={orbStateOf(snap)} /><span role="status" aria-live="polite">{snap.stopArmed ? <span className="streamstatus__phrase">Press <kbd>Esc</kbd> again to stop this task and its agents</span> : <span className="streamstatus__phrase">{steerBlock ?? composerPhraseOf(snap)}</span>}</span><ElapsedClock active={snap.turnActive} since={snap.turnStartedAt} baseSeconds={snap.turnSeconds} format={turnDurOf} className="streamstatus__clock" /></div>}
-      <ComposerTaskSummary snap={snap} />
-      {!vscode && !vibes && <RepoBar snap={snap} />}
-      <AcpActiveBanner snap={snap} />
+      {snap.turnActive && <ComposerTurnStatus snap={snap} steerBlock={steerBlock} />}
+      {!modePicker && <ComposerTaskSummary snap={snap} />}
+      {!factory && !vscode && !vibes && !codeHome && <RepoBar snap={snap} />}
+      {snap.cwdMissing ? <MissingFolderBanner cwd={snap.cwd} /> : <AcpActiveBanner snap={snap} />}
       <div className="composer-dock"><div className="composer" onDragOver={e => { if (acpSupportsImages && Array.from(e.dataTransfer.items).some(i => i.type.startsWith('image/'))) e.preventDefault() }} onDrop={e => { if (!acpSupportsImages) return; const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/')); if (files.length) { e.preventDefault(); attach(files) } }}>
         {images.length > 0 && <div className="composer__images" aria-label="Attached images">{images.map(img => <ComposerAttachment key={img.id} name={img.name} src={`data:${img.mediaType};base64,${img.data}`} remove={() => setImages(c => c.filter(i => i.id !== img.id))} />)}</div>}
         <textarea
           ref={ref} className="composer__input" role="combobox" aria-autocomplete="list" aria-expanded={Boolean(hints)}
           {...(hints ? { 'aria-controls': 'composer-hints-list' } : {})}
           {...(hints && hints.items.length > 0 ? { 'aria-activedescendant': `composer-hint-${hints.index}` } : {})}
-          aria-label="Message" rows={1} defaultValue={initialDraft}
-          placeholder={voiceHint(voicePhase) || placeholder}
-          onChange={e => { dictation.current?.edited(); setDraft(e.currentTarget.value) }}
+          aria-label={factory ? 'Build request' : 'Message'} rows={1} defaultValue={initialDraft} readOnly={factory && snap.factory?.busy}
+          placeholder={voiceHint(voicePhase) || (factory ? 'What do you want to build or fix?' : placeholder)}
+          onChange={e => {
+            dictation.current?.edited(); setDraft(e.currentTarget.value)
+          }}
           onBlur={() => flushDraft(key)}
           onPaste={e => {
             if (!acpSupportsImages) return
@@ -2435,7 +2657,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
           }}
           onKeyDown={e => {
             if (e.nativeEvent.isComposing) return
-            if ((!externalAcp || hasAcpPlanMode) && e.key === 'Tab' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); store.togglePlanMode(); return }
+            if (!factory && (!externalAcp || hasAcpPlanMode) && e.key === 'Tab' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); store.togglePlanMode(); return }
             if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && store.getSnapshot().turnActive) { e.preventDefault(); void send('steer') }
             else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send('default') }
             else if (hints && hints.items.length > 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setHints({ ...hints, index: (hints.index + (e.key === 'ArrowDown' ? 1 : hints.items.length - 1)) % hints.items.length }) }
@@ -2443,11 +2665,22 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
             else if (e.key === 'Escape' && hints) { e.preventDefault(); e.stopPropagation(); hintSeq.current += 1; setHints(null) }
           }}
         />
-        <ComposerSend vibes={vibes} active={snap.turnActive || Boolean(snap.submissionPending)} ready={!sendBlock} hasContent={hasText || images.length > 0} voice={voicePhase} onStop={() => store.cancel()} onSend={() => void send('default')} />
+        {!factory && <ComposerSend vibes={vibes} active={snap.turnActive || Boolean(snap.submissionPending)} ready={!sendBlock} hasContent={hasText || images.length > 0} voice={voicePhase} onStop={() => store.cancel()} onSend={() => void send('default')} />}
       </div></div>
-      {vibes ? (
+      {factory ? (
+        <div className="composer__toolbar factory-toolbar">
+          <input type="file" hidden multiple accept="image/*" ref={imagePicker} onChange={e => { if (e.currentTarget.files) attach(Array.from(e.currentTarget.files)); e.currentTarget.value = '' }} />
+          <button type="button" className="cchip composer__icon" title="Attach images" aria-label="Attach images" onClick={() => imagePicker.current?.click()}><T3Icon name="paperclip" size={16} /></button>
+          {modePicker}
+          <span className="composer__flex" />
+          <T3ModelPicker snap={snap} />{mic}
+          <button type="button" className="btn btn--solid" disabled={Boolean(sendBlock) || speechPending || (!hasText && voicePhase === 'idle')} onClick={() => void send('default')}>Draft build brief</button>
+        </div>
+      ) : vibes ? (
         <div className="composer__toolbar t3-composer-toolbar">
           <button type="button" className="cchip composer__icon t3-attach-btn" data-images-supported={acpSupportsImages ? 'true' : 'false'} title={attachTitle} aria-label="Add context" onClick={() => open('files')}><T3Icon name="paperclip" size={16} /></button>
+          {modePicker}
+          {!vscode && !externalAcp && snap.permissionMode && !isBlankTask(snap) && <button type="button" className="cchip composer__text composer__perm" title={`Approval policy for this task: ${snap.permissionMode} · open settings`} onClick={() => store.openSettings('permissions')}>{permissionLabel(snap.permissionMode)}</button>}
           {vscode ? <button type="button" className={`cchip composer__icon composer__aside-icon${snap.sideQuestionOpen || snap.sideQuestionStreaming ? ' is-on' : ''}`} disabled={snap.connection !== 'online'} title="Ask an ephemeral side question without interrupting or polluting this chat (⌘; or /btw)" aria-label="Ask side question" onClick={() => open('btw')}><Icon name="chat" size={14} /></button>
             : snap.sideQuestionStreaming ? <button type="button" className="cchip composer__text composer__aside is-on" title="Open side question (⌘;)" onClick={() => open('btw')}>Ask aside</button> : null}
           <span className="composer__flex" />{steerBtn}
@@ -2457,6 +2690,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
       ) : (
         <div className="composer__toolbar">
           <button type="button" className="cchip composer__icon" data-images-supported={acpSupportsImages ? 'true' : 'false'} title={attachTitle} aria-label="Add context" onClick={() => open('files')}><Icon name="plus" size={16} /></button>
+          {modePicker}
           {steerBtn}{mic}
           {!externalAcp && <>
             <button type="button" className="cchip composer__text composer__perm" title={`Approval policy for this task: ${snap.permissionMode || 'not configured'} · open settings`} onClick={() => store.openSettings('permissions')}>{permissionLabel(snap.permissionMode)}</button>
@@ -2603,7 +2837,7 @@ export function FilesChangedCard({ group, changes, cwd }: { group: readonly Snap
     const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n))
     const toggleDir = (k: string) => setExpandedDirs(c => { const n = new Set(c); if (!n.delete(k)) n.add(k); return n })
     const renderFileRow = (e: ChangedTreeFile, depth: number): ReactElement => (
-      <button key={e.file.path} type="button" className="t3-changed-file__row" style={{ paddingLeft: `${8 + depth * 18 + (depth > 0 ? 18 : 0)}px` }} title={`${e.relPath} (open diff)`} onClick={() => store.openChange(e.file.path)}>
+      <button key={e.file.path} type="button" className="t3-changed-file__row" style={{ paddingLeft: `${8 + depth * 18 + (depth > 0 ? 18 : 0)}px` }} title={`${e.relPath} (open diff)`} onClick={() => isVscodeHost() ? store.openChange(e.file.path) : open('review', e.file.path)}>
         <ChangedFileIcon name={e.name} /><span className="t3-changed-file__name">{e.name}</span>{e.file.isNew && <span className="fileschanged__new">new</span>}
         <span className="t3-changed-file__stats"><span className="fileschanged__add">+{fmt(e.file.adds)}</span><span className="fileschanged__del">-{fmt(e.file.dels)}</span></span>
       </button>
@@ -2700,6 +2934,7 @@ export function ActivityDetails({ snap, selectedAgent = '' }: { snap: Snapshot; 
     <aside className="activity-details">
       {openAgent && <AgentDetailsCard key={openAgent.id} row={openAgent} rows={fleet} sessionKey={snap.sessionKey} />}
       <RailStatus snap={railSnap} />
+      {snap.factory?.run && <RailJob run={snap.factory.run} />}
       <RailTodos snap={snap} />
       {goal ? (
         <section className="railcard railcard--goal" aria-label="Goal">
@@ -2785,6 +3020,7 @@ function GlobalKeys({ snap, closeSurface, toggleSwarm, toggleTerminalDrawer, tog
           [snap.delegationMenuOpen, () => store.closeDelegationMenu()], [snap.modelMenuOpen, () => store.closeModelMenu()],
           [snap.contextMenuOpen, () => store.closeContextMenu()], [snap.wsMenuOpen, () => store.closeWorkspaceMenu()],
           [snap.sessionMenu, () => store.closeSessionMenu()], [closeSurface, () => closeSurface!()],
+          [snap.tab === 'activity' && store.getSnapshot().factoryBoard?.open, () => store.showFactoryBoard(store.getSnapshot(), false)],
           [snap.tab !== 'activity', () => store.setTab('activity')], [snap.turnActive, () => store.escapeStop()],
         ]
         for (const [cond, fn] of escClose) if (cond) { event.preventDefault(); fn(); return }

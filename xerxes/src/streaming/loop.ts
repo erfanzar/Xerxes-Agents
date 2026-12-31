@@ -2,12 +2,14 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { isUserQuestionTool } from '../tools/askUserPolicy.js'
+import { retryReason, type RetryCause } from '../client/retryProgress.js'
+import { StreamTruncatedError } from '../core/errors.js'
 import { chargeModelCall, ModelCallBudgetError, ModelTokenBudgetError, ModelUsageCheckpointError } from '../llms/callBudget.js'
 import { isScreenshotToolResult, screenshotParts, supersedeScreenshotToolResults } from '../context/screenshotSuperseder.js'
 import { errorMessage, revealedToolNames, toolSearchLoadedNames, type ToolExecutor, type ToolExecutionContext } from '../executors/toolRegistry.js'
 import { providerErrorText } from './providerErrorText.js'
 import type { ToolLoopBlockAuditInput } from '../audit/emitter.js'
-import { resolveToolPermission, type HookPoint, type HookRunner } from '../extensions/hooks.js'
+import { createHookEffects, resolveToolPermission, type HookPoint, type HookRunner } from '../extensions/hooks.js'
 import type { LlmClient, LlmDelta, QuerySource, ThinkingRequest, TokenUsage } from '../llms/client.js'
 import { modelCard, type ReplyBudget } from '../llms/modelCards.js'
 import { DENIAL_LOOP_PATTERN, DenialBudget, denialBudgetStopText } from '../runtime/denialBudget.js'
@@ -160,6 +162,20 @@ export function unconfiguredToolResult(name: string, visible: readonly string[])
 function isOutputLimitFinish(reason: string | undefined): boolean {
   return reason === 'length' || reason === 'max_tokens'
 }
+
+function retryBackoff(attempt: number): number {
+  return Math.min(30_000, 1_000 * 2 ** Math.min(attempt, 5))
+}
+
+function retryCause(kind: ErrorKind, network: boolean): RetryCause {
+  if (kind === ErrorKind.TIMEOUT) return 'timeout'
+  if (kind === ErrorKind.RATE_LIMIT) return 'rate_limit'
+  if (network) return 'connection'
+  return kind === ErrorKind.PROVIDER_DOWN ? 'unavailable' : 'interrupted'
+}
+
+const NORMAL_FINISH = new Set(['stop', 'end', 'end_turn', 'tool_calls', 'function_call', 'tool_use'])
+const FILTERED_FINISH = new Set(['content_filter', 'content_filtered', 'refusal', 'sensitive', 'safety', 'guardrail_intervened'])
 
 function closestToolNames(requested: string, candidates: readonly string[]): string[] {
   const norm = (s: string): string => s.replace(/[_\-\s]+/g, '').toLowerCase().replace(/tool$/, '')
@@ -374,7 +390,16 @@ export function normalizeToolOutput(name: string, output: string): string {
   return isEffectivelyEmpty(neutralized) ? emptyToolResult(name) : neutralized
 }
 
+/** A hook that never lets the turn end is ignored after this many rounds. */
+const MAX_STOP_HOOK_ROUNDS = 8
+
+function hookFeedbackMessage(source: string, feedback: readonly string[]): UserMessage {
+  return { role: 'user', content: `<hook-feedback source="${source}">\nFrom hooks the user has set up. Treat it like feedback from the user.\n\n${feedback.join('\n\n')}\n</hook-feedback>`, origin: 'harness' }
+}
+
 export interface TurnRequest {
+  /** The turn belongs to an agent that another agent started. Hooks are told. */
+  readonly subagent?: boolean
   readonly turnId?: string
   readonly agentId?: string
   readonly interactionMode?: string
@@ -413,6 +438,7 @@ export interface TurnRequest {
   readonly thinking?: ThinkingRequest
   readonly topK?: number
   readonly topP?: number
+  readonly minP?: number
   readonly tools?: readonly ToolDefinition[]
   readonly userMessage: MessageContent
   readonly userDisplayText?: string
@@ -468,6 +494,8 @@ export interface TurnDependencies {
   readonly contextCompactionDue?: (messages: readonly ChatMessage[], observedPromptTokens?: number) => boolean
   readonly roundOutputRoom?: () => number | undefined
   readonly retryDelays?: readonly number[]
+  /** Opt in only for attended native chat. Retrying never re-enters tool execution. */
+  readonly persistentRetries?: boolean
   readonly maxNetworkRetries?: number
   readonly maxSuggestedRetryDelayMs?: number
   readonly streamInactivityTimeoutMs?: number
@@ -492,6 +520,16 @@ export async function* runTurn(
     throw new TypeError('maxToolTurns must be a positive integer or Infinity')
   }
   const retryDelays = dependencies.retryDelays ?? DEFAULT_RETRY_DELAYS
+  const persistent = dependencies.persistentRetries === true
+  const wait = dependencies.delay ?? defaultDelay
+  // Steering wakes the current request, not the turn. Only Stop aborts the turn.
+  const waitForRetry = async (ms: number): Promise<boolean> => {
+    const wake = persistent ? dependencies.steerWake?.() : undefined
+    try { await wait(ms, wake && signal ? AbortSignal.any([signal, wake]) : wake ?? signal) }
+    catch (error) { if (!wake?.aborted || signal?.aborted) throw error }
+    return wake?.aborted === true
+  }
+  const maxNetworkRetries = dependencies.maxNetworkRetries ?? (persistent ? Infinity : defaultMaxNetworkRetries())
   const maxSuggestedRetryDelayMs = dependencies.maxSuggestedRetryDelayMs ?? MAX_SUGGESTED_RETRY_DELAY_MS
   const streamInactivityTimeoutMs = dependencies.streamInactivityTimeoutMs ?? DEFAULT_STREAM_INACTIVITY_TIMEOUT_MS
   const now = dependencies.now ?? (() => performance.now())
@@ -514,12 +552,26 @@ export async function* runTurn(
   state.messages.push(turnUser)
   state.metadata.model = request.model
   state.turnCount += 1
+  const hookScope = () => ({ ...scopeIds, permissionMode: request.permissionModeProvider?.() ?? permissionMode, ...(request.subagent ? { subagent: true } : {}) })
+  const promptEffects = createHookEffects()
+  if (hookRunner && request.sessionId && !request.subagent) promptEffects.context.push(...(await hookRunner.takeSessionStart(request.sessionId))?.context ?? [])
   await dispatchHook(hookRunner, 'on_turn_start', {
-    ...scopeIds,
+    ...hookScope(),
     model: request.model,
     turnCount: state.turnCount,
     userMessage: request.userMessage,
+    promptText: typeof request.userMessage === 'string' ? request.userDisplayText ?? request.userMessage : request.userMessage.map(p => p.type === 'text' ? p.text : '').join('\n'),
+    userAuthored: request.userOrigin === undefined && request.userActor?.principal_kind !== 'agent',
+    effects: promptEffects,
   })
+  const promptRefusal = promptEffects.denial ?? promptEffects.stop
+  if (promptRefusal !== undefined) {
+    // Keep it out of every later request too. The user still sees what they wrote.
+    state.messages[state.messages.indexOf(turnUser)] = {
+      ...turnUser, content: '[A hook blocked this message. Its text was not sent.]',
+      displayText: request.userDisplayText ?? (typeof request.userMessage === 'string' ? request.userMessage : request.userMessage.map(p => p.type === 'text' ? p.text : '').join('\n')),
+    }
+  } else if (promptEffects.context.length) state.messages.push(hookFeedbackMessage('turn-start', promptEffects.context))
 
   let inputTokens = 0
   let outputTokens = 0
@@ -534,6 +586,9 @@ export async function* runTurn(
   let emptyReplyNudges = 0
   let todoCompletionNudges = 0
   let verifyOnStopNudged = false
+  let stopHookRounds = 0
+  // A round that answered without a tool call and was sent on. Its text would otherwise run into the next reply.
+  let separateReply = false
   let task = request.userOrigin === 'harness' || request.userActor?.principal_kind === 'agent' ? '' : request.userDisplayText
     ?? (typeof request.userMessage === 'string' ? request.userMessage : request.userMessage.map(p => p.type === 'text' ? p.text : '').join('\n'))
   let latestInProgressTodos = initialInProgressTodos(state.metadata.xerxes_todos_v1)
@@ -624,7 +679,16 @@ export async function* runTurn(
   }
 
   try {
-    for (let toolTurn = 0; !signal?.aborted && toolTurn < turnLimit && toolTurn < maxModelTurns; toolTurn += 1) {
+    if (promptRefusal !== undefined) {
+      const text = `Your message was blocked by a hook: ${promptRefusal}`
+      state.messages.push({ role: 'assistant', content: text })
+      state.thinkingContent.push('')
+      yield { type: 'text', text }
+      stopReason = 'completed'
+      turnLimit = 0
+    }
+    rounds: for (let toolTurn = 0; !signal?.aborted && toolTurn < turnLimit && toolTurn < maxModelTurns; toolTurn += 1) {
+      if (separateReply) { separateReply = false; yield { type: 'text', text: '\n\n' } }
       // Subagent events are harness-injected: they never reset the loop guards below.
       appendAgentEventMessage(state, dependencies.drainAgentEvents?.())
       if (dependencies.refreshTools) {
@@ -727,20 +791,24 @@ export async function* runTurn(
       let roundCallReasoning = new Map<string, string>()
       let lastUsage: TokenUsage | undefined
       let unestimatedRetry = false
+      let nudgeEmptyReply = false
       const refreshRetryPrompt = (): void => {
         providerMessages = requestMessages()
+        // Request-only: a long outage must not grow the journal or the next prompt.
+        if (nudgeEmptyReply) providerMessages = [...providerMessages, { role: 'user', content: EMPTY_REPLY_NUDGE, origin: 'harness' }]
         // No new compaction or observation: reprice only the changed request.
         if (dependencies.roundOutputRoom && project) project(providerMessages)
         else unestimatedRetry = true
       }
       let finishReason: string | undefined
-      let streamCompleted = false
       let roundStartedAt = 0
       let roundFirstOutputAt: number | undefined
       let roundFirstStreamTokenAt: number | undefined
       let roundFirstContentAt: number | undefined
       let roundCompletedAt = 0
       let textDeduper = new ToolRoundTextDeduper(latestToolRoundText)
+      let interruptedText: string | undefined
+      let networkFailures = 0
 
       for (let attempt = 0; ; attempt += 1) {
         const visibleText: string[] = []
@@ -764,7 +832,7 @@ export async function* runTurn(
         const unclaimedThinking: string[] = []
         lastUsage = undefined
         finishReason = undefined
-        textDeduper = new ToolRoundTextDeduper(latestToolRoundText)
+        textDeduper = new ToolRoundTextDeduper(interruptedText ?? latestToolRoundText)
         const attemptSignal = linkAttemptSignal(signal)
         let attemptCredential: string | undefined
         let recordUsage: ReturnType<typeof chargeModelCall>
@@ -907,6 +975,13 @@ export async function* runTurn(
               if (delta.usage) lastUsage = mergeUsage(lastUsage, delta.usage)
               if (delta.finishReason) finishReason = delta.finishReason
             }
+          } catch (error) {
+            // A transport can abort its own stream without a Stop. Only recover
+            // this inside provider iteration, never around a tool or a retry wait.
+            if (persistent && !attemptSignal.controller.signal.aborted && error instanceof Error && error.name === 'AbortError') {
+              throw new StreamTruncatedError('provider', 'stream ended before completion', error)
+            }
+            throw error
           } finally {
             if (awaitingOutput) yield { type: 'provider_wait', active: false }
           }
@@ -936,12 +1011,15 @@ export async function* runTurn(
             }
           }
           roundCompletedAt = now()
-          streamCompleted = true
           attemptCompleted = true
-          break
         } catch (error) {
           usageComplete = false
           reasoningUsageComplete = false
+          if (persistent && (signal?.aborted || isAbortLikeError(error))) {
+            terminalProviderFailure = true
+            stopReason = 'aborted'
+            break
+          }
           if (error instanceof ReplyBudgetError && !signal?.aborted) {
             persistUnfinishedRound = undefined
             replyBudgetStops += 1
@@ -1047,9 +1125,8 @@ export async function* runTurn(
             }
           }
           const networkRetry = isRecoverableNetworkError(error)
-          const maxNetworkRetries = dependencies.maxNetworkRetries ?? defaultMaxNetworkRetries()
-          const networkRetriesExhausted = networkRetry && attempt >= maxNetworkRetries
-          const final = (!networkRetry && attempt >= retryDelays.length)
+          const networkRetriesExhausted = networkRetry && (persistent ? networkFailures++ : attempt) >= maxNetworkRetries
+          const final = (!persistent && !networkRetry && attempt >= retryDelays.length)
             || networkRetriesExhausted
             || error instanceof ModelCallBudgetError
             || error instanceof ModelTokenBudgetError
@@ -1059,12 +1136,14 @@ export async function* runTurn(
           const suggestedDelay = classified.suggestedBackoffSeconds === undefined
             ? 0
             : Math.min(maxSuggestedRetryDelayMs, classified.suggestedBackoffSeconds * 1_000)
-          const delay = final ? 0 : Math.max(networkRetry ? Math.min(30_000, 1_000 * 2 ** Math.min(attempt, 5)) : (retryDelays[attempt] ?? 0), suggestedDelay)
+          const delay = final ? 0 : Math.max(persistent || networkRetry ? retryBackoff(attempt) : (retryDelays[attempt] ?? 0), suggestedDelay)
+          const cause = persistent && !final ? retryCause(classified.kind, networkRetry) : undefined
           yield {
             type: 'provider_retry',
-            error: safeError ?? (engineRecoveryFailure === undefined ? errorMessage(error) : `${errorMessage(error)} — ${engineRecoveryFailure}`),
+            ...(cause ? { cause } : {}),
+            error: cause ? retryReason(cause) : safeError ?? (engineRecoveryFailure === undefined ? errorMessage(error) : `${errorMessage(error)} — ${engineRecoveryFailure}`),
             attempt: attempt + 1,
-            maxAttempts: networkRetry ? 0 : retryDelays.length + 1,
+            maxAttempts: cause || networkRetry ? 0 : retryDelays.length + 1,
             delay,
             final,
           }
@@ -1087,59 +1166,72 @@ export async function* runTurn(
             stopReason = overflow ? 'context_overflow' : 'provider_failed'
             break
           }
-          await (dependencies.delay ?? defaultDelay)(delay, signal)
+          if (persistent && visibleText.length) interruptedText = textParts.join('').slice(-MAX_TEXT_OVERLAP_WINDOW)
+          if (await waitForRetry(delay)) { toolTurn -= 1; continue rounds }
+          continue
         } finally {
           try { recordUsage?.(attemptRejected ? REJECTED_REQUEST_USAGE : lastUsage, attemptCompleted || attemptRejected) }
           finally { attemptSignal.release() }
         }
+        // A provider can bill for a completion with no answer. Settle and report
+        // it before waiting, even if Stop arrives during the countdown.
+        if (lastUsage === undefined) usageComplete = false
+        if (lastUsage?.reasoningTokens === undefined) reasoningUsageComplete = false
+        if (lastUsage) {
+          state.totalInputTokens += lastUsage.inputTokens
+          state.totalOutputTokens += lastUsage.outputTokens
+          state.totalCacheReadTokens += lastUsage.cacheReadTokens ?? 0
+          state.totalCacheCreationTokens += lastUsage.cacheCreationTokens ?? 0
+          inputTokens += lastUsage.inputTokens
+          outputTokens += lastUsage.outputTokens
+          cacheReadTokens += lastUsage.cacheReadTokens ?? 0
+          cacheCreationTokens += lastUsage.cacheCreationTokens ?? 0
+          reasoningTokens += lastUsage.reasoningTokens ?? 0
+          if (lastUsage.serviceTier) turnServiceTier = lastUsage.serviceTier
+          yield buildUsageUpdateEvent({
+            model: request.model, lastUsage,
+            cumulative: { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, reasoningTokens },
+            rawAssistantText: textParts.join(''), thinkingText: thinkingParts.join(''), providerToolCalls: [...roundToolCallMap.values()],
+            roundStartedAt, roundFirstOutputAt, roundFirstStreamTokenAt, roundFirstContentAt, roundCompletedAt,
+          })
+        }
+        const empty = !roundToolCallMap.size && !textParts.some(part => part.trim())
+        const filtered = finishReason && FILTERED_FINISH.has(finishReason.toLowerCase())
+        if (filtered || (empty && finishReason && !isOutputLimitFinish(finishReason) && !NORMAL_FINISH.has(finishReason))) {
+          persistUnfinishedRound = undefined
+          yield { type: 'provider_retry', attempt: attempt + 1, maxAttempts: attempt + 1, delay: 0, final: true,
+            error: filtered ? 'The provider filtered or declined the reply.' : 'The provider stopped without an answer or a recognized finish reason.' }
+          stopReason = 'turn_failed'
+          terminalProviderFailure = true
+          break
+        }
+        if (!persistent || !empty || isOutputLimitFinish(finishReason) || forceToolFreeSummary || signal?.aborted
+          || isSilentContextOverflow(lastUsage, dependencies.contextWindow, finishReason)) break
+        persistUnfinishedRound = undefined
+        // Completed children and a user's steer take priority over a retry of the old request.
+        const wake = dependencies.steerWake?.()
+        const waitSignal = wake && signal ? AbortSignal.any([signal, wake]) : wake ?? signal
+        const appended = appendAgentEventMessage(state, await dependencies.awaitAgentEvents?.(waitSignal) ?? [])
+        if (appended) dependencies.acknowledgeAgentEvents?.()
+        if (appended || wake?.aborted) { toolTurn -= 1; continue rounds }
+        signal?.throwIfAborted()
+        const delay = retryBackoff(attempt)
+        yield { type: 'provider_retry', cause: 'empty_reply', error: retryReason('empty_reply'), attempt: attempt + 1, maxAttempts: 0, delay, final: false }
+        if (await waitForRetry(delay)) { toolTurn -= 1; continue rounds }
+        nudgeEmptyReply = true
+        refreshRetryPrompt()
       }
 
       if (terminalProviderFailure) break
-      if (!streamCompleted) throw new Error('LLM stream exited without completion or error')
       contextReductionAttempted = false
       contextReductionFailure = undefined
       if (lastUsage && !unestimatedRetry) {
         const measured = lastUsage.inputTokens + (lastUsage.cacheReadTokens ?? 0) + (lastUsage.cacheCreationTokens ?? 0)
         if (measured > 0) observedPromptTokens = measured
       }
-      if (lastUsage === undefined) {
-        usageComplete = false
-        reasoningUsageComplete = false
-      } else if (lastUsage.reasoningTokens === undefined) {
-        reasoningUsageComplete = false
-      }
-      if (lastUsage) {
-        state.totalInputTokens += lastUsage.inputTokens
-        state.totalOutputTokens += lastUsage.outputTokens
-        state.totalCacheReadTokens += lastUsage.cacheReadTokens ?? 0
-        state.totalCacheCreationTokens += lastUsage.cacheCreationTokens ?? 0
-        inputTokens += lastUsage.inputTokens
-        outputTokens += lastUsage.outputTokens
-        cacheReadTokens += lastUsage.cacheReadTokens ?? 0
-        cacheCreationTokens += lastUsage.cacheCreationTokens ?? 0
-        reasoningTokens += lastUsage.reasoningTokens ?? 0
-        if (lastUsage.serviceTier) turnServiceTier = lastUsage.serviceTier
-      }
-
       const rawAssistantText = textParts.join('')
-      const thinkingText = thinkingParts.length ? thinkingParts.join('') : ''
-      const providerToolCalls: readonly ToolCall[] = roundToolCallMap.size ? [...roundToolCallMap.values()] : []
-
-      if (lastUsage) {
-        yield buildUsageUpdateEvent({
-          model: request.model,
-          lastUsage,
-          cumulative: { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, reasoningTokens },
-          rawAssistantText,
-          thinkingText,
-          providerToolCalls,
-          roundStartedAt,
-          roundFirstOutputAt,
-          roundFirstStreamTokenAt,
-          roundFirstContentAt,
-          roundCompletedAt,
-        })
-      }
+      const thinkingText = thinkingParts.join('')
+      const providerToolCalls: readonly ToolCall[] = [...roundToolCallMap.values()]
 
       // Some providers accept an oversized prompt (or truncate it and stop with no output) without
       // raising an error. Treat that like a reported overflow: compact once and redo the round.
@@ -1171,7 +1263,10 @@ export async function* runTurn(
 
       const deduplication = textDeduper.finish()
       for (const visible of deduplication.events) yield visible
-      const assistantText = deduplication.suppressedPrefix ? rawAssistantText.slice(deduplication.suppressedPrefix) : rawAssistantText
+      // Interrupted attempts are live-only. The journal needs the *whole* successful
+      // answer, stripping only overlap with a previously committed tool round.
+      const suppressed = interruptedText === undefined ? deduplication.suppressedPrefix : textOverlap(latestToolRoundText, rawAssistantText)
+      const assistantText = rawAssistantText.slice(suppressed)
       const { exposed: roundToolCalls, unconfigured } = partitionToolCalls(providerToolCalls, visibleTools)
       const assistant: ChatMessage = {
         role: 'assistant',
@@ -1255,6 +1350,7 @@ export async function* runTurn(
       }
       if (roundToolCalls.length > 0 || unconfigured.length === 0) consecutiveUnconfiguredOnlyRounds = 0
 
+      separateReply = !roundToolCalls.length && Boolean(rawAssistantText.trim())
       if (!roundToolCalls.length) {
         const recover = () => {
           if (!request.verifyOnStop || !rawAssistantText.trim() || signal?.aborted) return
@@ -1286,7 +1382,7 @@ export async function* runTurn(
           continue
         }
         if (steerWakeSignal?.aborted) { if (toolTurn + 1 >= turnLimit) turnLimit += 1; continue }
-        if (!rawAssistantText.trim() && (toolTurn > 0 || thinkingText.trim().length > 0) && emptyReplyNudges < MAX_EMPTY_REPLY_NUDGES) {
+        if (!persistent && !rawAssistantText.trim() && (toolTurn > 0 || thinkingText.trim().length > 0) && emptyReplyNudges < MAX_EMPTY_REPLY_NUDGES) {
           emptyReplyNudges += 1
           state.messages.push({ role: 'user', content: EMPTY_REPLY_NUDGE, origin: 'harness' })
           if (toolTurn + 1 >= turnLimit) turnLimit += 1
@@ -1338,12 +1434,23 @@ export async function* runTurn(
               mode: currentInteractionMode(state, request.interactionMode),
             })
         if (!objectiveDecision.shouldContinue) {
+          if (hookRunner?.hasHooks('on_stop') && rawAssistantText.trim() && !forceToolFreeSummary && stopHookRounds < MAX_STOP_HOOK_ROUNDS && toolTurn + 1 < maxModelTurns) {
+            const stopEffects = createHookEffects()
+            await dispatchHook(hookRunner, 'on_stop', { ...hookScope(), model: request.model, lastAssistantMessage: assistantText, stopHookActive: stopHookRounds > 0, effects: stopEffects })
+            if (signal?.aborted) { stopReason = 'aborted'; break }
+            if (stopEffects.continueWith.length && stopEffects.stop === undefined) {
+              stopHookRounds += 1
+              state.messages.push(hookFeedbackMessage('stop', stopEffects.continueWith))
+              if (toolTurn + 1 >= turnLimit) turnLimit += 1
+              continue
+            }
+          }
           yield* emitFinalSteers()
-          // A final reply with no visible text answered nothing, even if it carried thinking: end the turn
-          // as a failure instead of reporting success. This is reached only after the empty-reply nudge had
-          // its chance (thinking-only or post-tool replies are nudged first; a bare empty first reply is not).
-          // Text already shown by an earlier tool round and replayed here still counts, so this checks the
-          // raw text, not the de-duplicated remainder.
+          // A replay of already visible text counts; a truly empty reply must explain the failure.
+          if (!rawAssistantText.trim()) {
+            yield { type: 'provider_retry', cause: 'empty_reply', error: 'The model returned no visible answer or tool call.',
+              attempt: emptyReplyNudges + 1, maxAttempts: emptyReplyNudges + 1, delay: 0, final: true }
+          }
           stopReason = !rawAssistantText.trim() ? 'turn_failed'
             : objectiveDecision.reason.trim() ? 'objective_verified' : 'completed'
           break
@@ -1373,6 +1480,7 @@ export async function* runTurn(
       const asking = roundToolCalls.some(c => isUserQuestionTool(c.function.name))
       const reviewing = roundToolCalls.some(c => c.function.name === 'ExitPlanModeTool')
       const decisions: ToolDecision[] = []
+      const roundEffects = createHookEffects()
       const schemaByName = visibleTools?.length ? new Map(visibleTools.map(t => [t.function.name, t.function.parameters])) : undefined
       for (const call of roundToolCalls) {
         if (!call) continue
@@ -1386,8 +1494,10 @@ export async function* runTurn(
         }
         const toolSchema = schemaByName?.get(call.function.name)
         const repairedCall = repairToolCall(call, toolSchema)
+        const beforeEffects = createHookEffects()
         const beforeResult = await dispatchHook(hookRunner, 'before_tool_call', {
-          ...scopeIds,
+          ...hookScope(),
+          effects: beforeEffects,
           arguments: repairedCall.function.arguments,
           name: repairedCall.function.name,
           toolCallId: repairedCall.id,
@@ -1396,11 +1506,17 @@ export async function* runTurn(
           applyToolArgumentsMutation(repairedCall, hookMutation(beforeResult, repairedCall.function.arguments)),
           toolSchema,
         )
+        roundEffects.context.push(...beforeEffects.context)
+        if (beforeEffects.stop !== undefined) roundEffects.stop ??= beforeEffects.stop
+        if (beforeEffects.denial !== undefined) {
+          decisions.push({ call, detail: beforeEffects.denial, hook: true, kind: 'denied', reason: 'policy_denied' })
+          continue
+        }
         const liveMode = request.permissionModeProvider?.() ?? permissionMode
         const blockPlanDelegation = liveMode === 'plan' && request.blockPlanDelegation?.(effectiveCall.function.name) === true
         const planAcceptAll = liveMode === 'plan' && request.planAcceptAll?.() === true
         const gate = permissionGateOptions(dependencies, liveMode)
-        const permission = permissionDisposition(
+        const disposition = permissionDisposition(
           effectiveCall,
           liveMode,
           dependencies.policy,
@@ -1409,6 +1525,7 @@ export async function* runTurn(
             ? { ...gate, ...(blockPlanDelegation ? { blockPlanDelegation } : {}), ...(planAcceptAll ? { planAcceptAll } : {}) }
             : gate,
         )
+        const permission = disposition === 'allow' && beforeEffects.ask !== undefined ? 'prompt' : disposition
         if (permission === 'deny') {
           const detail = buildDenyDetail(dependencies, request, state, effectiveCall, liveMode, gate, blockPlanDelegation, planAcceptAll)
           decisions.push({ call, kind: 'denied', reason: 'policy_denied', ...(detail === undefined ? {} : { detail }) })
@@ -1417,6 +1534,7 @@ export async function* runTurn(
         if (permission === 'prompt') {
           if (
             liveMode === 'auto'
+            && beforeEffects.ask === undefined
             && dependencies.autoReviewer !== undefined
             && permissionDisposition(effectiveCall, 'accept-all', dependencies.policy, request.agentId, gate) === 'allow'
           ) {
@@ -1432,7 +1550,8 @@ export async function* runTurn(
               continue
             }
           }
-          const permissionRequest = createPermissionRequest(effectiveCall)
+          const baseRequest = createPermissionRequest(effectiveCall)
+          const permissionRequest = beforeEffects.ask === undefined ? baseRequest : { ...baseRequest, description: `${beforeEffects.ask}\n${baseRequest.description}` }
           const broker = dependencies.permissionBroker
           let revision: string | undefined
           const registered = broker?.isPending ? broker.request(permissionRequest, signal, feedback => { revision = feedback }) : undefined
@@ -1529,6 +1648,10 @@ export async function* runTurn(
             roundExecutionFailures += 1
             const failure = `Tool execution failed: ${errorMessage(outcome?.error)}`
             noProgress.ran(effectiveCall, failure, { failed: true, readOnly: false })
+            await dispatchHook(hookRunner, 'after_tool_failure', {
+              ...hookScope(), arguments: effectiveCall.function.arguments, name: effectiveCall.function.name,
+              result: errorMessage(outcome?.error), toolCallId: effectiveCall.id, effects: roundEffects,
+            })
             const result = await recordToolResult(makeToolResult(effectiveCall, failure, true, performance.now() - (outcome?.startedAt ?? 0)), effectiveCall)
             yield { type: 'tool_end', result, ...(reasoning ? { reasoning } : {}) }
             continue
@@ -1550,8 +1673,17 @@ export async function* runTurn(
             durationMs: performance.now() - outcome.startedAt,
           }
           if (hookRunner !== undefined) {
+            const failed = isStructuredToolFailure(effectiveCall.function.name, result.result)
+            if (failed) {
+              await dispatchHook(hookRunner, 'after_tool_failure', {
+                ...hookScope(), arguments: effectiveCall.function.arguments, name: effectiveCall.function.name,
+                result: result.result, toolCallId: effectiveCall.id, effects: roundEffects,
+              })
+            }
             const afterResult = await dispatchHook(hookRunner, 'after_tool_call', {
-              ...scopeIds,
+              ...hookScope(),
+              ...(failed ? { failed } : {}),
+              effects: roundEffects,
               arguments: effectiveCall.function.arguments,
               name: effectiveCall.function.name,
               result: result.result,
@@ -1585,6 +1717,12 @@ export async function* runTurn(
       }
       pendingRoundToolCalls = []
       if (signal?.aborted) { stopReason = 'aborted'; break }
+      if (roundEffects.context.length) state.messages.push(hookFeedbackMessage('tools', roundEffects.context))
+      if (roundEffects.stop !== undefined) {
+        yield { type: 'text', text: `\n[A hook ended this turn: ${roundEffects.stop}]` }
+        stopReason = 'completed'
+        break
+      }
       if (consecutiveTruncatedCallRounds >= MAX_OUTPUT_LIMIT_ESCALATIONS) {
         yield { type: 'text', text: renderIntervention({ kind: 'stop-guard', attempts: MAX_OUTPUT_LIMIT_ESCALATIONS, variant: 'output-limit-escalated' }) }
         stopReason = 'output_limit'
@@ -1645,7 +1783,7 @@ export async function* runTurn(
     const classified = classifyError(error)
     await dispatchHook(hookRunner, 'on_error', { ...scopeIds, attempt: retryDelays.length + 1, error: errorMessage(error), kind: classified.kind })
     const cancelled = signal?.aborted === true || isAbortLikeError(error)
-    yield { type: 'provider_retry', error: errorMessage(error), attempt: retryDelays.length + 1, maxAttempts: retryDelays.length + 1, delay: 0, final: true }
+    if (!cancelled || !persistent) yield { type: 'provider_retry', error: errorMessage(error), attempt: retryDelays.length + 1, maxAttempts: retryDelays.length + 1, delay: 0, final: true }
     if (cancelled) {
       stopReason = 'aborted'
     } else {
@@ -1875,11 +2013,15 @@ class ToolRoundTextDeduper {
   }
 
   private computeOverlap(): number {
-    if (!this.candidate.length) return 0
-    if (this.shortPrevious) return this.candidate.startsWith(this.tail) ? this.tail.length : 0
-    const match = longestPrefixSuffixMatch(this.candidate, this.tail)
-    return match >= MIN_PARTIAL_TEXT_OVERLAP ? match : 0
+    return textOverlap(this.tail, this.candidate)
   }
+}
+
+function textOverlap(previous: string | undefined, candidate: string): number {
+  if (!previous || !candidate) return 0
+  if (previous.length < MIN_PARTIAL_TEXT_OVERLAP) return candidate.startsWith(previous) ? previous.length : 0
+  const match = longestPrefixSuffixMatch(candidate, previous.slice(-MAX_TEXT_OVERLAP_WINDOW))
+  return match >= MIN_PARTIAL_TEXT_OVERLAP ? match : 0
 }
 
 function longestPrefixSuffixMatch(prefix: string, text: string): number {
@@ -1970,6 +2112,7 @@ function completionRequest(
     ...(request.serviceTier !== undefined ? { serviceTier: request.serviceTier } : {}),
     ...(request.querySource ? { querySource: request.querySource } : {}),
     ...(request.topP !== undefined ? { topP: request.topP } : {}),
+    ...(request.minP !== undefined ? { minP: request.minP } : {}),
     ...(request.thinking !== undefined ? { thinking: request.thinking } : {}),
   }
 }

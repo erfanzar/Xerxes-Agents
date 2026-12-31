@@ -10,6 +10,7 @@ import { dirname, join, resolve } from 'node:path'
 import { DIST_DIR, PACKAGE_DIR, readPackageVersion, REPO_ROOT, runCommand } from './buildCommon.js'
 import { buildFfmpeg, checkFfmpegTools, FFMPEG_RUNTIME_DIR, FFMPEG_TOOLS, installFfmpeg, signatureProblems } from './ffmpegBundle.js'
 import { validatePackagedVoice } from './phononToolchain.js'
+import { TINYASR_HELPER, tinyAsrProblems } from './tinyAsrToolchain.js'
 
 const productName = 'Xerxes Agents'
 const packageOutputDirectory = process.env.XERXES_DESKTOP_PACKAGE_DIR?.trim() ? resolve(process.env.XERXES_DESKTOP_PACKAGE_DIR.trim()) : DIST_DIR
@@ -64,6 +65,7 @@ async function packageDesktopMac(): Promise<void> {
   // Refuse to wrap a desktop build that silently lost the Phonon voice.
   const voiceBuild = await validatePackagedVoice(join(DIST_DIR, 'desktop'))
   if (!voiceBuild.phonon) console.warn(`Packaging a deliberate fallback-voice build: ${voiceBuild.reason}`)
+  else await requireTinyAsr(join(DIST_DIR, 'desktop'))
   // LGPL ffmpeg and ffprobe for local media, built (or reused from the cache) before the bundle is touched.
   const ffmpeg = await buildFfmpeg()
 
@@ -132,6 +134,12 @@ async function packageDesktopMac(): Promise<void> {
   console.log(`packaged ${applicationBundle}`)
 }
 
+/** Only a deliberate fallback build may lack Built-In ASR with its English and Persian models. */
+async function requireTinyAsr(directory: string): Promise<void> {
+  const problems = await tinyAsrProblems(directory)
+  if (problems.length) throw new Error(['The desktop build is missing a complete Built-In ASR. Rebuild with `bun scripts/buildDesktop.ts`.', ...problems].join('\n'))
+}
+
 /** Sign the FFmpeg tools before the bundle seal (`--deep` does not reach Resources). Hardened runtime and
  * no entitlements: they JIT nothing and load only macOS libraries, so library validation holds. */
 async function signFfmpeg(bundle: string, identity: string, timestamp: boolean): Promise<void> {
@@ -180,6 +188,8 @@ async function signForRelease(bundle: string, identity: string): Promise<void> {
   const phonon = join(bundle, 'Contents/Resources/app/xerxes-phonon')
   await validatePackagedVoice(join(bundle, 'Contents/Resources/app'), { release: true })
   await run('codesign', ['--force', '--options', 'runtime', '--timestamp', '--sign', identity, phonon])
+  await requireTinyAsr(join(bundle, 'Contents/Resources/app'))
+  await run('codesign', ['--force', '--options', 'runtime', '--timestamp', '--sign', identity, join(bundle, 'Contents/Resources/app', TINYASR_HELPER)])
   const speech = join(bundle, 'Contents/Resources/app/xerxes-speech')
   if (existsSync(speech)) await run('codesign', ['--force', '--options', 'runtime', '--timestamp', '--sign', identity, speech])
   // Notarization rejects any native library that is not signed by us.

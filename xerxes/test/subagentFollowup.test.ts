@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { stripTurnContext } from '../src/context/assembly.js'
 import { BUILTIN_AGENTS } from '../src/agents/definitions.js'
 import { createNativeSubagentHost } from '../src/daemon/subagentHost.js'
 import { DaemonSubagentEventBus } from '../src/daemon/subagentEvents.js'
@@ -29,7 +30,7 @@ test('SendMessageTool continues a completed child and serializes concurrent id/n
     const first=await f.spawn(); await f.host.managerPort.wait([first.id],5000)
     const replies=await Promise.all([f.send(first.id,'Second task'),f.send('worker','Third task')])
     expect(replies.every(r=>JSON.parse(r).id===first.id)).toBe(true); await f.host.managerPort.wait([first.id],5000); expect(f.requests).toHaveLength(3)
-    expect(f.requests.at(-1)?.messages.filter(m=>m.role==='user').map(m=>m.content)).toEqual(['First task','Second task','Third task'])
+    expect(f.requests.at(-1)?.messages.filter(m=>m.role==='user').map(m=>stripTurnContext(String(m.content)))).toEqual(['First task','Second task','Third task'])
     expect(f.host.managerPort.listHandles()).toHaveLength(1)
     expect(f.host.managerPort.listHandles()[0]).toMatchObject({id:first.id,historySessionId:first.historySessionId,status:'completed',model:'fixture-model'})
     await expect(f.send(first.id,'foreign','other-parent')).rejects.toThrow(); expect(f.requests).toHaveLength(3)
@@ -54,7 +55,7 @@ test('a follow-up after daemon recovery preserves the stable child and persisted
     expect(next.turnCoordinator.restore?.('parent',snapshots)).toBe(1)
     const replies=await Promise.all([next.managerPort.sendInput(first.id,{message:'After restart'}),next.managerPort.sendInput('worker',{message:'Another follow-up'})])
     expect(replies.map(r=>r.id)).toEqual([first.id,first.id]); await next.managerPort.wait([first.id],5000)
-    expect(f.requests.at(-1)?.messages.filter(m=>m.role==='user').map(m=>m.content)).toEqual(['First task','After restart','Another follow-up'])
+    expect(f.requests.at(-1)?.messages.filter(m=>m.role==='user').map(m=>stripTurnContext(String(m.content)))).toEqual(['First task','After restart','Another follow-up'])
     expect(next.managerPort.listHandles()[0]?.historySessionId).toBe(first.historySessionId)
   }finally{await next?.manager.shutdown(); await f.close()}
 })

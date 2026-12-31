@@ -236,7 +236,7 @@ test('subagents share one model label only for uniform running groups and retain
   expectNone(same, ['class="rsec__kind"', 'class="rsec__age"'])
   const mixed = render(createElement(SubagentsSection, { rows: [...rows, task('font', 'model-b', 'waiting')] }))
   expect(mixed).not.toContain('rsec__shared-model')
-  expectMarkupContainsAll(mixed, ['• model-b', 'needs attention'])
+  expectMarkupContainsAll(mixed, ['class="rsec__kind">model-b', 'needs attention'])
 })
 
 test('artifacts distinguish first load, disconnection and a genuinely empty result', () => {

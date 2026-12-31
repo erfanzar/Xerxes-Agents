@@ -266,7 +266,7 @@ params fall back to per-connection defaults.
 
 | Method                               | Params                                         | Result                                                         | Notes                                                                             |
 | ------------------------------------ | ---------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `initialize`                         | `{}` (impl-specific)                           | `{ ok, ... }` + emits `InitDone`                               | Handshake; sets up the connection session.                                        |
+| `initialize`                         | `{}` (impl-specific)                           | `{ ok, ... }` + emits `InitDone`                               | Handshake; sets up the connection session. `cwd_missing: true` means the thread's folder is gone (see `workspace.relocate`).                                        |
 | `prompt`                             | `{ user_input, mode?, plan_mode? }`            | `{ ok }`                                                       | Submit a user turn. Streams events back.                                          |
 | `turn.submit`                        | `{ session_key?, text, mode?, plan_mode?, images? }` | `{ ok }`                                              | Lower-level submit; `prompt` wraps this. Optional `images`: `[{ media_type, data(base64) }]` — validated (strict base64, png/jpeg/gif/webp magic-byte sniff, 10MB/image, 20MB/turn) and sent to the provider as `image_url` data-URL content parts. |
 | `turn.background`                    | `{ session_key?, text }`                       | `{ ok, task_id, session_key }`                               | Dispatch a new independent live session without changing the connection's attached session. Agent View uses this for its bottom prompt; `/background` itself is a local detach action. |
@@ -293,7 +293,7 @@ params fall back to per-connection defaults.
 | `lessons.shared.list`                | `{ project_dir: string, after_id?: string }` | `{ ok: true, repo: string \| null, lessons: SharedLessonWire[], next_after_id: string \| null }` | Session-less, concurrent; local unsigned or Hub-signed `session.read`. IDs ascending; exclusive cursor. At most 1000 lessons and 1 MiB per page. Follow `next_after_id` until null (complete). Explicit project enrollment uses `project_dir`, never the active session. |
 | `lessons.shared.apply`               | `{ project_dir: string, repo: string, lessons: SharedLessonWire[] }` | `{ ok: true, applied: number, retired: number, skipped: { id, reason }[] }` or `{ ok: false, code: 'repo_mismatch' \| 'invalid_request' \| 'disabled', error }` | Session-less, concurrent; local unsigned or Hub-signed `lessons.sync` (agent-allowed, not human-only). At most 200 lessons / 1 MiB per call. Same IDs, auto-approved imports, immutable content, retirement absorbs active. |
 | `browser.manage`                     | `{ action?, cdp_url? }`                        | `{ ok, status?, pages?, error? }`                              | `connect` attaches to an explicitly supplied, already-running Chromium CDP endpoint; `disconnect` only detaches. |
-| `slash`                              | `{ command }`                                  | `{ ok }`                                                       | Native daemon slash dispatch; unsupported commands report an explicit result. Client-side controls (`/paste`, `/queue`, `/skin`, `/statusbar`, `/voice`) additionally return `handled: boolean` — see below. |
+| `slash`                              | `{ command, quiet? }`                          | `{ ok }`                                                       | Native daemon slash dispatch; `quiet: true` leaves out the readable notification, for app pages that show the reply themselves; unsupported commands report an explicit result. `/sampling` replies `{ ok, sampling, defaults, profile? }` for the profile the chat uses, where `defaults` holds what an unset `temperature`, `top_p`, `top_k` or `min_p` means there (empty for a hosted API); `/sampling <key> default` clears one saved value. Client-side controls (`/paste`, `/queue`, `/skin`, `/statusbar`, `/voice`) additionally return `handled: boolean` — see below. |
 | `set_plan_mode`                      | `{ enabled \| plan_mode, mode? }`              | `{ ok }`                                                       | Re-emits `StatusUpdate`.                                                          |
 | `set_mode`                           | `{ mode }`                                     | `{ ok }`                                                       | Re-emits `StatusUpdate`.                                                          |
 | `permission_response`                | `{ request_id, response, option_id? }`         | `{ ok }`                                                       | `response ∈ approve \| approve_for_session \| reject` (optional `option_id` selects a specific ACP permission option). Answers `ApprovalRequest`. |
@@ -315,8 +315,8 @@ params fall back to per-connection defaults.
 | Method                  | Params                                                      | Result                                                     | Notes                                                                                                                                              |
 | ----------------------- | ----------------------------------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `outputs.list`          | `{ session_key? }`                                           | `{ ok, cwd, outputs[] }` or `{ ok: false }`                 | Every file the task wrote, by any tool or script, recorded at the end of each turn: `outputs[]` rows are `{ path, turn, size, modified_at }`, `path` relative to `cwd`, newest first. Hidden files and bytecode caches are left out; a file deleted since drops out. |
-| `artifacts.list`        | `{ session_key? }`                                           | `{ ok, artifacts[] }` or `{ ok: false, error }`             | Titled documents the agent saved for the user with `ArtifactTool` (reports, plans, specs), kept per session under `<xerxes home>/artifacts/<session id>/`. Rows are `{ id, title, kind, language?, size, created_at, updated_at, pinned, version }` without content: `kind` is `markdown`, `html`, `code` or `text`, `size` is the content's UTF-8 bytes, pinned rows first, then newest `updated_at` first. Corrupt files are skipped. |
-| `artifacts.read`        | `{ session_key?, id }`                                       | `{ ok, artifact }` or `{ ok: false, error }`                | One artifact: the `artifacts.list` row plus `content` (at most 2 MiB). An unknown session or id is `{ ok: false, error }`. |
+| `artifacts.list`        | `{ session_key? }`                                           | `{ ok, artifacts[] }` or `{ ok: false, error }`             | Titled documents saved with `ArtifactTool` under `<xerxes home>/artifacts/<session id>/`, plus read-only `agy:<filename>` documents and images from the linked Antigravity session. Rows are `{ id, title, kind, language?, size, created_at, updated_at, pinned, version }` without content: `kind` is `markdown`, `html`, `code`, `text` or `image`, `size` is the content's UTF-8 bytes, pinned rows first, then newest `updated_at` first. Corrupt files are skipped. |
+| `artifacts.read`        | `{ session_key?, id }`                                       | `{ ok, artifact }` or `{ ok: false, error }`                | One list row plus `content` (2 MiB maximum for native artifacts and Antigravity Markdown). Read-only Antigravity HTML supports up to 12 MiB, at most 15 MiB JSON-encoded; validated images up to 4 MiB are returned as data URLs. Missing, empty HTML and oversized previews return errors, never truncated HTML. |
 | `artifacts.pin`         | `{ session_key?, id, pinned }`                               | `{ ok, artifact }` or `{ ok: false, error }`                | Pin or unpin an artifact (`pinned` boolean). Returns the updated row without content; `version` and `updated_at` do not change. |
 | `artifacts.update`      | `{ session_key?, id, content, title? }`                      | `{ ok, artifact }` or `{ ok: false, error }`                | Replace an artifact's content (a person's edit from the viewer), optionally its title. Bumps `version` and `updated_at`; returns the artifact with content. Antigravity (`agy:`) artifacts are read-only and return `{ ok: false, error }`. |
 | `session.usage`         | `{ session_key? }`                                           | `{ ok, ..., models?, advisor? }` or `{ ok: false }`         | Token/telemetry totals for one session, with the resolved context limit. `models[]` and `advisor` are described under "Per-task model usage".      |
@@ -330,10 +330,11 @@ params fall back to per-connection defaults.
 | `session.delete`        | `{ session_id \| id \| key }`                                 | `{ ok, ... }`                                              | Delete a saved session; a live session is evicted first.                                                                                           |
 | `session.most_recent`   | `{ project_dir? }`                                           | `{ ok, session? }`                                         | Newest saved session in the resolved project boundary; used by resume-last.                                                                        |
 | `session.compress`      | `{ session_key? }`                                           | `{ ok, ... }`                                              | Provider-backed compaction on demand. Progress surfaces as `status_update` plus slash `notification`s, not as `compaction_begin`/`compaction_end`. |
-| `session.search`        | `{ query \| text, session_id?, limit? }`                      | `{ ok, hits, stats }`                                      | Full-text transcript search. `session_id` scopes to one transcript; `limit` defaults to 20 and must be a positive integer.                          |
+| `session.search`        | `{ query \| text, session_id?, limit? }`                      | `{ ok, results, stats }`                                   | Full-text search across every saved transcript, newest first; it stops reading once `limit` is met, so `stats` covers the transcripts read. `session_id` scopes to one transcript; `limit` defaults to 20 and must be a positive integer.                          |
 | `context_breakdown`     | `{ session_key? }`                                           | `{ ok, ... }`                                              | Per-section context accounting behind the context inspector.                                                                                       |
 | `changes.undo`          | `{ session_key?, path? }`                                    | `{ ok, ... }`                                              | Reverse recorded text edits for one exact recorded path, or all of them when `path` is empty. Not a general Git discard.                            |
 | `workspace.worktree`    | `{ session_key?, action: "create", name }`                   | `{ ok, ... }`                                              | Only `action: "create"` is supported; any other action is an explicit error.                                                                        |
+| `workspace.relocate`    | `{ from, to }` (absolute paths)                               | `{ ok, from, to, moved, warnings?: string[] }` or `{ ok: false, error }` | A project folder was renamed or moved: point every saved and open thread, the project's notes and its schedules at `to`. Refused while `from` still exists, when `to` is not a folder, and while a thread in the project is working. `moved` counts threads. Serialized; never accepted with `hub_auth`. |
 | `git.branch` | `{ session_key? }` | `{ ok, branch }` | Lightweight current Git branch name of the session cwd (`""` outside a repository or on detached HEAD). |
 | `git.status` | `{ session_key? }` | `{ ok, repository \| null, reason? }` | Source Control state of the repository containing the session cwd: branch, upstream, ahead/behind, and staged / unstaged / untracked / conflict groups (porcelain v2). `repository: null` outside a git worktree. |
 | `git.diff` | `{ session_key?, path, staged?, untracked?, commit?, orig_path? }` | `{ ok, lines, truncated }` | One file: index vs HEAD when `staged`, worktree vs index otherwise, `/dev/null` vs file when `untracked`; with `commit` (a hash), the file as that commit changed it (`orig_path` for renames). |
@@ -352,6 +353,8 @@ params fall back to per-connection defaults.
 | `terminal.run` | `{ session_key?, command, cols?, rows? }` | `{ ok, terminal_id, opened }` | A person's "Run" on a code block: types `command` (≤16 KiB, no NUL) plus Enter into one of the session's user shells that waits at its prompt, or opens a new user shell (`opened: true`). Never writes into an agent PTY or a busy shell. Not accepted from the Hub (`hub_auth`). |
 | `terminal.attach` / `terminal.detach` | `{ session_key?, terminal_id }` | `{ ok, data, running, exit_code }` / `{ ok }` | Attach replays up to 200K retained characters and subscribes this connection to `terminal_output` events in the same synchronous step (no gap, no duplicate). Subscriptions end on detach, exit, or disconnect. |
 | `terminal.resize` | `{ session_key?, terminal_id, cols, rows }` | `{ ok }` | Resizes an owned PTY (SIGWINCH to the program). |
+
+On one connection, `terminal.attach`, `terminal.control`, `terminal.detach`, `terminal.inspect`, `terminal.list`, `terminal.output` and `terminal.resize` with a `session_key` of a live session keep their own order in a separate lane, so typing never waits behind a slow request. `terminal.open`, `terminal.run`, calls without `session_key` and Hub calls stay in the connection's normal order. Await `terminal.open` before using its `terminal_id`.
 
 ### Discovery, configuration and maintenance
 
@@ -457,7 +460,7 @@ terminal turn events by that identity instead of the currently selected tab.
 | `ApprovalResponse` | `approval_response`   | `request_id, response, feedback?`                                                       |
 | `QuestionRequest`  | `question_request`    | `id, tool_call_id, questions: QuestionItem[], can_delegate?: true, requires_consent?: true, superagent_review?: 'reviewing' or 'needs_user'` — only ordinary native model questions can be delegated.                                           |
 | `QuestionResponse` | `question_response`   | `id, answers: {string: string}, answered_by?: 'superagent', auto?: true` — `auto` when the daemon answered a model question with its recommended option after nobody answered within an explicitly configured `questionAutoAnswerMs` interval. By default, even goal and scheduled turns wait for a reply or cancellation. Clients retire only the matching request and retain any others. |
-| `StatusUpdate`     | `status_update`       | `context_tokens, max_context, mcp_status, plan_mode, mode, reasoning_effort, llm_duration_ms?, ttft_ms?, tokens_per_second?, cache_hit_rate?` |
+| `StatusUpdate`     | `status_update`       | `context_tokens, max_context, mcp_status, plan_mode, mode, reasoning_effort, llm_duration_ms?, ttft_ms?, tokens_per_second?, cache_hit_rate?, cwd_missing?` |
 | `AgentPresetSelected` | `agent_preset_selected` | `session_id, agent_preset`                                                           |
 | `Notification`     | `notification`        | `id, category, type, severity, title, body, payload`                                    |
 | `PlanDisplay`      | `plan_display` *(bridge only)* | `content, file_path?`                                                                   |
@@ -948,14 +951,28 @@ counts rather than parent-only tokens.
 
 `/hooks [list]` returns `{ok, inspection}` for the active session's loaded shell
 hook runner. Inspection contains workspace, workspaceTrusted, loadedAt, sources,
-errors, hooks (event, command, matcher, timeoutMs, blocking), and recent
+errors, hooks (event, command, matcher, timeoutMs, blocking, and agentEvent for
+hooks in Claude Code's format), and recent
 execution results (event, one-based hookIndex, status, at, durationMs). Recent
 results optionally include failureKind (`timeout`, `exit`, or `execution`) and
 exitCode for a nonzero exit. These fields do not contain error output. Recent
 results are bounded to 100 per cached workspace runner, are not persisted,
 and contain no hook input/output. Unmatched hooks are omitted. It is read-only
 and reflects cached configuration. Unsupported host runners return an explicit
-unavailable result. The TUI command forwards through native slash without
+unavailable result. `/hooks reload` reads the configuration again for every
+workspace. `/hooks available` returns `{ok, choices:{source,file,hooks,saved}}`:
+the hooks Xerxes found by itself (what installed skills declare in `hooks/hooks.json`,
+`hooks.json` or `hooks:` in `SKILL.md`, what their installers wrote into an app's settings in
+the user's home, and the user's own in Claude Code) and those in `<XERXES_HOME>/hooks.json`, each with
+`id,event,matcher,command,timeoutSeconds?,added,problem?`. `added` means it runs in
+Xerxes. Rows in `hooks` also have `origin` (`skill` with `skill`, or `claude-code`),
+`whenUsed` when the hook runs only in chats that use the skill, and
+`state`: `on`, `off`, `other-app` (it reports the chat as another app's, so it needs an
+explicit add), `offered` (a separate `XERXES_HOME` or `XERXES_AUTO_HOOKS=0` takes nothing
+over by itself) or `unsupported`. `/hooks add <id>…` turns hooks on and `/hooks remove
+<id>` turns one off; what is off is kept in `<XERXES_HOME>/hooks-off.json` and survives
+skill updates. Both reload and return the new `choices`. An ID is a hash of the hook, so a
+changed hook needs a fresh list. Hooks of a project are never turned on this way. The TUI command forwards through native slash without
 replacing the transcript or changing workspace trust.
 
 `agent.settings.options` accepts optional `provider_profile` and `model` and
@@ -1571,7 +1588,165 @@ Namespaced calls use ordinary tool schemas, events, permissions and errors; no
 new tool-execution RPC bypass is introduced. Reconnect invalidates old-client
 handlers instead of silently redirecting them. The CLI owns MCP shutdown cleanup.
 
+### Darius Immortals
+
+Only a private, native Desktop `initialize` reply can advertise `factory_supported: true`
+and return `factory_run` for a saved build. No project, process, or agent handles are sent.
+`factory.run({session_key, session_id, proof, action, ...})` requires this exact local socket,
+the active session and a fresh `\0factory.run` proof supplied by Electron main. It is not a
+Hub, external-runtime, or remote-workspace API. The reply is `{ok:false,error}` or, for
+an individual job, `{ok:true,run}`. Workspace actions use the same proof and binding:
+
+- `board` returns `{ok:true,board,truncated}` with up to 100 recent private jobs from
+  this workspace. Each row has job and session IDs, private title, stage, status, revision,
+  timestamps, safe progress text, check/review counts, repairs and, where available,
+  dependency ID, workflow version, issue categories and usage. No requests, patches,
+  previews, commands, worker output or integration handles. Listing cannot resume a job.
+- `insights` returns `{ok:true,insights:{preferences,proposals}}` for the latest 50 distinct
+  jobs. At least two affected jobs are needed for a suggestion. `preference` takes a
+  **project** `revision` and `change`: `{kind:'concurrency',value:1|2}` (default 2),
+  `{kind:'adopt'|'dismiss',recipe,proposalId}` or `{kind:'rollback',recipe}`. Recipes
+  `earlyPreflight` and `fullReview` start off. Success returns the updated insights;
+  stale revisions or proposals require a refresh. Changes never rewrite a job's recipe.
+
+`factory.names({proof})` returns `{ok:true,names}`, private job titles by session ID for the 200 most
+recent jobs in every project. It needs a fresh `\0factory.names` proof from Electron main on a local
+socket, but no open build, so the Desktop thread list can name jobs after a restart. Shared session
+lists keep the generic title `Darius Immortals`.
+
+- `draft` takes plain `text`, optional turn `images` and optional `window:'open'` (explicit
+  opt-in only; otherwise standard) in a new Code thread. Read-only
+  scouting and planning produce success and failure `cases` and a brief. No worker can edit until `start` supplies the
+  reviewed `brief` with `outcome`, `scope`, optional `constraints` (defaults to empty) and
+  1–24 `{description,command}` checks. Commands are at most 2,048 characters. Simple quoted
+  arguments and focused test filters are supported; checks must have distinct approved argv,
+  run in the offline sandbox (15 minutes per command), and produce actual host receipts.
+  The host issues each approved command itself; no model decides whether it runs.
+- `brief.edits` is an optional list of up to 40 exact project-relative files that are normally
+  locked (existing tests, manifests and runner settings) and that this build may change.
+  Repository control, credentials and agent instructions can never be listed. Before the owner
+  sees a brief, an independent read-only `critic` looks for contradictions, missing behavior and
+  checks that prove nothing. The planner corrects the brief once; what is left for the owner is
+  returned as `run.concerns` (up to 12 strings) and never blocks `start`.
+- `draft` and new checkouts need a Git project opened at its main folder with at least one commit.
+- A usable but invalid planner response is returned as an editable `proposal`, never an
+  executable `brief`. `start` still validates the whole submitted brief. `continue` on a
+  ready proposal retries just the planner. A missing result blocks the brief with
+  `continuation:'plan'` and, if only one worker is missing, `retryWorker:'scout'|'planner'`.
+  Retries and pause/resume keep valid peer work; a revision starts fresh. An unavailable
+  runner can return a ready brief with `problemCheck` (zero-based index into its checks).
+- Optional `run.progress` is a per-stage snapshot keyed by `scout`, `planner`, `critic`,
+  `builder`, `verifier`, `code`, `security`, `ui`, `ux` or `final`. Entries contain `state` (`active`,
+  `done`, `needsEdit`, `failed`), `event` (`started`, `responding`, `waiting`, `retrying`,
+  `tool`, `result`, `toolError`, `denied`, `finished`), coordinator event time `at` in epoch
+  milliseconds, `actions` (dispatched known tool calls, not successes) and optionally a
+  known `tool` name. Polling does not advance the clock. No tool arguments, results,
+  reasoning or provider messages are included in progress. Older jobs may omit it.
+- The planner may supply a private `run.title` in the same response as the brief. This
+  redacted plain-text label (up to 60 characters) falls back to a safe outcome summary
+  when possible, stays stable across revisions, and may be absent on older checkpoints.
+  Never publish the label, request or brief in metadata, session lists or broadcasts.
+  New builds use the public placeholder `Darius Immortals` unless manually named.
+- Poll `status` while `queued`, `running` or `applying`. Other job operations after draft include `id` and
+  `revision`; `pause` and `stop` also accept prior progress revisions of the same active run.
+  `resume` continues a paused job with its remaining budget. Losing the Desktop connection
+  pauses a job with `interrupted:true` instead of failing it. No work runs until a newly
+  authorized window sends `resume`, which Desktop does when that thread opens. Pending
+  approvals are cancelled and asked again, never replayed. A daemon restart does the same. An
+  interrupted check runs again, because checks see the project read-only. An interrupted Apply
+  still blocks, because its outcome is unknown. `discuss` asks a read-only question (`text`); `revise`
+  takes feedback (`text`, optionally with the owner's unsaved `brief`) and returns to a new brief.
+  It works on a ready brief, a blocked job and a ready handoff. A completed handoff needs explicit
+  `apply` with `reviewId` and `destinationState`; both must still match. No automatic replay.
+- Actions that start or continue work fail before any model call when the thread's project
+  folder no longer exists. `stop`, `inspect`, `editChecks` and `status` still work.
+- `start` and budget/repair `continue` accept `window`: `standard` (30 minutes, 100 model
+  calls, 2 repairs), `extended` (120 minutes, 400 calls, 8 repairs), or `open` (no Darius
+  time, call or repair cap; provider costs may continue). Omission keeps the chosen window.
+  This does not relax enclosing budgets, command timeouts, permissions, isolated checks or
+  manual Start and Apply. Only explicit `continue` with `continuation:'budget'|'repair'`
+  renews an exhausted build window; `plan`, `build`, `verify` and `review` retries do not renew it.
+  Every blocked job before Apply carries a `continuation`. Refused tools, early stops, connection
+  losses, malformed answers, failed or timed-out checks and reviewer findings are handled inside
+  the job. An open window stops by itself only when the same problem returns 12 times in a row,
+  or after 15 rounds of review objections or 40 repairs since the owner last acted.
+- A blocked job that needs the owner has `ask`: `{kind:'files',files}` (the builder needs locked
+  files), `{kind:'localAccess'}` (a check needs local ports or Metal), `{kind:'preview'}` (the
+  required rendered preview is impossible) or `{kind:'decision'}` (only the owner can choose;
+  `message` is the question). `continue` with `allow:true` grants exactly what a files, localAccess
+  or preview ask names, and is refused otherwise. `continue` with `text` (at most 4,000 characters)
+  answers or redirects the build; the first question from a review (never a security one, at most three per build) is settled by the
+  builder and listed in `run.settled` instead of blocking; answers are kept in `run.decisions` and given to the builder and
+  reviewers. The job continues in the same checkout and keeps valid evidence.
+- `rebuild` is for a blocked or stopped job after the brief. It copies the owner's current files
+  to a fresh checkout, carries the finished patch over when it still applies, and verifies and
+  reviews everything again. Owner edits during a build are handled the same way without a request,
+  up to three times; then, or after an Apply that no longer fits, the job blocks with `stale:true`.
+  `repairs` is cumulative across windows, reopened checks and revised briefs. Board review
+  counts belong to the current patch only. Review retries keep evidence only for the identical
+  verified patch; any other patch is verified again from the first check. `editChecks` reopens a stopped or blocked
+  pre-handoff brief in the same checkout without starting work. A new `start` is required.
+- `start` can also specify `waitingFor` (a different job ID before checkout), `fullReview`,
+  `render` and `localAccess` (booleans). `localAccess` lets this job's checks use loopback
+  ports and compile Metal shaders; other network access stays blocked. It is recorded as
+  `workflow.localAccess:true`. Without it, a check refused such access asks for it
+  with `ask` instead of starting a repair. Checks read the installed Rust, Node, Python, Go and
+  Swift toolchains and package caches, never their credentials. Installed project dependencies are
+  copied into the checkout, and compiler output is kept in a private temporary cache per job. The
+  final checks never use a cache the builder wrote to. A dependency must be applied before the fresh checkout and
+  does not occupy a build slot. Missing, stopped, ambiguous or circular dependencies block.
+  Jobs wait in workspace order; Apply is serialized and rechecks the destination. `overlaps`
+  warns only about paths in the job's own patch. A restored queue requires explicit `resume`.
+- `baseline` lists `{command,exitCode,excerpt}` for the approved checks run once on the untouched
+  checkout, before the builder starts. `summary` is the builder's own redacted account, never proof.
+  Failed evidence can carry a `note` explaining a timeout (exit code 124) or a run without tests.
+- `workflow` records version, model, route binding, budget window, review minimum and
+  preview policy. `rounds` keep bounded, patch-bound check excerpts and independent
+  verdicts. Code is required; interface work adds UI and UX, sensitive work adds Security.
+  Full review requires all four. Every check must pass before review. Specialists settle
+  before one combined repair or a separate final decision. A changed patch needs new proof.
+  `rendered`, when requested, is an isolated static HTML layout result (passed, failed
+  or unavailable), with a bounded 1280 × 900 PNG on success, never proof of interaction.
+  Missing required evidence blocks handoff. Legacy handoffs do not gain synthetic verdicts.
+- `replay` requires `confirm:true` for each pair. With the original request, brief, cases,
+  workflow and owned Git snapshot available, compare runner detection before approval on
+  two disposable checkouts under one 30-second budget. No model, project check, setup,
+  saved approvals or integration is invoked. The optional `comparison` records per-side
+  completion, elapsed time and flagged check indexes; tokens and cost are null. Never
+  score a partial pair. A failed replay replaces any prior comparison with a bounded
+  `replayError`, not a new job verdict or conversation. `stop` during comparison
+  cancels only the pair, not the job.
+- During a build, `diff` can be a sample of the actual isolated changes. An empty string
+  means an inspection found no changes; absence is unknown. On an older stopped run with
+  a checkout and no snapshot, `inspect` reads the owned checkout and saves that result without
+  resuming or granting Apply. Only a verified handoff can be applied. Text patches within the
+  worktree's 1 MiB Git output bound are reviewed in consecutive parts; every part must pass.
+- `run` includes `id`, `sessionId`, `revision`, `request`, `model`, `stage` (brief, build,
+  verify, review, handoff), `status` (queued, running, ready, paused, blocked, stopped, applying,
+  applied), `updatedAt`, `message`, `activity`, `repairs`, `conversation`, and `evidence`
+  (check, exit code and bounded output). Optional `brief`, `workspaceId`, `diff`, static
+  `preview`, `review`, `reviewId`, and `destinationState` appear as they become available.
+  Ordinary approval and question events go directly to the initiating window; only its
+  live owner can answer. A lost grant interrupts active work. A restored checkpoint never
+  automatically starts model calls, verification or integration.
+
 ### MCP settings host
+
+`mcp.connectors({action, session_key?, id?, readonly?, key?, client_id?, proof})` is for the main frame of an
+authenticated private native Desktop chat only. Electron main adds a single-use `\0mcp.connectors`
+proof on the physical local socket. `status` lists saved, pending and failed connections; `connect`
+and `reconnect` take a catalog `id`, optional supported `readonly` and, for key providers only,
+`key`. A provider that needs the user's own app (Slack) takes that app's public `client_id` on `connect`;
+`reconnect` reuses the saved one unless another is given. `cancel` aborts that socket's pending action; `disconnect` removes a saved connection by ID.
+Poll `status` during `pending`. Replies are `{ok:false,error}` or `{ok:true,connections:[{id,installed,
+state,tools,readonly?,stage?,error?}]}`; `tools` lists discovered names, and state is `pending`, `connected`,
+`disconnected`, `expired`, `disabled` or `failed`. Only pending rows carry an optional `stage`: `preparing`,
+`consent` (browser open), `exchange`, `discovery` or `saving` (commit started; no longer cancellable).
+Errors are safe display strings. Never return credentials,
+accept arbitrary endpoints, or forward these servers to external ACP. The host restores saved connections
+after private Desktop initialization, not on catalog reads. `connected` requires successful tool discovery
+with at least one usable tool. The initiating socket and session must remain eligible during setup and
+private tool use; a resumed lease does not restore that authority. Normal tool permissions apply on the next turn.
 
 `mcp.google({action, session_key?, service?, client_id?, client_secret?, proof})` is local macOS Desktop only.
 Electron main adds a single-use owner proof bound to `\0mcp.google` on the physical local socket.
@@ -2085,11 +2260,18 @@ retained history remains inspectable in the panel and /runs.
 `set_model` accepts optional `provider_profile`, validated with the model before
 mutating the session. The picker sends one request instead of provider_select
 followed by set_model. Session metadata persists provider_profile (name only,
-never credentials). Runtime routing resolves that profile for each turn and
+never credentials). `remember: true` keeps the choice, with `session_only: true` too, as the
+owner's last picked model without changing the active provider. A new chat opened by
+`initialize` with `last_model: true` starts on it, with that profile's saved thinking level,
+unless its agent names a model of its own. Choosing an active provider or its model afterwards
+replaces the remembered pick. Calls carrying `hub_auth` are never remembered. Runtime routing resolves that profile for each turn and
 inherited child. Ambiguous legacy routes fail with a request to use /model.
 
 `slash.exec` also exposes local extension management: `skills search <query>`,
-`skills browse`, `skills install <directory-or-SKILL.md>`, `plugins install
+`skills browse`, `skills install <directory-or-SKILL.md>`, `skills catalog`
+(`{ok,catalog:[{name,title,description,category,repo,license,url,files,bytes,installed}]}`),
+`skills add <name>` (downloads a listed skill from its pinned commit and returns
+`{ok,name,path}`), `plugins install
 <module.ts>`, and `plugins enable|disable <name-or-path>`. Host availability,
 validation and import errors are returned explicitly. Plugin management is an
 injected daemon host capability; the production CLI supplies it.
@@ -2125,11 +2307,17 @@ Provider requests emit `status_update` with `kind: "provider_wait"` before
 waiting for output and `kind: "provider_ready"` when output begins or that
 attempt ends. These activity events do not replace usage or session metadata.
 
-Network recovery uses `status_update` with `kind: "network_retry"` and text
-`Retrying connection…`. It remains visible across provider attempts until
-`provider_ready` or turn completion. These recoverable failures do not append
-error messages to the transcript. Retries have capped backoff but no attempt
-limit; cancellation still ends the turn. TLS verification remains enabled.
+Model request recovery uses `status_update` with `kind: "network_retry"`,
+one-based `attempt`, `delay` in milliseconds and optional `cause` (`empty_reply`,
+`connection`, `timeout`, `interrupted`, `unavailable` or `rate_limit`). Clients
+derive countdown copy from these fields, not free-form provider diagnostics.
+For classified retries keep the visible draft: repeated text is suppressed in the
+stream, so the next delta can be just a suffix. Without `cause`, show `Retrying
+connection…` and use the legacy draft reset. Clear the status on `provider_ready`,
+turn end, cancellation or disconnect. It is not a transcript message.
+Eligible foreground native turns retry recoverable requests without a default
+attempt limit; explicit network caps, safety and budget limits still apply.
+Backoff is capped, Stop interrupts the wait and TLS verification stays enabled.
 
 The `complete` RPC accepts optional `path_prefix` for directory browsing.
 Unlike mention completion, this is a literal path prefix (spaces are preserved),
@@ -3316,7 +3504,8 @@ files for `--image` on new and resumed turns and removes them after the turn.
   isolated from Xerxes's native bundled skills and daemon commands. Returns
   `connected: false` with empty arrays when native Xerxes is active.
 - `acp.connect` `{ session_id?, session_key?, agent_id, cwd?, command?, args?, mode_id?, resume_session_id?, fresh? }`
-  → `{ ok: true, binding: AcpSessionBinding }` or `{ ok: false, error: string, install_hint?: string }`.
+  → `{ ok: true, binding: AcpSessionBinding }` or `{ ok: false, error: string, code?: "project-missing", install_hint?: string }`.
+  `project-missing` means the folder to start in is gone, not the agent (see `workspace.relocate`).
   Passing `agent_id: "xerxes"` disconnects any active external agent and
   returns the native Xerxes binding. When `resume_session_id` is supplied (or a
   reopened session's `session.metadata.acp_binding` matches `agent_id` + `cwd`

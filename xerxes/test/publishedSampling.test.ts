@@ -8,7 +8,7 @@ import { runtimeConnection } from '../src/daemon/runtimeConnection.js'
 import { OpenAiCompatibleClient, type CompletionRequest, type LlmDelta } from '../src/llms/client.js'
 import { modelCard } from '../src/llms/modelCards.js'
 import type { ProviderName } from '../src/llms/providerRegistry.js'
-import { DEFAULT_TEMPERATURE, DEFAULT_TOP_K, nativeSamplingDefaults, publishedSamplingProfile } from '../src/llms/samplingDefaults.js'
+import { DEFAULT_MIN_P, DEFAULT_TEMPERATURE, DEFAULT_TOP_K, DEFAULT_TOP_P, nativeSamplingDefaults, publishedSamplingProfile } from '../src/llms/samplingDefaults.js'
 
 async function payloadFor(request: Omit<CompletionRequest, 'messages'>, providerName: ProviderName = 'custom') {
   let payload: Record<string, unknown> | undefined
@@ -40,8 +40,8 @@ test('Bonsai 2 ids map to the profile Prism publishes for their size', () => {
 })
 
 test('native defaults apply to local engines only and step aside for a published profile', () => {
-  expect(nativeSamplingDefaults('gpt-4o-mini', { baseUrl: 'http://127.0.0.1:1234/v1' })).toEqual({ temperature: DEFAULT_TEMPERATURE, top_k: DEFAULT_TOP_K })
-  expect(nativeSamplingDefaults(undefined, { provider: 'ollama' })).toEqual({ temperature: DEFAULT_TEMPERATURE, top_k: DEFAULT_TOP_K })
+  expect(nativeSamplingDefaults('gpt-4o-mini', { baseUrl: 'http://127.0.0.1:1234/v1' })).toEqual({ temperature: DEFAULT_TEMPERATURE, top_p: DEFAULT_TOP_P, top_k: DEFAULT_TOP_K, min_p: DEFAULT_MIN_P })
+  expect(nativeSamplingDefaults(undefined, { provider: 'ollama' })).toEqual({ temperature: DEFAULT_TEMPERATURE, top_p: DEFAULT_TOP_P, top_k: DEFAULT_TOP_K, min_p: DEFAULT_MIN_P })
   expect(nativeSamplingDefaults('gpt-4o-mini')).toEqual({})
   expect(nativeSamplingDefaults('ternary-bonsai-2-27b-mlx')).toEqual({})
 })
@@ -74,12 +74,33 @@ test('thinking off reaches Bonsai as its chat-template switch, with the non-thin
   expect(await payloadFor({ model: 'qwen3-27b', thinking: { effort: 'off' } })).not.toHaveProperty('chat_template_kwargs')
 })
 
-test('other models on a custom endpoint still get no non-standard sampling fields', async () => {
-  const payload = await payloadFor({ model: 'qwen3-27b', topK: 64, minP: 0.05, repetitionPenalty: 1.1 })
-  expect(payload).not.toHaveProperty('top_k')
-  expect(payload).not.toHaveProperty('min_p')
-  expect(payload).not.toHaveProperty('repetition_penalty')
-  expect(payload).not.toHaveProperty('repeat_penalty')
+test('a local engine gets the whole sampling of any model, and only what was set', async () => {
+  expect(await payloadFor({ model: 'qwen3-27b', topK: 64, minP: 0, repetitionPenalty: 1.1 })).toMatchObject({ top_k: 64, min_p: 0, repetition_penalty: 1.1 })
+  const bare = await payloadFor({ model: 'qwen3-27b' })
+  for (const key of ['top_k', 'min_p', 'repetition_penalty', 'repeat_penalty']) expect(bare).not.toHaveProperty(key)
+})
+
+test('a strict local proxy that refuses the extra fields is asked again without them, and remembered', async () => {
+  const sent: Record<string, unknown>[] = []
+  let status = 400, message = "Unknown parameter: 'top_k'"
+  const client = new OpenAiCompatibleClient({
+    providerName: 'custom', apiKey: 'k', baseUrl: 'http://127.0.0.1:4999/v1',
+    fetchImplementation: async (_i, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>; sent.push(body)
+      return 'top_k' in body ? Response.json({ error: { message } }, { status }) : Response.json({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] })
+    },
+  })
+  const ask = (model: string) => client.complete({ model, messages: [{ role: 'user', content: 'Hello' }], topK: 64, minP: 0, topP: 0.95 })
+  expect((await ask('strict')).content).toBe('ok')
+  expect((await ask('strict')).content).toBe('ok')
+  expect(sent.map(body => 'top_k' in body)).toEqual([true, false, false])
+  expect(sent[1]).toMatchObject({ top_p: 0.95 })
+  // Any other refusal is reported once, with its message.
+  message = 'context length exceeded'
+  await expect(ask('other')).rejects.toThrow('context length exceeded')
+  status = 500; message = 'top_k crashed'
+  await expect(ask('other')).rejects.toThrow('top_k crashed')
+  expect(sent).toHaveLength(5)
 })
 
 test('the CLI connection leaves Bonsai sampling unset unless someone set it', () => {
@@ -88,7 +109,7 @@ test('the CLI connection leaves Bonsai sampling unset unless someone set it', ()
   expect(bonsai?.temperature).toBeUndefined()
   expect(bonsai?.topK).toBeUndefined()
   expect(runtimeConnection(cfg({ model: 'ternary-bonsai-2-27b-mlx', temperature: 0.8, top_k: 30 }), undefined)).toMatchObject({ temperature: 0.8, topK: 30 })
-  expect(runtimeConnection(cfg({ model: 'gpt-4o-mini', base_url: 'http://127.0.0.1:1234/v1' }), undefined)).toMatchObject({ temperature: DEFAULT_TEMPERATURE, topK: DEFAULT_TOP_K })
+  expect(runtimeConnection(cfg({ model: 'gpt-4o-mini', base_url: 'http://127.0.0.1:1234/v1' }), undefined)).toMatchObject({ temperature: DEFAULT_TEMPERATURE, topP: DEFAULT_TOP_P, topK: DEFAULT_TOP_K, minP: DEFAULT_MIN_P })
 })
 
 test("Bonsai 2 27B gets Prism's output ceiling only when nothing else states one", () => {

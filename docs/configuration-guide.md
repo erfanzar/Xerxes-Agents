@@ -283,6 +283,12 @@ Kokoro. No voice provider key is needed.
 Mac builds use Cargo to compile the locked Rust helper in
 `xerxes/native/phonon`. Signed releases include the helper and its license
 notices. Developers without Cargo can still build with the fallback voice.
+The Built-In ASR dictation helper in `xerxes/native/tinyasr` builds the same way.
+Its engine is an unmodified copy of Telegram's TinyASR source, checked against
+`SHA256SUMS` at build time. The first Mac build also downloads the English and
+Persian models and the language detector (75 MB) from Hugging Face, checks them
+against fixed checksums and keeps them in `node_modules/.cache/xerxes-asr-models`.
+They ship inside the app. A build without Cargo has no Built-In ASR option.
 To switch the speaker, change `PHONON_VOICE` in
 `xerxes/src/desktop/main/phononManifest.ts` and rebuild. Only the selected
 embedding downloads.
@@ -598,6 +604,21 @@ runtime log. Set `XERXES_CLAUDE_CODE_AUTOUPDATE=0` to turn this off. `XERXES_AUT
 stops the install of a missing CLI but still lets an installed one update. The Codex provider needs no
 CLI: Xerxes calls the ChatGPT backend directly and only reads the Codex CLI's saved sign-in.
 
+### When a model stops responding
+
+In a private, interactive native chat, Xerxes retries the current model request if the provider
+returns no answer or tool call, drops the stream, times out, or reports a temporary outage or
+rate limit. Desktop and the terminal show the reason, attempt number and next retry time.
+The wait doubles from one second to 30 seconds; a provider's retry hint can extend it. Press
+**Stop** to cancel during the wait, or send a steer to change direction immediately.
+
+There is no default attempt limit for these retries. Providers can bill for repeated requests,
+including empty replies. The retry keeps completed tool results and discards incomplete calls;
+it does not restart the turn. An explicit `runtime.provider_network.max_network_retries` or
+`XERXES_PROVIDER_MAX_NETWORK_RETRIES` (0–100) still limits connection retries, not empty replies.
+Authentication errors, refusals, safety checks and exhausted budgets still stop the turn.
+Background jobs, shared chats, delegated agents and external runtimes do not opt into this loop.
+
 ## Private, Hybrid and Cloud
 
 How new tasks run. The desktop app sets it under **Models & Providers**, and asks for it on first
@@ -669,6 +690,22 @@ or a unix socket, or when its `data_trust` says so; anything else is cloud.
     "agent_intelligence": { "default": "balanced",
       "balanced": { "model": "ternary-bonsai-2-27b", "provider_profile": "bonsai-local" } } } }
   ```
+
+### Prompt caching on local servers
+
+A local OpenAI-compatible server can reuse only the part of a prompt that matches an earlier one from the start. Xerxes
+keeps that part stable:
+
+- **Date and git status** go in a chat's first message, not in the system prompt. Chats in the same folder can then share
+  the cached system prompt and tool definitions. The snapshot is saved with the message, so a resumed chat sends the
+  same text again. If the day has changed, the next message says so. The snapshot is taken again only if summarizing
+  or rewinding removed the first message.
+- **Tools loaded mid-chat** are announced after the search result, and the request's `tools` list stays as it was. This
+  happens only when the server's `/v1/models` entry for the model has `"supports_dynamic_tools": true`. Such a server
+  must accept `{"role": "system", "tools": [...]}` between other messages, and must treat those tools as declared.
+
+Without `supports_dynamic_tools`, a loaded tool is added to `tools`. The model can call it, but the server has to read
+the conversation again.
 
 ## local-model and the local cascade
 
@@ -796,8 +833,15 @@ With either engine:
     engines name it differently.
   - A value set in runtime settings, the profile's `sampling` block, `/sampling`, or a request's
     extra body wins. `/sampling` lists the profile's values, and `/sampling reset` returns to them.
-  - Other models keep Xerxes's defaults (temperature 0.6, top_k 64), and a custom endpoint still
-    gets no `top_k`, `min_p` or repetition penalty for them.
+  - Every other model on this computer or your network gets Xerxes's defaults: temperature 0.2,
+    top_p 0.9, top_k 20 and min_p off. They stay close to the model's top choice so that engines
+    with speculative decoding (MTP, DFlash) keep more of their drafted tokens. Raise the temperature
+    for more varied writing. If a local proxy refuses `top_k`, `min_p` or a repetition penalty,
+    Xerxes sends the request again without them.
+  - Hosted services keep their own defaults unless you set a value.
+  - Change the values in **Settings › Models & providers › Sampling**, or with
+    `/sampling temperature 0.6`. They are saved with the provider profile the chat uses and start
+    with the next message. **Restore defaults**, or `/sampling temperature default`, clears them.
 - **OpenAI output budget:** OpenAI API and local OpenAI-compatible routes (`openai`, `custom`,
   `lmstudio`, `ollama`) default to **32,768 output tokens**. Use `/sampling max_tokens 32768`
   to choose a positive cap, or `/sampling max_tokens -1` for no user-set cap. With `-1`, a known
@@ -1398,8 +1442,68 @@ and compaction events. User hooks run in that workspace; trusted project hooks
 come from that project's configuration rather than the daemon startup project.
 Workspace hook loading still requires `XERXES_ALLOW_WORKSPACE_CONFIG=1`, `true`,
 `yes`, or `on` (case-insensitive words). Partial word matches do not enable it.
-Hook runners are cached for up to 32 workspace paths. Restart the daemon to
-reliably reload changed hook configuration across all cached workspaces.
+Hook runners are cached for up to 32 workspace paths. Run `/hooks reload` after
+editing a file to read the configuration again for every workspace.
+
+Helper agents and swarm workers follow the same hooks as the chat.
+
+### Hooks that run by themselves
+
+You do not have to set hooks up. Xerxes turns on, within a few seconds and without a restart:
+
+- the hooks an installed skill declares, in `hooks/hooks.json` or `hooks.json` in its folder.
+  Skills are read from `~/.xerxes/skills`, `~/.agents/skills` and `~/.claude/skills`.
+  Hooks under `hooks:` in a `SKILL.md` run only in chats that use the skill;
+- the hooks a skill's installer wrote into the settings of any app in your home folder
+  (`~/.<app>/hooks.json` or `settings.json`), while that skill is installed;
+- your own hooks in `~/.claude/settings.json`. A hook that is in both places runs once.
+  One that reports the chat as another app's, such as `--agent claude`, stays off until
+  you turn it on.
+
+Open **Plugins → Hooks** in the desktop app to see what runs and turn a hook off or on,
+or use `/hooks available`, `/hooks add <id>` and `/hooks remove <id>`. What you turn off
+is kept in `~/.xerxes/hooks-off.json` and stays off after updates. `XERXES_AUTO_HOOKS=0`
+turns all of this off. With a separate `XERXES_HOME` only skills in that folder count.
+Hooks of a project never start this way: they need a trusted workspace, see below.
+Skills that Xerxes writes itself cannot have hooks.
+
+### Hook format
+
+Xerxes runs hooks written for Claude Code, with the same JSON on stdin and the
+same answers: exit code 2, or a JSON object on stdout. Put your own in `~/.xerxes/hooks.json`:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      { "matcher": "Edit|Write", "hooks": [{ "type": "command", "command": "./check.sh", "timeout": 10 }] }
+    ]
+  }
+}
+```
+
+| Event | Runs | What it can do |
+| --- | --- | --- |
+| `PreToolUse` | Before a tool runs | Refuse the call, ask you first, or change its input. If the hook fails or times out, the tool does not run. |
+| `PostToolUse`, `PostToolUseFailure` | After a tool runs or fails | Tell the agent what to fix |
+| `UserPromptSubmit` | When you send a message | Add context or block the message |
+| `Stop` | When the agent finishes | Send it back to work, at most 8 times in a turn |
+| `SessionStart`, `SessionEnd` | When a chat opens or closes | `SessionStart` can add context to the first turn |
+| `SubagentStart`, `SubagentStop` | When a helper agent starts or finishes | Same as `UserPromptSubmit` context and `Stop` |
+| `PreCompact` | Before a chat is summarized | Observe |
+
+Matchers accept Claude Code tool names (`Edit`, `Write`, `Bash`) and Xerxes names
+(`FileEditTool`). A patch that changes several files counts as one edit per file.
+The input has no `transcript_path`, because Xerxes stores chats in another format.
+A hook can make Xerxes stricter, never more permissive: `"permissionDecision": "allow"`
+does not skip an approval. Only `command` hooks run. Other types, unknown events
+and the `if` condition are reported by `/hooks` and do not stop the other hooks.
+
+Hooks are read from `config.{yaml,yml,json}` and `hooks.{yaml,yml,json}` in
+`~/.xerxes`. In a trusted workspace, `xerxes.{yaml,yml,json}`,
+`.xerxes/hooks.{yaml,yml,json}`, `.claude/settings.json` and
+`.claude/settings.local.json` are added. The flat format with `timeout_ms` works
+as before.
 
 Native shell hook deadlines include output collection. On POSIX systems hooks
 run in a separate process group: the deadline sends SIGTERM, then SIGKILL after
@@ -1497,8 +1601,8 @@ their already-consumed evidence is not retried automatically.
 Use `/hooks` or `/hooks list` to inspect shell hooks for the active session's
 workspace. It shows loaded source paths, configuration errors, workspace trust,
 event, matcher, timeout and whether a hook can deny an operation. Inspection
-uses the runtime's cached configuration, not a fresh file preview; restart the
-daemon after editing hook configuration. Untrusted workspace hooks remain
+uses the runtime's cached configuration, not a fresh file preview; run
+`/hooks reload` after editing hook configuration. Untrusted workspace hooks remain
 unloaded. Inspection does not run commands. Hosts without the native shell-hook
 factory report that inspection is unavailable. `/hooks` shows the latest 20
 execution outcomes from a bounded history of 100 per cached workspace runner:
@@ -1609,7 +1713,7 @@ Monitor usage is also checkpointed into the reaction mailbox before the run-hist
 
 `/hooks preview <event> [tool-name]` previews loaded hooks in execution order without running their commands or changing trust. For example, `/hooks preview PreToolUse ReadFile` shows which permission hooks match `ReadFile`, which are skipped by their tool-name matcher, and each timeout. Native lifecycle names such as `on_turn_end` also work. Event aliases use the same resolution as hook configuration. Omit the tool name to test against an empty tool name.
 
-This is a selection dry run, not a sandboxed execution test: it cannot predict a hook's output, mutation, success, or permission verdict. The preview uses the current cached configuration, reports its sources and errors, and never enables untrusted workspace hooks. Restart to load configuration edits.
+This is a selection dry run, not a sandboxed execution test: it cannot predict a hook's output, mutation, success, or permission verdict. The preview uses the current cached configuration, reports its sources and errors, and never enables untrusted workspace hooks. Run `/hooks reload` to load configuration edits.
 
 `/hooks failures` shows failures and permission denials from retained hook history, newest first. Use `/hooks failures PreToolUse` (or a native lifecycle event) to filter it. Execution failures retain their timeout/exit/execution classification, exit code where known, and duration; permission denials are listed separately because a policy decision is not an execution failure. Successful and unmatched hooks are excluded. Configuration errors remain visible.
 
@@ -1957,7 +2061,20 @@ Instructions are capped at 100,000 characters; the response reports truncation
 and points to the source file. Declared requirements are not proof that the
 current session can execute them. Undiscovered or rejected skills return an error;
 inspection does not bypass workspace trust. Use `/skill <name>` to activate a
-skill deliberately. Installation and remote skill search remain separate features.
+skill deliberately.
+
+### Install popular skills
+
+The **Plugins** page in the desktop app lists 100 skills from public GitHub
+repositories. **Install** adds one for every project, under `~/.xerxes/skills`.
+In a terminal, use `/skills catalog` and `/skills add <name>`. Each file is pinned
+to a commit and checked against its Git hash, and the skill goes through the same
+safety scan as `/skills install`. The skills are written by other people: read one
+on GitHub before you rely on it. Local-only mode blocks the download.
+
+Xerxes also finds global skills that other installers put in `~/.agents/skills`
+and `~/.claude/skills`. If a skill of the same name exists in Xerxes, that one is
+used. A custom `XERXES_HOME` does not read these two folders.
 
 `/skills diagnostics` refreshes discovery and reports rejected or shadowed sources,
 parse failures, discovery limits and fallback names. Each entry includes its
@@ -2030,6 +2147,38 @@ working server intact. A missing file opens an empty editor and is created on th
 first successful save. Project-only entries cannot be edited here. A leftover
 `.settings-lock` requires checking that its writer is no longer active before
 recovery; it is not automatically stolen.
+
+### Connect a service in Plugins
+
+Open **Plugins** in the top bar of a private, local Xerxes Desktop chat. Search for **Linear**,
+open its details, optionally select **Read-only access**, then choose **Connect**. Approve access
+in your browser and return to Plugins. You don't need a server URL, headers or a Linear API key.
+Xerxes sends its name and logo with the request; whether the approval page shows the logo is up to
+the service.
+Wait for **Connected** and a list of tools, then ask in the same chat, “Which Linear issues are
+blocking my current cycle?” Normal tool permissions still apply.
+
+**Slack** needs a one-time setup, because it only accepts apps created in your own workspace. Open its
+details and choose **Create the Slack app**; Slack opens with everything filled in. Create the app, copy
+its **Client ID** from **Basic Information › App Credentials** into Xerxes, then choose **Connect** and
+approve access in your browser. The Client ID is public, not a password, and teammates in the same
+workspace can use it too. Some workspaces need an admin to approve the app. Xerxes asks only to
+search and read what you can see in Slack, not to post. Sign-in uses port 41183 on your computer.
+
+You can browse without signing in. Each listing shows whether it uses browser sign-in, an API
+key or no sign-in. Enter keys only in the connector's form, never in chat. Google services keep
+their separate local macOS setup. Skills, local plugins and custom MCP servers are also available
+here. A custom server with the same name takes precedence; connecting never overwrites it.
+
+Hosted credentials live in the system credential store, bound to the connector and its exact
+endpoint. `connectors.json` in the Xerxes home records the server name, transport and endpoint,
+not credentials. Hosted tools are not forwarded to external agents or shared with remote sessions.
+They require network access, so they are unavailable in fully local mode.
+
+If the browser never returns, choose **Cancel sign-in** and try again. For expired access,
+choose **Reconnect**. If discovery finds no tools, check your account permissions before retrying.
+**Disconnect** removes the saved local connection and its tools. To revoke access at the provider,
+use its account settings.
 
 ### Manage MCP servers in Desktop
 

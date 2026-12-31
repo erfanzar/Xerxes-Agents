@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 
 import { BUILTIN_AGENTS, subagentCatalogForAgent, type AgentDefinition } from '../agents/definitions.js'
+import { sessionStartText } from '../context/sessionStart.js'
 import { runGit as runSafeGit } from '../core/git.js'
 import { asRecord, optionalString } from '../core/parse.js'
 import { xerxesSubdirFor } from '../core/paths.js'
@@ -37,6 +38,8 @@ export interface BootstrapHost {
 export interface BootstrapOptions {
   readonly baseSystemPrompt?: string; readonly commands?: Readonly<Record<string, EntryHandler | undefined>>; readonly cwd?: string
   readonly extraContext?: string; readonly skills?: string; readonly host?: BootstrapHost; readonly includeGitInfo?: boolean
+  /** Git state the caller already collected; saves asking git again. */
+  readonly gitInfo?: string
   readonly includeXerxesMd?: boolean; readonly model?: string; readonly subagents?: readonly BootstrapPromptSubagent[]; readonly tools?: readonly unknown[]
 }
 
@@ -74,6 +77,11 @@ export class BootstrapResult {
     this.systemPrompt = options.systemPrompt
   }
 
+  /** Date and git state for the first user message. They differ per chat, so they stay out of `systemPrompt`. */
+  get sessionStart(): string { return sessionStartText(this.context.date ?? '', this.boundedGitInfo) }
+
+  get boundedGitInfo(): string { return boundedGitContext(this.context.git_info ?? '') }
+
   get ok(): boolean { return !this.stages.some(s => s.status === 'failed') }
 
   asMarkdown(): string {
@@ -103,7 +111,7 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
   const [gitRes, mdRes, wsRes] = await Promise.all([
     (async () => {
       const started = host.monotonicNow()
-      const value = includeGitInfo ? await optionalContext(() => host.gitInfo(cwd)) : ''
+      const value = includeGitInfo ? options.gitInfo ?? await optionalContext(() => host.gitInfo(cwd)) : ''
       return { value, stage: stageFromElapsed(host, 'git_info', value ? 'ok' : 'skipped', value ? value.slice(0, 80) : includeGitInfo ? 'Not a git repository' : 'Disabled', started) }
     })(),
     (async () => {
@@ -218,14 +226,11 @@ export function buildBootstrapSystemPrompt(
   if (baseSystemPrompt !== undefined) sections.splice(0, sections.length, baseSystemPrompt, '', '# Safety floor', AUTHORITY_RULE, IRREVERSIBLE_RULE)
   sections.push(
     '', '# Environment',
-    `- Date: ${context.date ?? ''}`,
     `- CWD: ${context.cwd ?? ''}${context.git_info === undefined ? '' : context.git_info ? ' (git repository)' : ' (not a git repository)'}`,
     `- Platform: ${context.platform ?? ''}`, `- Model: ${context.model ?? ''}`,
   )
-  if (context.git_info) {
-    sections.push('', '# Git (snapshot from session start; it does not update as you work)', boundedBootstrapContext(context.git_info, 'Git context', MAX_BOOTSTRAP_GIT_CONTEXT_BYTES))
-    if (toolNames.has('exec_command')) sections.push('Run git status before stating what is changed or committed.')
-  }
+  // The date and git state go in the first user message (sessionStart.ts): here they would give every chat a different prefix.
+  if (context.git_info && toolNames.has('exec_command')) sections.push('- Run git status before stating what is changed or committed.')
   if (context.xerxes_md) sections.push('', '# Project Context', boundedBootstrapContext(context.xerxes_md, 'project instructions', MAX_BOOTSTRAP_INSTRUCTIONS_BYTES))
   if (context.project_agent_workspace) sections.push('', boundedBootstrapContext(context.project_agent_workspace, 'project agent workspace', MAX_BOOTSTRAP_PROJECT_WORKSPACE_BYTES))
   if (context.skills && (has('SkillTool') || has('ToolSearchTool'))) {
@@ -329,6 +334,7 @@ export async function findProjectInstructionFiles(
   return found.filter((f): f is ProjectInstructionFile => f !== undefined)
 }
 
+export const boundedGitContext = (git: string): string => git ? boundedBootstrapContext(git, 'Git context', MAX_BOOTSTRAP_GIT_CONTEXT_BYTES) : ''
 const boundedBootstrapContext = (content: string, label: string, max: number): string => clipBootstrapContext(scanContextContent(content, label), max, label)
 
 export function clipBootstrapContext(content: string, maximum: number, label: string): string {

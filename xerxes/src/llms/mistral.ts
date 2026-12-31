@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { ConfigurationError, ProviderError } from '../core/errors.js'
+import { ConfigurationError, ProviderError, StreamTruncatedError } from '../core/errors.js'
 import { asRecord, finiteNumber } from '../core/parse.js'
 import { messageText } from '../types/messages.js'
 import type { ToolCall } from '../types/toolCalls.js'
@@ -178,7 +178,7 @@ export class MistralClient implements LlmClient {
       Accept: stream ? 'text/event-stream' : 'application/json',
       Authorization: `Bearer ${this.apiKey}`,
       'Content-Type': 'application/json',
-      'User-Agent': 'xerxes-agents/0.10.8',
+      'User-Agent': 'xerxes-agents/1.0.0',
       ...(this.promptCaching && request.sessionId ? { 'x-affinity': request.sessionId } : {}),
     }
     const response = await this.fetchImplementation(`${this.baseUrl}/v1/chat/completions`, {
@@ -210,11 +210,12 @@ export class MistralClient implements LlmClient {
 
   async *stream(request: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
     const response = await this.post(request, true, signal)
-    if (!response.body) throw new ProviderError('mistral', 'stream response returned no body')
+    if (!response.body) throw new StreamTruncatedError('mistral', 'stream response returned no body')
     const pending = new Map<number, { arguments: string; id: string; name: string }>()
     let usage: TokenUsage | undefined, finishReason: string | undefined
-    for await (const data of internalSseData(response.body)) {
-      if (data === '[DONE]') break
+    let done = false
+    for await (const data of internalSseData(response.body, signal)) {
+      if (data === '[DONE]') { done = true; break }
       let event: MistralStreamEvent
       try { event = JSON.parse(data) as MistralStreamEvent } catch { throw new ProviderError('mistral', 'stream produced a malformed SSE event') }
       if (!Array.isArray(event.choices)) throw new ProviderError('mistral', 'Invalid Mistral streaming event')
@@ -236,6 +237,7 @@ export class MistralClient implements LlmClient {
         else pending.set(idx, { id: c.id && c.id !== 'null' ? c.id : deriveMistralToolCallId(`toolcall:${idx}`, 0), name: c.function?.name ?? '', arguments: argDelta })
       }
     }
+    if (!done && !finishReason) throw new StreamTruncatedError('mistral', 'stream ended before a finish reason or [DONE]')
     if (pending.size) {
       yield { toolCalls: [...pending.values()].map(c => {
         const parse = finalToolArguments(c.arguments)

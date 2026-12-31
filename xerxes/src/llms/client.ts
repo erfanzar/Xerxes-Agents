@@ -47,7 +47,7 @@ import {
 } from './providerRegistry.js'
 import { DEFAULT_RADIUS_GATEWAY } from './radiusGateway.js'
 import { isGradedEffort } from './reasoningLevels.js'
-import { DEFAULT_TEMPERATURE, publishedSampling, publishedSamplingProfile } from './samplingDefaults.js'
+import { DEFAULT_TEMPERATURE, isLocalSamplingEndpoint, publishedSampling, publishedSamplingProfile } from './samplingDefaults.js'
 import { argumentsErrorField, finalToolArguments } from './streamingJson.js'
 import { GoogleVertexClient } from './vertex.js'
 
@@ -316,15 +316,25 @@ export class OpenAiCompatibleClient implements LlmClient {
     catch { return undefined }
   }
 
+  private async post(request: CompletionRequest, stream: boolean, signal?: AbortSignal): Promise<Response> {
+    const send = async () => this.fetchImplementation(resolveEndpoint(this.baseUrl, /\/chat\/completions\/?$/i, 'chat/completions'), {
+      method: 'POST',
+      headers: await resolveHeaders(this.providerName, this.apiKey, stream ? 'text/event-stream' : 'application/json', this.resolveAuthHeaders, signal, request),
+      body: JSON.stringify(openAiCompatiblePayload(request, this.providerName, stream, this.baseUrl)),
+      ...(signal ? { signal } : {}),
+    })
+    const response = await send()
+    if ((response.status !== 400 && response.status !== 422) || !sendsLocalSampling(this.baseUrl, request)) return response
+    // A strict proxy on this machine may refuse fields outside OpenAI's own list. Remember that and ask again without them.
+    const body = await response.text()
+    if (/\b(?:top_k|min_p|repetition_penalty)\b/.test(body)) { strictLocalRoutes.add(localRoute(this.baseUrl, request)); return send() }
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
+  }
+
   async complete(request: CompletionRequest, signal?: AbortSignal): Promise<LlmCompletion> {
     const mapped = wireToolNames(request, this.providerName)
     request = mapped.request
-    const response = await this.fetchImplementation(resolveEndpoint(this.baseUrl, /\/chat\/completions\/?$/i, 'chat/completions'), {
-      method: 'POST',
-      headers: await resolveHeaders(this.providerName, this.apiKey, 'application/json', this.resolveAuthHeaders, signal, request),
-      body: JSON.stringify(openAiCompatiblePayload(request, this.providerName, false, this.baseUrl)),
-      ...(signal ? { signal } : {}),
-    })
+    const response = await this.post(request, false, signal)
     if (!response.ok) {
       throw openAiHttpError(this.providerName, `completion request failed (${response.status}): ${httpErrorBody(await response.text())}`, response, this.ambientKeyHint, request.model)
     }
@@ -350,23 +360,18 @@ export class OpenAiCompatibleClient implements LlmClient {
   async *stream(request: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
     const mapped = wireToolNames(request, this.providerName)
     request = mapped.request
-    const response = await this.fetchImplementation(resolveEndpoint(this.baseUrl, /\/chat\/completions\/?$/i, 'chat/completions'), {
-      method: 'POST',
-      headers: await resolveHeaders(this.providerName, this.apiKey, 'text/event-stream', this.resolveAuthHeaders, signal, request),
-      body: JSON.stringify(openAiCompatiblePayload(request, this.providerName, true, this.baseUrl)),
-      ...(signal ? { signal } : {}),
-    })
+    const response = await this.post(request, true, signal)
     if (!response.ok) {
       throw openAiHttpError(this.providerName, `stream request failed (${response.status}): ${httpErrorBody(await response.text())}`, response, this.ambientKeyHint, request.model)
     }
-    if (!response.body) throw new ProviderError(this.providerName, 'stream request returned no response body')
+    if (!response.body) throw new StreamTruncatedError(this.providerName, 'stream request returned no response body')
 
     const grammarProperties = createGrammarToolInputProperties(request.tools, supportsOpenAiGrammarTools(this.providerName, request.model))
     const pendingToolCalls = new Map<number, PendingToolCall>()
     let emittedToolCalls = false
     let terminal = false
     let frames = 0
-    for await (const data of sseData(response.body)) {
+    for await (const data of sseData(response.body, signal, this.providerName)) {
       frames += 1
       if (data === '[DONE]') { terminal = true; break }
       const chunk = parseJsonObject(data, this.providerName)
@@ -498,8 +503,8 @@ export class ResponsesApiClient implements LlmClient {
       }
       throw openAiHttpError(this.providerName, `Responses API stream request failed (${response.status}): ${httpErrorBody(body)}`, response, this.ambientKeyHint, request.model)
     }
-    if (!response.body) throw new ProviderError(this.providerName, 'Responses API stream returned no response body')
-    yield* translateResponsesSse(response.body, this.providerName, request)
+    if (!response.body) throw new StreamTruncatedError(this.providerName, 'Responses API stream returned no response body')
+    yield* translateResponsesSse(response.body, this.providerName, request, signal)
   }
 
   private async *streamCodex(request: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
@@ -624,8 +629,8 @@ export class ResponsesApiClient implements LlmClient {
         )
       }
     }
-    if (!response.body) throw new ProviderError(this.providerName, 'Responses API stream returned no response body')
-    yield* translateResponsesSse(response.body, this.providerName, request)
+    if (!response.body) throw new StreamTruncatedError(this.providerName, 'Responses API stream returned no response body')
+    yield* translateResponsesSse(response.body, this.providerName, request, signal)
   }
 }
 
@@ -634,10 +639,10 @@ const loadResponsesApi = () => responsesApiMod ??= import('../streaming/response
 let codexWsMod: Promise<typeof import('../streaming/codexWebSocket.js')> | undefined
 const loadCodexWs = () => codexWsMod ??= import('../streaming/codexWebSocket.js')
 
-async function* translateResponsesSse(body: ReadableStream<Uint8Array>, providerName: ProviderName, request: CompletionRequest): AsyncGenerator<LlmDelta> {
+async function* translateResponsesSse(body: ReadableStream<Uint8Array>, providerName: ProviderName, request: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
   const { ResponsesEventTranslator } = await loadResponsesApi()
   const translator = new ResponsesEventTranslator(createGrammarToolInputProperties(request.tools, supportsOpenAiGrammarTools(providerName, request.model)))
-  for await (const data of sseData(body)) {
+  for await (const data of sseData(body, signal)) {
     if (data === '[DONE]') break
     for (const delta of translator.translate(parseJsonObject(data, providerName))) yield delta
   }
@@ -1336,16 +1341,22 @@ function withKimiDeferredToolMessages(
 ): Record<string, unknown>[] {
   const output: Record<string, unknown>[] = []
   const loaded = new Set<string>()
+  let pending: Record<string, unknown>[] = []
+  // Announced after the whole run of results, so parallel calls keep their results together.
+  const announce = (): void => { if (pending.length) output.push({ role: 'system', tools: pending }); pending = [] }
   for (const [i, m] of messages.entries()) {
+    if (m.role !== 'tool') announce()
     const wire = converted[i]
     if (wire !== undefined) output.push(wire as unknown as Record<string, unknown>)
     if (m.role !== 'tool') continue
-    const names = (m.added_tool_names ?? []).filter(n => deferred.has(n) && !loaded.has(n))
-    if (!names.length) continue
-    for (const n of names) loaded.add(n)
-    const tools = names.map(n => deferred.get(n)).filter((t): t is ToolDefinition => t !== undefined).map(t => completionsToolDefinition(t, grammarSupport))
-    if (tools.length) output.push({ role: 'system', tools })
+    for (const n of m.added_tool_names ?? []) {
+      const tool = loaded.has(n) ? undefined : deferred.get(n)
+      if (!tool) continue
+      loaded.add(n)
+      pending.push(completionsToolDefinition(tool, grammarSupport))
+    }
   }
+  announce()
   return output
 }
 
@@ -1370,7 +1381,7 @@ function withoutImages(messages: readonly object[]): object[] {
 function openAiCompatiblePayload(request: CompletionRequest, providerName: ProviderName, stream: boolean, baseUrl: string): Record<string, unknown> {
   const grammarSupport = supportsOpenAiGrammarTools(providerName, request.model)
   const grammarProperties = createGrammarToolInputProperties(request.tools, grammarSupport)
-  const kimiDeferred = completionsDeferredToolsMode(providerName, request.model) === 'kimi'
+  const kimiDeferred = completionsDeferredToolsMode(providerName, request.model, baseUrl) === 'kimi'
   const deferredSplit = splitDeferredTools(request.tools, request.messages, kimiDeferred)
   const baseMessages = openAiMessagesForProvider(request.messages, providerName, grammarProperties)
   const model = providerModel(request.model, providerName)
@@ -1384,7 +1395,7 @@ function openAiCompatiblePayload(request: CompletionRequest, providerName: Provi
     payload.messages = withCacheBreakpoints(payload.messages as Record<string, unknown>[])
   }
   if (providerName === 'openai' && request.sessionId) payload.prompt_cache_key = providerCacheKey(request.sessionId)
-  addSampling(payload, request, providerName)
+  addSampling(payload, request, providerName, baseUrl)
   if (request.tools?.length) {
     const wireTools = kimiDeferred ? deferredSplit.immediate : request.tools
     if (wireTools.length) payload.tools = wireTools.map(t => completionsToolDefinition(t, grammarSupport))
@@ -1447,7 +1458,13 @@ function addResponsesSampling(payload: Record<string, unknown>, request: Complet
   }
 }
 
-function addSampling(payload: Record<string, unknown>, request: CompletionRequest, providerName: ProviderName): void {
+const strictLocalRoutes = new Set<string>()
+const localRoute = (baseUrl: string, request: CompletionRequest): string => `${baseUrl}\n${request.model}`
+const sendsLocalSampling = (baseUrl: string, request: CompletionRequest): boolean =>
+  !publishedSamplingProfile(request.model) && isLocalSamplingEndpoint(baseUrl) && !strictLocalRoutes.has(localRoute(baseUrl, request))
+  && (request.topK !== undefined || request.minP !== undefined || request.repetitionPenalty !== undefined)
+
+function addSampling(payload: Record<string, unknown>, request: CompletionRequest, providerName: ProviderName, baseUrl: string): void {
   if (request.temperature !== undefined && supportsTemperature(providerName, request.model, request.temperature)) payload.temperature = request.temperature
   const tokenKey = isOpenAiReasoningChatModel(providerName, request.model) ? 'max_completion_tokens' : 'max_tokens'
   if (isOpenAiOutputTokenProvider(providerName)) {
@@ -1499,7 +1516,8 @@ function addSampling(payload: Record<string, unknown>, request: CompletionReques
     payload.chat_template_kwargs = { ...(typeof kwargs === 'object' && kwargs !== null && !Array.isArray(kwargs) ? kwargs as Record<string, unknown> : {}), enable_thinking: false }
   }
   if (published) { addPublishedSampling(payload, request, providerName, published); return }
-  if (providerName !== 'openrouter') return
+  // Not part of OpenAI's API, so a hosted endpoint may refuse them. Local engines read all three.
+  if (providerName !== 'openrouter' && !sendsLocalSampling(baseUrl, request)) return
   if (request.topK !== undefined) payload.top_k = request.topK
   if (request.minP !== undefined) payload.min_p = request.minP
   if (request.repetitionPenalty !== undefined) payload.repetition_penalty = request.repetitionPenalty
@@ -1712,10 +1730,11 @@ function parseJsonObject(data: string, providerName: string): Record<string, unk
   catch (error) { throw new StreamFrameError(providerName, `invalid SSE JSON: ${data.slice(0, 200)}`, error) }
 }
 
-async function* sseData(body: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<string> {
+async function* sseData(body: ReadableStream<Uint8Array>, signal?: AbortSignal, provider?: ProviderName): AsyncGenerator<string> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   const parser = new SSEParser()
+  let receivedBytes = false
   const abort = () => { void reader.cancel(signal?.reason).catch(() => undefined) }
   signal?.addEventListener('abort', abort, { once: true })
   try {
@@ -1724,9 +1743,13 @@ async function* sseData(body: ReadableStream<Uint8Array>, signal?: AbortSignal):
       const { done, value } = await reader.read()
       signal?.throwIfAborted()
       if (done) break
+      if (value.byteLength) receivedBytes = true
       parser.feed(decoder.decode(value, { stream: true }))
       for (const event of parser.drain()) yield event.data
     }
+    // A proxy can close a successful response before sending even the first
+    // byte. Distinguish that from a real non-SSE body (e.g. an HTML login page).
+    if (provider && !receivedBytes) throw new StreamTruncatedError(provider, 'stream ended before any response bytes')
     parser.feed(decoder.decode())
     parser.feed('\n\n')
     for (const event of parser.drain()) yield event.data

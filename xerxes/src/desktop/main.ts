@@ -73,7 +73,8 @@ import { SharedRemoteTunnelPool } from './main/remoteTunnelPool.js'
 import { sanitizeDesktopInheritedEnv, sanitizeTmpdirEnv } from './main/safeTmp.js'
 import { SavedHostContexts } from './main/savedHosts.js'
 import { SavedLocalContexts } from './main/savedLocal.js'
-import { SpeechModelStore, type SpeechModelState } from './main/speechModel.js'
+import { BUILT_IN_ASR, SpeechModelStore, type SpeechModelState } from './main/speechModel.js'
+import { TinyAsr } from './main/tinyAsr.js'
 import { SurfaceSession } from './main/surfaceSession.js'
 import { appleSpeechRunner, desktopDictation, renderLocalSpeech, voiceOptions } from './main/voice.js'
 import { checkSpeaker, desktopPhonon, phononHelperProblem, selectDesktopSpeech } from './main/phonon.js'
@@ -98,7 +99,7 @@ if (!process.env.XERXES_TUI_BUN_DAEMON && !process.env.XERXES_BUN_DAEMON && exis
 if (!process.env.XERXES_TUI_BUN && !process.env.XERXES_BUN && existsSync(bundledBun)) process.env.XERXES_BUN = bundledBun
 const speechPath = join(here, 'xerxes-speech'), runSpeech = appleSpeechRunner()
 const speechHelper = process.platform === 'darwin' && Number.parseInt(process.getSystemVersion(), 10) >= 26 && existsSync(speechPath) ? speechPath : null
-const speechWorker = join(here, 'speech', 'worker.js')
+const speechWorker = join(here, 'speech', 'worker.js'), tinyAsrPath = join(here, 'xerxes-tinyasr'), builtInAsr = join(here, BUILT_IN_ASR)
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'xerxes-voice', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
 const callModels = desktopVoiceModels(xerxesHome())
@@ -132,6 +133,8 @@ const activeNotifications = new Set<Electron.Notification>(), recentNotification
 const windowRoutes = new WindowRoutes<IpcMainInvokeEvent>(), registeredChannels = new Set<string>(), cleanupWindows = new Set<() => void>()
 const workspaceSurfaces = new Map<number, WorkspaceSurface>(), activeSurfaces = new Map<number, number>()
 const contextReaders = new Map<number, () => Promise<WorkspaceContext>>(), surfaceSessions = new Map<number, SurfaceSession>()
+/** Moves each open thread of a renamed project to its new folder. */
+const projectMovers = new Map<number, (from: string, to: string) => void>()
 const viewClosers = new Map<number, () => void>(), occludedSurfaces = new Set<number>(), hiddenWindows = new WeakSet<BrowserWindow>()
 const remoteTunnelPool = new SharedRemoteTunnelPool(), verifiedSshTargets = new Set<string>(), remoteProviderSetupStarted = new Set<string>()
 const windowStates = new WindowLayoutRecorder()
@@ -163,15 +166,26 @@ const localSpeech = existsSync(speechWorker) ? new LocalSpeech({
   launch: forkSpeech(speechWorker),
   model: async () => {
     if (!await speechModel.ready()) throw new Error('Download the Parakeet speech model in Settings → Voice first.')
-    return speechModel.path
+    return speechModel.paths[0]!
   },
 }) : null
-async function speechModelAction(action: string): Promise<SpeechModelState> {
-  if (action === 'model-download') speechModel.start()
-  else if (action === 'model-cancel') await speechModel.cancel()
-  else if (action === 'model-remove') { localSpeech?.stop(); await speechModel.remove() }
+const tinyAsr = existsSync(tinyAsrPath) && existsSync(builtInAsr) ? new TinyAsr({
+  helper: tinyAsrPath, builtIn: builtInAsr, directory: join(xerxesHome(), 'speech-models'), systemLanguages: () => app.getPreferredSystemLanguages(),
+}) : null
+const tinyAsrEngine = tinyAsr ? { tinyasr: (language: string) => tinyAsr.open(language) } : {}
+async function speechModelAction(action: string, value: unknown): Promise<SpeechModelState> {
+  let model = speechModel
+  if (isRecord(value) && value.engine === 'tinyasr') {
+    if (!tinyAsr) throw new Error('This build does not include Built-In ASR.')
+    const download = tinyAsr.model(value.language)
+    if (!download) return tinyAsr.state(value.language)
+    model = download
+  }
+  if (action === 'model-download') model.start()
+  else if (action === 'model-cancel') await model.cancel()
+  else if (action === 'model-remove') { if (model === speechModel) localSpeech?.stop(); await model.remove() }
   else if (action !== 'model-state') throw new Error('Unknown speech model action')
-  return speechModel.state()
+  return model.state()
 }
 const loadWorkspace = (): string | null => loadDesktopWorkspace(workspaceFile())
 const fetchSessionLists = async (rpc: DaemonRpc) => {
@@ -298,8 +312,8 @@ function maybeNotify(win: BrowserWindow, contents: Electron.WebContents, type: s
   const decision = shouldNotify({ type, payload }, { enabled: notificationsEnabled, anyWindowFocused: win.isFocused() }, previousGoalPhase)
   if (decision) deliverNotification(win, contents, decision, stillBound, `${dedupScope}:${notificationDedupKey({ type, payload }, decision)}`)
 }
-const pickWorkspace = async (): Promise<string | null> => {
-  const res = await dialog.showOpenDialog({ title: 'Choose a workspace folder', defaultPath: homedir(), properties: ['openDirectory', 'createDirectory'] })
+const pickWorkspace = async (title = 'Choose a workspace folder', defaultPath = homedir()): Promise<string | null> => {
+  const res = await dialog.showOpenDialog({ title, message: title, defaultPath, properties: ['openDirectory', 'createDirectory'] })
   return res.canceled || !res.filePaths[0] ? null : res.filePaths[0]
 }
 const sharedWebPreferences = () => ({
@@ -578,6 +592,14 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
   if (initialWorkspace) { try { saveDesktopWorkspace(workspaceFile(), initialWorkspace) } catch (e) { console.error('Could not record the workspace in recents:', errorMessage(e)) } }
   const window = host ?? createWindow(saved), view = host ? new WebContentsView({ webPreferences: sharedWebPreferences() }) : null
   const contents = view?.webContents ?? window.webContents, id = contents.id
+  const localSiblings = () => {
+    if (remote || remoteMachine || remoteAttempt || !selectedWorkspace) return []
+    return [...surfaceSessions].filter(([other]) => {
+      if (other === id || workspaceSurfaces.get(other)?.host !== window) return false
+      const state = windowStates.get(other)?.()
+      return state?.workspace && !state.remote
+    })
+  }
 
   const stopHubShare = () => {
     if (hubShareRefresher) { activeHubShares.delete(hubShareRefresher); hubShareRefresher = null }
@@ -674,7 +696,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         return rows
       } }
     },
-    isBusy: () => Boolean(voiceCall?.owner === id || remoteAttempt || voiceRequest || liveSpeech.busy || providerForwarding?.hasActiveGrants()),
+    isBusy: () => Boolean(session.factoryStatus === 'working' || voiceCall?.owner === id || remoteAttempt || voiceRequest || liveSpeech.busy || providerForwarding?.hasActiveGrants()),
     onHostHidden: hidden => { browserTab?.setHostHidden(hidden) }, suspendBrowser: () => { browserTab?.suspend() },
   }
   workspaceSurfaces.set(id, surfaceRecord); surfaceSessions.set(id, session); activateSurface(id)
@@ -685,6 +707,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
     next?.onConnection(online => { clearTimeout(offlineTurnClearTimer); if (!online) { offlineTurnClearTimer = setTimeout(() => { surfaceRecord.hasActiveTurn = false }, REATTACH_GRACE_MS); offlineTurnClearTimer.unref?.() } })
     registerSuperagentBridge(contents, getLocalSuperagentDaemon, (t, p) => { maybeNotify(window, contents, t, p, () => workspaceSurfaces.has(id), 'local') })
     registerDaemonBridge(contents, next, (type, payload) => {
+      session.observeInteraction(type, payload)
       const eventSid = typeof payload.session_id === 'string' ? payload.session_id : ''
       const matches = !eventSid || !session.current || eventSid === session.current
       if (matches && (type === 'turn_begin' || type === 'turn_end')) surfaceRecord.hasActiveTurn = type === 'turn_begin'
@@ -696,6 +719,9 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       if (type === 'turn_end') { lastSessionsFetchedAt = 0; if (remote && providerForwarding) void followLocalProviders(providerForwarding) }
     }, (method, result) => {
       if (session.observe(method, result)) scheduleWindowSave()
+      if (method === 'session.active_list' && Array.isArray(result.sessions)) {
+        result.sessions = session.withLocalActivity(result.sessions, localSiblings().map(([, sibling]) => sibling))
+      }
       if ((method === 'initialize' || method === 'session.open') && isRecord(result)) {
         lastSessionsFetchedAt = 0
         if (isRecord(result.session)) surfaceRecord.hasActiveTurn = Boolean((typeof result.session.active_turn_id === 'string' && result.session.active_turn_id !== '') || result.session.status === 'working')
@@ -704,7 +730,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
     }, () => {
       if (contents.isDestroyed() || remoteMachine || saved?.remote || remoteAttempt || remote) throw new Error('Open Settings in a local window.')
       return settingsDaemon ??= new DaemonRpc({ projectDir: homedir(), personalDesktop: 'settings' })
-    })
+    }, action => session.beginFactoryMutation(action))
   }
   const handle = <Args extends unknown[], Result>(channel: string, handler: (event: IpcMainInvokeEvent, ...args: Args) => Result): void => {
     windowRoutes.bind(id, channel, handler)
@@ -724,6 +750,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
     daemon = next; attach(next); prev?.dispose()
     if (!window.isDestroyed() && !contents.isDestroyed()) contents.reload()
   }
+  projectMovers.set(id, (from, to) => { if (!remote && !remoteMachine && selectedWorkspace === from) useProject(to, session.current) })
   selectedWorkspace = initialWorkspace
   if (initialWorkspace) window.setTitle(`${basename(initialWorkspace)} — ${APP_NAME}`)
   attach()
@@ -849,6 +876,25 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       if (selectedWorkspace || remote) openWorkspaceView(window, picked); else useProject(picked)
       return picked
     },
+    'desktop:relocate-workspace': async (_e, from) => {
+      if (!isValidDir(from)) throw new TypeError('Invalid workspace directory')
+      if (remote || remoteMachine || !daemon) throw new Error('Move this folder on the computer it is on.')
+      const parent = dirname(from), current = daemon
+      const picked = await pickWorkspace(`Where is ${basename(from)} now?`, existsSync(parent) ? parent : homedir())
+      if (!picked) return null
+      const result = await current.call('workspace.relocate', { from, to: picked }) as { ok?: unknown; error?: unknown; to?: unknown; warnings?: unknown }
+      if (result.ok !== true || typeof result.to !== 'string') throw new Error(typeof result.error === 'string' ? result.error : 'Could not move this project')
+      const to = result.to
+      if (Array.isArray(result.warnings) && result.warnings.length && !window.isDestroyed()) {
+        await dialog.showMessageBox(window, { type: 'warning', message: `Moved to ${basename(to)}`, detail: result.warnings.join('\n') })
+      }
+      removeDesktopWorkspace(workspaceFile(), from)
+      for (const move of [...projectMovers.values()]) move(from, to)
+      // Found from the workspace menu: the thread on screen belongs to another project.
+      if (selectedWorkspace !== to) useProject(to, null)
+      return to
+    },
+    'desktop:missing-folders': (_e, dirs) => remote || remoteMachine || !Array.isArray(dirs) ? [] : dirs.slice(0, 200).filter(dir => typeof dir === 'string' && isAbsolute(dir) && !existsSync(dir)),
     'desktop:use-workspace': (_e, dir, sessionId) => {
       if (!isValidDir(dir)) throw new TypeError('Invalid workspace directory')
       if (!isValidSession(sessionId)) throw new TypeError('Invalid resume session id')
@@ -1047,18 +1093,18 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         const models = callModels.progress(), speech = phonon.progress()
         return { loaded: models.loaded + speech.loaded, total: models.total + speech.total }
       }
-      if (action === 'options') return { ...voiceOptions(process.env, Boolean(speechHelper)), parakeet: Boolean(localSpeech) }
-      if (typeof action === 'string' && action.startsWith('model-')) return speechModelAction(action)
+      if (action === 'options') return { ...voiceOptions(process.env, Boolean(speechHelper)), parakeet: Boolean(localSpeech), tinyasr: Boolean(tinyAsr) }
+      if (typeof action === 'string' && action.startsWith('model-')) return speechModelAction(action, value)
       if (typeof action === 'string' && action.startsWith('stream-')) {
         if (voiceRequest && action === 'stream-start') throw new Error('Already dictating.')
-        return liveSpeech.handle(action, value, speechHelper, localSpeech ? () => localSpeech.open() : undefined)
+        return liveSpeech.handle(action, value, speechHelper, { ...tinyAsrEngine, ...(localSpeech ? { parakeet: () => localSpeech.open() } : {}) })
       }
       if (action === 'cancel') { voiceRequest?.abort(); return true }
       if (action !== 'check' && action !== 'transcribe') throw new Error('Unknown dictation action')
       if (voiceRequest || liveSpeech.busy) throw new Error('Dictation is already transcribing')
       const controller = new AbortController(); voiceRequest = controller
       const timeout = setTimeout(() => controller.abort(), action === 'check' ? 240_000 : 120_000)
-      try { return await desktopDictation(action, value, controller.signal, process.env, speechHelper, runSpeech, localSpeech) }
+      try { return await desktopDictation(action, value, controller.signal, process.env, speechHelper, runSpeech, localSpeech, tinyAsr) }
       catch (error) { if (controller.signal.aborted) throw new Error('Voice input timed out. Check your connection and try again.'); throw error }
       finally { clearTimeout(timeout); if (voiceRequest === controller) voiceRequest = null }
     },
@@ -1215,6 +1261,12 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         return target.directory
       }
       if (existingOnly === true) {
+        if (typeof directory === 'string' && typeof sessionId === 'string') {
+          for (const [other, owner] of localSiblings()) {
+            if (!session.canReturnToFactory(owner, sessionId, directory)) continue
+            activateSurface(other); showTask(other, sessionId); return directory
+          }
+        }
         if (!remoteMachine && voiceCall?.host === window && voiceCall.owner !== id && typeof sessionId === 'string') {
           const owner = windowStates.get(voiceCall.owner)?.()
           if (owner && !owner.remote && owner.sessionId === sessionId && directory === surfaceSessions.get(voiceCall.owner)?.cwd) {
@@ -1257,7 +1309,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
     if (cleaned) return
     cleaned = true
     voiceHandoff.reset(); closeVoice()
-    occludedSurfaces.delete(id); contextReaders.delete(id); surfaceSessions.delete(id); viewClosers.delete(id); workspaceSurfaces.delete(id)
+    occludedSurfaces.delete(id); contextReaders.delete(id); surfaceSessions.delete(id); viewClosers.delete(id); projectMovers.delete(id); workspaceSurfaces.delete(id)
     if (activeSurfaces.get(window.id) === id) activeSurfaces.delete(window.id)
     if (view && !window.isDestroyed()) window.contentView.removeChildView(view)
     else if (!view && !window.isDestroyed()) {
@@ -1433,7 +1485,7 @@ void app.whenReady().then(async () => {
     .catch(e => console.warn('Could not record desktop update health:', errorMessage(e)))
   app.once('will-quit', () => {
     clearInterval(savedHostTimer); clearInterval(idleViewTimer); appUpdates.dispose(); hubCockpit.dispose(); cacheTrimmer.dispose()
-    localSpeech?.stop(); void speechModel.cancel()
+    localSpeech?.stop(); void speechModel.cancel(); void tinyAsr?.cancelDownloads()
     localSuperagentDaemon?.dispose(); localSuperagentDaemon = null; localContextDaemon?.dispose(); localContextDaemon = null
     powerMonitor.removeListener('suspend', onSystemPause); powerMonitor.removeListener('lock-screen', onLock)
     powerMonitor.removeListener('resume', onSystemResume); powerMonitor.removeListener('unlock-screen', onUnlock)

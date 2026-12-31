@@ -7,10 +7,13 @@ import type { MCPManager } from '../mcp/manager.js'
 
 const clean = (v: string, len: number) => v.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, len)
 
-export function mcpRuntimeToolName(server: string, tool: string): string {
+export function mcpRuntimeToolName(server: string, tool: string, source?: 'hosted'): string {
   const hash = new Bun.CryptoHasher('sha256').update(JSON.stringify([server, tool])).digest('hex').slice(0, 12)
-  return `mcp__${clean(server, 18)}__${clean(tool, 22)}_${hash}`
+  // A non-hex marker before the digest is unambiguous even if a manual server copies a catalog ID.
+  return `mcp__${clean(server, 18)}__${clean(tool, 22)}_${source === 'hosted' ? 'p' : ''}${hash}`
 }
+
+export const isHostedToolName = (name: string): boolean => name.startsWith('mcp__') && /_p[a-f0-9]{12}$/.test(name)
 
 export const isMcpRuntimeToolName = (name: string): boolean => name.startsWith('mcp__')
 

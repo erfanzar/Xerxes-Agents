@@ -2,9 +2,11 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { createHash } from 'node:crypto'
-import { lstat, readFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { lstat } from 'node:fs/promises'
+import { createZstdDecompress } from 'node:zlib'
 import { isCompactionSummaryMessage } from '../context/compressor.js'
-import { decodeMaybeZstdUtf8 } from '../session/zstdTranscriptCodec.js'
+import { parseTranscriptJson } from '../session/zstdTranscriptCodec.js'
 import type { DaemonSession } from './runtime.js'
 
 type Message = DaemonSession['messages'][number]
@@ -12,6 +14,8 @@ interface Stitched { readonly messages: Message[]; readonly keys: string[] }
 export interface ArchivedHistory { readonly messages: readonly Message[]; stitch(current: readonly Message[]): Message[] }
 
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024, MAX_CACHE_BYTES = 64 * 1024 * 1024, RECORD_START = '{"archived_at"'
+/** Scrolling back asks for one page after another; once that stops, the history leaves memory. */
+const KEEP_MS = 60_000, COLLECT_BYTES = 32 * 1024 * 1024
 const identity = (m: Message): string =>
   m.role === 'tool' && m.tool_call_id
     ? `tool:${m.tool_call_id}`
@@ -79,7 +83,9 @@ function stitchWindow(history: Stitched, window: readonly Message[], current: bo
 
 const lstatOrMissing = (p: string) => lstat(p).catch(err => { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw err })
 
-function parseRecord(line: string): Record<string, unknown> | undefined {
+function parseRecord(bytes: Buffer): Record<string, unknown> | undefined {
+  try { const r = parseTranscriptJson(bytes); return r && typeof r === 'object' ? r as Record<string, unknown> : undefined } catch { /* a torn append; look for the record after it */ }
+  const line = bytes.toString('utf8')
   for (let start = 0; start >= 0; start = line.indexOf(RECORD_START, start + 1)) {
     try { const r: unknown = JSON.parse(start ? line.slice(start) : line); return r && typeof r === 'object' ? r as Record<string, unknown> : undefined }
     catch { /* try next opener */ }
@@ -87,9 +93,40 @@ function parseRecord(line: string): Record<string, unknown> | undefined {
   return undefined
 }
 
+/** One line at a time, so a long archive is never in memory as a whole. */
+async function* archiveLines(path: string): AsyncGenerator<Buffer> {
+  const file = createReadStream(path), source = path.endsWith('.zst') ? file.pipe(createZstdDecompress()) : file
+  // pipe() leaves the reader waiting forever when the file itself fails.
+  if (source !== file) file.on('error', error => source.destroy(error))
+  let pending: Buffer[] = [], empty = true
+  try {
+    for await (const chunk of source as AsyncIterable<Buffer>) {
+      let from = 0
+      empty = false
+      for (let nl = chunk.indexOf(0x0a); nl >= 0; nl = chunk.indexOf(0x0a, from)) {
+        const tail = chunk.subarray(from, nl)
+        yield pending.length ? Buffer.concat([...pending, tail]) : tail
+        pending = []; from = nl + 1
+      }
+      if (from < chunk.byteLength) pending.push(chunk.subarray(from))
+    }
+    // The decompressor ends quietly on a cut-off file. A cut inside a record is reported by the parser; this is the rest.
+    if (empty && source !== file) throw new Error('Conversation archive is damaged and could not be read; the file is preserved for recovery')
+    if (pending.length) yield Buffer.concat(pending)
+  } finally { source.destroy(); file.destroy() }
+}
+
+interface ArchivePart { readonly path: string; readonly size: number; readonly stamp: string }
+interface CachedArchive { readonly stamp: string; readonly bytes: number; readonly history: Stitched; readonly retained: number | undefined }
+
 export class ArchiveHistory {
-  private cache = new Map<string, { stamp: string; bytes: number; history: Stitched; retained: number | undefined }>()
-  constructor(private readonly report: (warning: string) => void = warning => console.error(warning)) {}
+  private readonly cache = new Map<string, CachedArchive>()
+  private readonly loading = new Map<string, Promise<CachedArchive>>()
+  private expiry: ReturnType<typeof setTimeout> | undefined
+  constructor(
+    private readonly report: (warning: string) => void = warning => console.error(warning),
+    private readonly keepMs = KEEP_MS,
+  ) {}
 
   async messages(path: string | undefined, current: readonly Message[]): Promise<Message[]> {
     const archived = await this.archived(path)
@@ -98,49 +135,73 @@ export class ArchiveHistory {
 
   async archived(path: string | undefined): Promise<ArchivedHistory | undefined> {
     if (!path) return undefined
-    let resolvedPath = path, info = await lstatOrMissing(resolvedPath)
-    if (!info && !resolvedPath.endsWith('.zst')) {
-      const zstPath = `${resolvedPath}.zst`, zstInfo = await lstatOrMissing(zstPath)
-      if (zstInfo) { resolvedPath = zstPath; info = zstInfo }
+    // Compaction after the archive was compressed starts a new plain file: the compressed one is the older half.
+    const parts: ArchivePart[] = []
+    for (const candidate of path.endsWith('.zst') ? [path] : [`${path}.zst`, path]) {
+      const info = await lstatOrMissing(candidate)
+      if (!info) continue
+      if (!info.isFile()) throw new Error('Conversation archive must be a regular file')
+      parts.push({ path: candidate, size: info.size, stamp: `${info.ino}:${info.size}:${info.mtimeMs}` })
     }
-    if (!info) return undefined
-    if (!info.isFile()) throw new Error('Conversation archive must be a regular file')
-    if (info.size > MAX_ARCHIVE_BYTES) throw new Error('Conversation archive exceeds 256 MiB; export it before loading older history')
-    const stamp = `${info.ino}:${info.size}:${info.mtimeMs}`
-    let cached = this.cache.get(resolvedPath)
+    if (!parts.length) return undefined
+    const size = parts.reduce((sum, p) => sum + p.size, 0)
+    if (size > MAX_ARCHIVE_BYTES) throw new Error('Conversation archive exceeds 256 MiB; export it before loading older history')
+    const stamp = parts.map(p => p.stamp).join('|')
+    let cached = this.cache.get(path)
     if (cached?.stamp !== stamp) {
-      const history: Stitched = { messages: [], keys: [] }
-      let retained: number | undefined, skipped = 0
-      const ingest = (line: string): void => {
-        if (!line.trim()) return
-        const rec = parseRecord(line), rows = rec?.messages
-        if (!rec || !Array.isArray(rows) || rows.some(r => !r || typeof r !== 'object' || typeof (r as { role?: unknown }).role !== 'string')) { skipped += 1; return }
-        stitchWindow(history, rows as Message[], false, retained)
-        const v = rec.retained_messages
-        retained = typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined
-      }
-      if (resolvedPath.endsWith('.zst')) {
-        for (const line of decodeMaybeZstdUtf8(await readFile(resolvedPath)).split('\n')) ingest(line)
-      } else {
-        let pending = ''
-        const reader = Bun.file(resolvedPath).stream().pipeThrough(new TextDecoderStream()).getReader()
-        try {
-          for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-            pending += chunk.value
-            for (let nl = pending.indexOf('\n'); nl >= 0; nl = pending.indexOf('\n')) { ingest(pending.slice(0, nl)); pending = pending.slice(nl + 1) }
-          }
-        } finally { await reader.cancel(); reader.releaseLock() }
-      }
-      if (skipped) this.report(`Conversation archive ${resolvedPath}: skipped ${skipped} unreadable record${skipped === 1 ? '' : 's'}; the file is preserved for recovery`)
-      cached = { stamp, bytes: info.size, history, retained }
-      this.cache.delete(resolvedPath)
-      if (info.size <= MAX_CACHE_BYTES) this.cache.set(resolvedPath, cached)
-      while (this.cache.size > 2 || [...this.cache.values()].reduce((s, e) => s + e.bytes, 0) > MAX_CACHE_BYTES) this.cache.delete(this.cache.keys().next().value!)
+      const key = `${path}|${stamp}`
+      let load = this.loading.get(key)
+      if (!load) { load = this.read(path, parts, stamp).finally(() => { this.loading.delete(key) }); this.loading.set(key, load) }
+      cached = await load
     }
+    this.keep(path, cached)
     const { history, retained } = cached
     return {
       messages: history.messages,
       stitch(current) { const view: Stitched = { messages: [...history.messages], keys: [...history.keys] }; stitchWindow(view, current, true, retained); return view.messages },
     }
   }
+
+  private async read(path: string, parts: readonly ArchivePart[], stamp: string): Promise<CachedArchive> {
+    const history: Stitched = { messages: [], keys: [] }
+    // A record can sit in both files when a pass stopped between writing one and removing the other.
+    const compressed = parts.some(p => p.path.endsWith('.zst')), seen = new Set<number | bigint>()
+    let retained: number | undefined, skipped = 0, bytes = 0
+    const ingest = (line: Buffer): void => {
+      bytes += line.byteLength
+      if (line.every(byte => byte <= 0x20)) return
+      if (compressed) {
+        const digest = Bun.hash(line)
+        if (seen.has(digest)) return
+        seen.add(digest)
+      }
+      const rec = parseRecord(line), rows = rec?.messages
+      if (!rec || !Array.isArray(rows) || rows.some(r => !r || typeof r !== 'object' || typeof (r as { role?: unknown }).role !== 'string')) { skipped += 1; return }
+      stitchWindow(history, rows as Message[], false, retained)
+      const v = rec.retained_messages
+      retained = typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined
+    }
+    for (const part of parts) for await (const line of archiveLines(part.path)) ingest(line)
+    if (skipped) this.report(`Conversation archive ${path}: skipped ${skipped} unreadable record${skipped === 1 ? '' : 's'}; the file is preserved for recovery`)
+    if (bytes >= COLLECT_BYTES) Bun.gc(true)
+    return { stamp, bytes, history, retained }
+  }
+
+  /** Most recently used last. One archive over the budget may stay, alone, for as long as it is in use. */
+  private keep(path: string, entry: CachedArchive): void {
+    this.cache.delete(path)
+    this.cache.set(path, entry)
+    const total = (): number => [...this.cache.values()].reduce((sum, e) => sum + e.bytes, 0)
+    while (this.cache.size > 2 || (this.cache.size > 1 && total() > MAX_CACHE_BYTES)) this.cache.delete(this.cache.keys().next().value!)
+    clearTimeout(this.expiry)
+    this.expiry = setTimeout(() => {
+      const large = total() >= COLLECT_BYTES
+      this.cache.clear()
+      if (large) Bun.gc(true)
+    }, this.keepMs)
+    this.expiry.unref?.()
+  }
+
+  /** Archives currently held in memory. */
+  get held(): number { return this.cache.size }
 }

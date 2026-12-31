@@ -18,7 +18,7 @@ test('core configuration exposes the established enum and nested default surface
 })
 
 test('LLM configuration honors explicit credentials and environment construction remains strict', () => {
-  expect(new LLMConfig({ api_key: 'explicit-key' }, { OPENAI_API_KEY: 'environment-key' })).toMatchObject({ provider: LLMProvider.OPENAI, model: 'gpt-4', apiKey: 'explicit-key', temperature: 0.6, topK: 64, maxTokens: 32_768 })
+  expect(new LLMConfig({ api_key: 'explicit-key' }, { OPENAI_API_KEY: 'environment-key' })).toMatchObject({ provider: LLMProvider.OPENAI, model: 'gpt-4', apiKey: 'explicit-key', temperature: 0.2, topP: 0.9, topK: 20, maxTokens: 32_768 })
   const fromEnv = XerxesConfig.fromEnv({ XERXES_DEBUG: 'true', XERXES_ENVIRONMENT: 'production', XERXES_LLM_MODEL: 'gpt-4.1' })
   expect(fromEnv).toMatchObject({ debug: true, environment: EnvironmentType.PRODUCTION }); expect(fromEnv.llm.model).toBe('gpt-4.1')
   expect(() => XerxesConfig.fromFile('/tmp/xerxes-core-config.toml')).toThrow(ConfigurationError)

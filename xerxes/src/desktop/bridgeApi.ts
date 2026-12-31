@@ -227,6 +227,11 @@ export function createBridge(transport: BridgeTransport) {
       if (typeof dir !== 'string' || !isAbsolutePath(dir) || /[\x00-\x1f]/.test(dir)) return Promise.reject(new TypeError('invalid workspace dir'))
       return transport.invoke('desktop:restore-workspace', dir) as Promise<string[]>
     },
+    missingFolders: (dirs: readonly string[]): Promise<string[]> => transport.invoke('desktop:missing-folders', dirs) as Promise<string[]>,
+    relocateWorkspace(dir: unknown): Promise<string | null> {
+      if (typeof dir !== 'string' || !isAbsolutePath(dir) || /[\x00-\x1f]/.test(dir)) return Promise.reject(new TypeError('invalid workspace dir'))
+      return transport.invoke('desktop:relocate-workspace', dir) as Promise<string | null>
+    },
     openWorkspaceWindow(dir?: unknown, resumeSessionId?: unknown, options?: unknown): Promise<unknown> {
       if (dir !== undefined && (typeof dir !== 'string' || !dir || /[\x00-\x1f]/.test(dir))) return Promise.reject(new TypeError('invalid workspace dir'))
       if (!validResume(resumeSessionId)) return Promise.reject(new TypeError('invalid session identity'))

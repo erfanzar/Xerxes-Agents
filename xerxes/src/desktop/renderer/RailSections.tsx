@@ -87,9 +87,12 @@ export function ArtifactsSection({ sessionKey, sessionId, online, onTitle, onBac
   target?: { readonly id: string; readonly count: number }; initialDocument?: { readonly row: ArtifactRow; readonly content: string }; initialSource?: boolean; initialRows?: readonly ArtifactRow[]
 }): ReactElement {
   const [rows, setRows] = useState<readonly ArtifactRow[]>(initialRows ?? []), [error, setError] = useState(''), [listError, setListError] = useState(''), [loaded, setLoaded] = useState(Boolean(initialRows))
-  const { needle, setNeedle, input, clearFilter } = usePanelFilter(), [pickedId, setPickedId] = useState(initialDocument?.row.id ?? ''), [document, setDocument] = useState<{ row: ArtifactRow; content: string } | null>(initialDocument ?? null)
+  const { needle, setNeedle, input, clearFilter } = usePanelFilter(), [pickedId, setPickedId] = useState(initialDocument?.row.id ?? ''), [document, setDocument] = useState<{ row: ArtifactRow; content: string; readRetry?: number } | null>(initialDocument ?? null)
   const artifactId = target?.id ?? pickedId, open = document?.row.id === artifactId ? document : null
   const [announced, setAnnounced] = useState<{ id: string; version: number } | null>(null)
+  const [readRetry, setReadRetry] = useState(0)
+  const artifactReload = useMemo(() => online && artifactId.startsWith('agy:')
+    ? { request: () => setReadRetry(v => v + 1), revision: open?.readRetry ?? 0 } : null, [online, artifactId, open?.readRetry])
   const listedVersion = rows.find(r => r.id === artifactId)?.version, announcedVersion = announced?.id === artifactId ? announced.version : undefined
   const [source, setSource] = useState(initialSource ?? false), [outlineOpen, setOutlineOpen] = useState(false), [widgetKey, setWidgetKey] = useState(0), [reload, setReload] = useState(0)
   const [pendingDiscardAction, setPendingDiscardAction] = useState<'cancel' | 'back' | null>(null), [saving, setSaving] = useState(false), [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
@@ -147,10 +150,10 @@ export function ArtifactsSection({ sessionKey, sessionId, online, onTitle, onBac
       if (!live) return
       const art = record(res.artifact), row = artifactRowsOf([art])[0]
       if (row?.id !== artifactId) throw new Error('The requested artifact was not returned')
-      setDocument(cur => cur?.row.id === row.id && cur.row.version > row.version ? cur : { row, content: text(art.content) })
+      setDocument(cur => cur?.row.id === row.id && cur.row.version > row.version ? cur : { row, content: text(art.content), readRetry })
     }).catch(reason => { if (live) setError(desktopError(reason)) })
     return () => { live = false }
-  }, [artifactId, target?.count, sessionKey, online, listedVersion, announcedVersion])
+  }, [artifactId, target?.count, sessionKey, online, listedVersion, announcedVersion, readRetry])
 
   const isDirtyDraft = draft !== null && open !== null && draft !== open.content
   const performBack = (): void => { setPickedId(''); setDocument(null); setDraft(null); setPendingDiscardAction(null); setSource(false); setOutlineOpen(false); setWidgetKey(0); setError(''); onBack?.() }
@@ -181,7 +184,7 @@ export function ArtifactsSection({ sessionKey, sessionId, online, onTitle, onBac
               <button type="button" className="rsec__seg-btn" aria-pressed={!source} title={isHtml ? 'Show live interactive preview' : 'Show rendered document'} onClick={() => setSource(false)}>Preview</button>
               <button type="button" className="rsec__seg-btn" aria-pressed={source} title={isHtml ? 'Show HTML source' : 'Show Markdown source'} onClick={() => setSource(true)}>Source</button>
             </span>}
-            {isHtmlPreview && <button type="button" className="rsec__icon" aria-label="Reload preview" title="Reload preview" onClick={() => setWidgetKey(v => v + 1)}><T3Icon name="refresh" size={14} /></button>}
+            {isHtmlPreview && <button type="button" className="rsec__icon" aria-label="Reload preview" title="Reload preview" onClick={artifactReload?.request ?? (() => setWidgetKey(v => v + 1))}><T3Icon name="refresh" size={14} /></button>}
             <button type="button" className="rsec__icon" aria-pressed={row.pinned} disabled={!online} aria-description={row.title} aria-label={row.pinned ? 'Unpin artifact' : 'Pin artifact'} title={row.pinned ? 'Unpin' : 'Pin'} onClick={() => pin(row)}><T3Icon name={row.pinned ? 'pinOff' : 'pin'} size={14} /></button>
             {!isImage && !row.id.startsWith('agy:') && <button type="button" className="rsec__icon" aria-label="Edit artifact" title="Edit" disabled={!online} onClick={() => setDraft(open.content)}><T3Icon name="edit" size={14} /></button>}
             {!isImage && <button type="button" className="rsec__icon" data-copied={copied} aria-label={copied === 'copied' ? 'Copied' : 'Copy artifact'} title={copied === 'copied' ? 'Copied' : copied === 'failed' ? `Copy failed. Select and press ${isMacPlatform() ? '⌘C' : 'Ctrl+C'}` : 'Copy'} onClick={() => copy(open.content)}><T3Icon name={copied === 'copied' ? 'check' : copied === 'failed' ? 'alertCircle' : 'copy'} size={14} /></button>}
@@ -199,7 +202,7 @@ export function ArtifactsSection({ sessionKey, sessionId, online, onTitle, onBac
       <div className="rsec__body" ref={docBody}>
         {draft !== null ? <textarea className="rsec__editor" aria-label={`Edit ${row.title}`} value={draft} spellCheck={false} autoFocus onChange={e => { setDraft(e.target.value); if (pendingDiscardAction) setPendingDiscardAction(null) }} onKeyDown={e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save() } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); requestDiscard('cancel') } }} />
           : isImage ? <div className="rsec__image-stage"><ChatImage key={row.id} src={open.content} alt={row.title} /></div>
-          : isHtmlPreview ? <div className="rsec__widget-stage"><WidgetFrame key={`${row.id}:${row.version}:${widgetKey}`} html={open.content} title={row.title} mode="panel" artifactId={row.id} className="rsec__widget-frame" /></div>
+          : isHtmlPreview ? <div className="rsec__widget-stage"><WidgetFrame key={`${row.id}:${row.version}:${widgetKey}`} html={open.content} title={row.title} mode="panel" artifactId={row.id} className="rsec__widget-frame" {...(artifactReload ? { artifactReload } : {})} /></div>
           : source || !isMarkdown ? <pre className="rsec__source"><code>{sourceLanguage ? highlightCode(open.content, sourceLanguage) : open.content}</code></pre>
           : <article className="artdoc">
               <header className="artdoc__head">
@@ -215,7 +218,13 @@ export function ArtifactsSection({ sessionKey, sessionId, online, onTitle, onBac
       </div>
     </div>
   }
-  if (artifactId) return <div className="rsec rsec--detail"><div className="rsec__bar"><button type="button" className="rsec__icon rsec__back" aria-label="Back to artifacts" title="Back to artifacts" onClick={back}><T3Icon name="arrowLeft" size={14} /></button></div>{error ? <p className="studio-error" role="alert">{error}</p> : <p className="rsec__empty" role="status">{online ? 'Opening document…' : 'Waiting for workspace connection…'}</p>}</div>
+  if (artifactId) return <div className="rsec rsec--detail">
+    <div className="rsec__bar"><button type="button" className="rsec__icon rsec__back" aria-label="Back to artifacts" title="Back to artifacts" onClick={back}><T3Icon name="arrowLeft" size={14} /></button></div>
+    {online && error ? <div className="rsec__empty" role="alert">
+      <p className="studio-error">{error}</p>
+      <button type="button" className="rsec__text" onClick={() => setReadRetry(v => v + 1)}>Retry</button>
+    </div> : <p className="rsec__empty" role="status">{online ? 'Opening document…' : 'Waiting for workspace connection…'}</p>}
+  </div>
 
   const query = needle.trim().toLowerCase(), shown = rows.filter(r => r.title.toLowerCase().includes(query))
   return <div className="rsec">
@@ -265,7 +274,7 @@ export function SubagentsSection({ rows, onInspect, sessionKey, online, onTitle,
     const state = agentState(row.status), kind = agentKindLabel(row.agentDetails)
     return <button type="button" key={row.id} className="rsec__open rsec__row rsec__row--subagent" data-tone={state.tone} onClick={() => sessionKey !== undefined ? setOpenId(row.id) : onInspect?.(row.id)} title={kind ? row.title + ' · ' + kind : row.title}>
       <span className="rsec__agent-ico" data-tone={state.tone} aria-hidden="true">{state.tone === 'working' ? <XerxesThinkingMark size={14} active /> : <T3Icon name={state.tone === 'failed' ? 'alertCircle' : subagentRoleIcon(row)} size={14} />}</span>
-      <span className="rsec__name">{row.title}</span>{kind && (state.priority >= 2 || !sharedKind) && <span className="rsec__kind">• {kind}</span>}
+      <span className="rsec__name">{row.title}</span>{kind && (state.priority >= 2 || !sharedKind) && <span className="rsec__kind">{kind}</span>}
       {state.tone === 'done' ? <><span className="rsec__done-ico" aria-hidden="true"><T3Icon name="check" size={12} /></span><span className="sr-only">Completed</span></> : <span className={state.label === 'Working' ? 'sr-only' : 'rsec__state'} data-tone={state.tone}>{state.label.toLowerCase()}</span>}
       {row.age && <span className="rsec__age">{row.age}</span>}
     </button>

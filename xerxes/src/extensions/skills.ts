@@ -3,6 +3,7 @@
 
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -27,14 +28,14 @@ export interface Skill {
 export interface SkillDependencyLookup { hasTool(name: string): boolean }
 export type SkillDiscoveryNoteKind = 'budget-exhausted' | 'injection-blocked' | 'oversize' | 'parse-error' | 'shadowed' | 'unnamed-fallback' | 'untrusted-workspace'
 export interface SkillDiscoveryNote { readonly detail: string; readonly kind: SkillDiscoveryNoteKind; readonly name?: string; readonly path: string }
-export interface SkillDiscoveryRoot { readonly path: string; readonly autoLoadInstructions?: boolean; readonly format?: 'commands'; readonly workspace?: boolean }
+export interface SkillDiscoveryRoot { readonly path: string; readonly autoLoadInstructions?: boolean; readonly format?: 'commands'; readonly workspace?: boolean; /** Only `<path>/<skill>/SKILL.md`, not deeper folders. */ readonly shallow?: boolean }
 export type SkillDiscoveryRootInput = SkillDiscoveryRoot | string
 export interface WorkspaceSkillCandidate { readonly name: string; readonly root: string; readonly skillPath: string }
 export interface WorkspaceSkillTrust { isTrusted(candidate: WorkspaceSkillCandidate): boolean | Promise<boolean>; refresh?(): void | Promise<void> }
 export interface SkillRegistryOptions { readonly workspaceTrust?: WorkspaceSkillTrust }
 export interface SkillIndexLineFormat { readonly descriptionCharacters: number; readonly tags: boolean; readonly firstSentence?: boolean }
 export interface BundledSkillDirectoryOptions { readonly moduleDirectory?: string }
-export interface DefaultSkillDiscoveryOptions { readonly cwd?: string; readonly userSkillsDirectory?: string }
+export interface DefaultSkillDiscoveryOptions { /** Where `.agents` and `.claude` are. */ readonly homeDirectory?: string; readonly cwd?: string; readonly userSkillsDirectory?: string }
 
 export const MAX_SKILL_INDEX_BYTES = 16 * 1024
 export const MAX_SKILL_INDEX_ENTRIES = 128
@@ -64,7 +65,7 @@ const LEGACY_SKILL_ALIASES: Readonly<Record<string, string>> = Object.freeze({
 const SKILL_MODULE_DIRECTORY = dirname(fileURLToPath(import.meta.url))
 const MAX_PROMPT_RESOURCE_PATHS = 32
 const MAX_PROMPT_RESOURCE_REFERENCE_LENGTH = 512
-const RESOURCE_REFERENCE_PATTERN = /(?:^|[\s('"`])((?:assets|references|scripts|templates)[\\/][^\s'"`(){}\[\]<>]+)/gimu
+const RESOURCE_REFERENCE_PATTERN = /(?:^|[\s('"`])((?:assets|references?|scripts|templates)[\\/][^\s'"`(){}\[\]<>]+)/gimu
 const FRONTMATTER_PATTERN = /^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n?([\s\S]*)$/
 
 interface StatStamp { readonly ino: number; readonly mtimeMs: number }
@@ -338,8 +339,8 @@ async function discoverInto(
   const discovered: string[] = [], notes: SkillDiscoveryNote[] = []
   let totalBytes = 0, budgetExhausted = false
   for (const root of roots) {
-    const { path: directory, workspace = false, format, autoLoadInstructions = false } = typeof root === 'string' ? { path: root } : root
-    for await (const skillPath of skillFiles(directory, 0, format === 'commands')) {
+    const { path: directory, workspace = false, format, autoLoadInstructions = false, shallow = false } = typeof root === 'string' ? { path: root } : root
+    for await (const skillPath of skillFiles(directory, shallow ? MAX_SKILL_DISCOVERY_DEPTH - 1 : 0, format === 'commands')) {
       if (totalBytes >= MAX_SKILL_DISCOVERY_TOTAL_BYTES) {
         budgetExhausted = true
         notes.push({ kind: 'budget-exhausted', path: skillPath, detail: `discovery stopped after ${totalBytes} bytes (limit ${MAX_SKILL_DISCOVERY_TOTAL_BYTES}); this file and everything after it was not read` })
@@ -389,6 +390,8 @@ export const defaultSkillDiscoveryDirectories = (options: DefaultSkillDiscoveryO
 
 export function defaultSkillDiscoveryRoots(options: DefaultSkillDiscoveryOptions = {}): SkillDiscoveryRoot[] {
   const cwd = resolve(options.cwd ?? process.cwd()), gitRoot = gitToplevel(cwd)
+  // A separate XERXES_HOME is a separate setup, so it does not pick up the user's global skills.
+  const sharedHome = options.homeDirectory ?? (process.env.XERXES_HOME?.trim() ? undefined : homedir())
   const roots: readonly SkillDiscoveryRoot[] = [
     { path: join(cwd, '.agents', 'skills'), workspace: true },
     { path: join(cwd, 'skills'), workspace: true },
@@ -401,6 +404,8 @@ export function defaultSkillDiscoveryRoots(options: DefaultSkillDiscoveryOptions
     { path: options.userSkillsDirectory ?? join(xerxesHome(), 'skills') },
     { path: join(xerxesHome(), 'agents', 'skills') },
     { path: BUNDLED_SKILLS_DIRECTORY },
+    // Other installers put skills here. They come last: one of the same name made for Xerxes is the better one.
+    ...(sharedHome === undefined ? [] : [{ path: join(sharedHome, '.agents', 'skills'), shallow: true }, { path: join(sharedHome, '.claude', 'skills'), shallow: true }]),
   ]
   const seen = new Set<string>()
   return roots.filter(root => {

@@ -20,6 +20,8 @@ export const WidgetOpenArtifactContext = createContext<((artifactId: string) => 
 export interface WidgetFrameProps {
   readonly html: string; readonly title?: string; readonly mode?: 'inline' | 'panel'
   readonly artifactId?: string; readonly onOpenPanel?: () => void; readonly className?: string; readonly embedded?: boolean
+  /** File-backed artifacts re-read first. Restart even unchanged HTML only after the read succeeds. */
+  readonly artifactReload?: { readonly request: () => void; readonly revision: number }
   /** Local file preview. Null while declared images are being read. */
   readonly fileImages?: ReadonlyMap<string, Blob> | null
   readonly onFileReady?: () => void
@@ -244,7 +246,9 @@ export const WidgetFrame = memo(function WidgetFrame(props: WidgetFrameProps): R
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() => readDocumentTheme())
   const initialThemeRef = useRef<'dark' | 'light'>(theme)
-  const [reloadNonce, setReloadNonce] = useState(0)
+  const [localReload, setLocalReload] = useState(0)
+  const reloadNonce = props.artifactReload?.revision ?? localReload
+  const reload = props.artifactReload?.request ?? (() => setLocalReload(n => n + 1))
   const [showSource, setShowSource] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [inViewport, setInViewport] = useState(true)
@@ -344,7 +348,7 @@ export const WidgetFrame = memo(function WidgetFrame(props: WidgetFrameProps): R
           {!embedded && title && <span className="widget-frame__title" title={title}>{title}</span>}
           <span className="widget-frame__spacer" />
           <div className="widget-frame__actions">
-            <button type="button" className="widget-frame__btn" title="Reload widget" aria-label="Reload widget" onClick={() => setReloadNonce(n => n + 1)}><Icon name="retry" size={12} /><span className="widget-frame__btn-label">Reload</span></button>
+            <button type="button" className="widget-frame__btn" title="Reload widget" aria-label="Reload widget" onClick={reload}><Icon name="retry" size={12} /><span className="widget-frame__btn-label">Reload</span></button>
             <button type="button" className={`widget-frame__btn${showSource ? ' is-active' : ''}`} aria-pressed={showSource} title={showSource ? 'Show interactive preview' : 'Inspect HTML source'} onClick={() => setShowSource(v => !v)}><Icon name={showSource ? 'eye' : 'code'} size={12} /><span className="widget-frame__btn-label">{showSource ? 'Preview' : 'Source'}</span></button>
             {!embedded && openPanelHandler && <button type="button" className="widget-frame__btn" title="Open in Artifacts panel" onClick={openPanelHandler}><Icon name="half" size={12} /><span className="widget-frame__btn-label">Open in panel</span></button>}
             <button type="button" className="widget-frame__btn widget-frame__btn--icon" title="Fullscreen view" aria-label="Fullscreen view" onClick={() => setFullscreen(true)}><Icon name="expand" size={12} /></button>
@@ -373,11 +377,11 @@ export const WidgetFrame = memo(function WidgetFrame(props: WidgetFrameProps): R
                 <span className="widget-frame__title" title={frameTitle}>{frameTitle}</span>
                 <span className="widget-frame__spacer" />
                 <div className="widget-frame__actions">
-                  <button type="button" className="widget-frame__btn" title="Reload widget" onClick={() => setReloadNonce(n => n + 1)}><Icon name="retry" size={12} /><span>Reload</span></button>
+                  <button type="button" className="widget-frame__btn" title="Reload widget" onClick={reload}><Icon name="retry" size={12} /><span>Reload</span></button>
                   <button type="button" className="widget-frame__btn widget-frame__btn--icon" title="Close fullscreen (Esc)" aria-label="Close fullscreen" onClick={() => setFullscreen(false)}><Icon name="close" size={13} /></button>
                 </div>
               </header>
-              <iframe key={reloadNonce} ref={modalIframeRef} className="widget-frame__iframe widget-frame__iframe--modal" title={`${frameTitle} (fullscreen)`} sandbox="allow-scripts" src={isFile ? undefined : modalBlobUrl || undefined} srcDoc={fileDocument}
+              <iframe key={localReload} ref={modalIframeRef} className="widget-frame__iframe widget-frame__iframe--modal" title={`${frameTitle} (fullscreen)`} sandbox="allow-scripts" src={isFile ? undefined : modalBlobUrl || undefined} srcDoc={fileDocument}
                 onLoad={() => { pushImages(modalIframeRef.current); pushTheme(modalIframeRef.current, theme); pushPause(modalIframeRef.current, isPerfPaused()) }} />
             </div>
           </div>
@@ -388,7 +392,7 @@ export const WidgetFrame = memo(function WidgetFrame(props: WidgetFrameProps): R
   )
 })
 
-interface LoadedArtifactWidget { readonly title: string; readonly kind: string; readonly content: string; readonly version: number }
+interface LoadedArtifactWidget { readonly title: string; readonly kind: string; readonly content: string; readonly revision: number }
 
 function EmbedShell({ variant, embedded, artifactId, badge, title, actions, role, live, children }: {
   variant: string; embedded: boolean; artifactId: string; badge: string; title: string; actions?: ReactNode; role?: 'status' | 'alert'; live?: 'polite'; children: ReactNode
@@ -401,10 +405,19 @@ function EmbedShell({ variant, embedded, artifactId, badge, title, actions, role
   )
 }
 
-export function ArtifactWidgetEmbed(props: { readonly artifactId: string; readonly title?: string; readonly embedded?: boolean }): ReactElement {
+interface ArtifactWidgetProps { readonly artifactId: string; readonly title?: string; readonly embedded?: boolean }
+
+export function ArtifactWidgetEmbed(props: ArtifactWidgetProps): ReactElement {
+  const sessionKey = useContext(WidgetSessionContext) || store.getSnapshot().sessionKey
+  // Two threads can both own agy:chart.html. Never keep the previous iframe
+  // alive under the next thread while waiting for its daemon response.
+  return <SessionArtifactWidget key={`${sessionKey}\0${props.artifactId}`} {...props} sessionKey={sessionKey} />
+}
+
+function SessionArtifactWidget(props: ArtifactWidgetProps & { readonly sessionKey: string }): ReactElement {
   const { artifactId, title: rawTitle, embedded = false } = props
   const title = rawTitle ? decodeHtmlEntities(rawTitle) : rawTitle
-  const sessionKey = useContext(WidgetSessionContext) || store.getSnapshot().sessionKey
+  const { sessionKey } = props
   const openArtifact = useContext(WidgetOpenArtifactContext)
   const [loaded, setLoaded] = useState<LoadedArtifactWidget | null>(null)
   const [error, setError] = useState('')
@@ -432,11 +445,12 @@ export function ArtifactWidgetEmbed(props: { readonly artifactId: string; readon
       .then(result => {
         if (!live) return
         const art = record(result.artifact), content = text(art.content)
+        if (art.id !== artifactId) throw new Error('The requested artifact was not returned')
         if (!content) throw new Error('Artifact content is empty')
-        setLoaded({ title: decodeHtmlEntities(text(art.title) || title || artifactId), kind: text(art.kind) || 'html', content, version: typeof art.version === 'number' ? art.version : 1 })
+        setLoaded({ title: decodeHtmlEntities(text(art.title) || title || artifactId), kind: text(art.kind) || 'html', content, revision: reloadNonce })
         setLoading(false)
       })
-      .catch(reason => { if (live) { setError(desktopError(reason)); setLoading(false) } })
+      .catch(reason => { if (live) { setLoaded(null); setError(desktopError(reason)); setLoading(false) } })
     return () => { live = false }
   }, [artifactId, sessionKey, title, reloadNonce])
 
@@ -450,5 +464,6 @@ export function ArtifactWidgetEmbed(props: { readonly artifactId: string; readon
     </EmbedShell>
   )
   if (loaded.kind !== 'html') return <EmbedShell variant="fallback" embedded={embedded} artifactId={artifactId} badge={loaded.kind} title={title || loaded.title} actions={openBtn}><p className="widget-frame__error-text">Open in the Artifacts panel to read this {loaded.kind} document.</p></EmbedShell>
-  return <WidgetFrame html={loaded.content} title={title || loaded.title} mode="inline" artifactId={artifactId} {...(embedded ? { embedded: true } : {})} {...(openPanel ? { onOpenPanel: openPanel } : {})} />
+  return <WidgetFrame html={loaded.content} title={title || loaded.title} mode="inline" artifactId={artifactId} {...(embedded ? { embedded: true } : {})} {...(openPanel ? { onOpenPanel: openPanel } : {})}
+    {...(artifactId.startsWith('agy:') ? { artifactReload: { request: () => setReloadNonce(n => n + 1), revision: loaded.revision } } : {})} />
 }

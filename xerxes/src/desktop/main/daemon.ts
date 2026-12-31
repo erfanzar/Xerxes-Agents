@@ -87,6 +87,21 @@ export class DaemonRpc extends EventEmitter {
     if (!settings && method.startsWith('personalization.') && (!this.personalDesktop || params.global === true || !this.socket || this.personalSocket !== this.socket)) throw new Error('Personalization requires a local Desktop window.')
     if (Object.hasOwn(params, 'personalization_proof')) { params = { ...params }; delete params.personalization_proof }
     await this.ensure()
+    if (method === 'factory.run') {
+      const proof = this.personalProof('\0factory.run')
+      if (!proof) throw new Error('Use Darius Immortals in a local Desktop workspace.')
+      params = { ...params, proof }
+    }
+    if (method === 'factory.names') {
+      const proof = this.personalProof('\0factory.names')
+      if (!proof) throw new Error('Job names require the local Desktop app.')
+      params = { proof }
+    }
+    if (method === 'mcp.connectors') {
+      const proof = this.personalProof('\0mcp.connectors')
+      if (!proof) throw new Error('Connect plugins from a local Desktop workspace.')
+      params = { ...params, proof }
+    }
     if (method === 'mcp.google') {
       const proof = this.personalProof('\0mcp.google')
       if (!proof) throw new Error('Google sign-in requires a local Desktop workspace. Reconnect and try again.')

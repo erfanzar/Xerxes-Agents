@@ -178,6 +178,8 @@ function Navigator({ scope, turns, stream, unpin, expand }: NavigatorProps): Rea
   }, [preview, stream])
 
   if (!scrollable && turns.length < 2) return null
+  const pointed = preview ? turns.findIndex(t => t.id === preview.id) : -1
+  const near = (i: number): number | undefined => { const away = Math.abs(i - pointed); return pointed >= 0 && (away === 1 || away === 2) ? away : undefined }
   return <nav ref={rail} className="turn-nav" data-compact={compact || undefined} aria-label="Conversation navigation"
     onMouseLeave={() => { if (!rail.current?.matches(':has(:focus-visible)')) setPreview(null) }}
     onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setPreview(null) }}>
@@ -186,7 +188,7 @@ function Navigator({ scope, turns, stream, unpin, expand }: NavigatorProps): Rea
       if (current && current === document.activeElement) show(current)
       else setPreview(null)
     }}>
-      {turns.map((t, i) => <button key={t.id} type="button" data-turn={t.id} className="turn-nav__mark"
+      {turns.map((t, i) => <button key={t.id} type="button" data-turn={t.id} className="turn-nav__mark" data-near={near(i)}
         aria-label={(bookmarks.has(t.key) ? 'Bookmarked · ' : '') + 'Jump to ' + t.prompt.slice(0, 100)}
         aria-current={t.id === active ? 'location' : undefined} data-saved={bookmarks.has(t.key) || undefined}
         tabIndex={t.id === (preview?.id ?? (active || turns[0]?.id)) ? 0 : -1}

@@ -44,7 +44,7 @@ skipWin('password prompts and malformed or control-character prompts are never o
     await expect(verifyRemoteHost(dest, sig(), async () => { dialogs++; return true }, askpassRun(text, a => expect(a).toBe('no')), sshOptions)).rejects.toThrow('Host key verification failed')
     expect(dialogs).toBe(0)
   }
-})
+}, 30_000) // macOS spends about a second checking each newly written askpass helper before it runs
 
 skipWin('a known host needs no dialog and a changed key is never replaced', async () => {
   let dialogs = 0; const confirm = async () => { dialogs++; return true }

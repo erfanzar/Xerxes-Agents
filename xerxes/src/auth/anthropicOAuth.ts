@@ -4,7 +4,7 @@
 import { ConfigurationError, ProviderError } from '../core/errors.js'
 import { openInBrowser } from './codexLogin.js'
 import {
-  OAuthFileSession, constantTimeEquals, envFirst, generatePkceS256, htmlResponse, oauthCallbackHtml,
+  OAuthFileSession, envFirst, generatePkceS256, parseBrowserReturn,
   parseFlowCredential, readJsonObject, requestDeadline, runLoopbackCallback, sharedCredentialFlight,
   type OAuthFetch, type OAuthFlowCredential, type OAuthSessionBaseOptions,
 } from './oauthFlows.js'
@@ -63,8 +63,8 @@ async function postJson(url: string, body: Record<string, string>, signal: Abort
       body: JSON.stringify(body), signal: deadline.signal,
     })
   } finally { deadline.dispose() }
+  if (!response.ok) throw new ProviderError(ANTHROPIC_OAUTH_PROVIDER, `Anthropic token request failed (HTTP ${response.status})`)
   const payload = await readJsonObject(response)
-  if (!response.ok) throw new ProviderError(ANTHROPIC_OAUTH_PROVIDER, `Anthropic token request failed (HTTP ${response.status})${payload ? `: ${JSON.stringify(payload).slice(0, 512)}` : ''}`)
   if (!payload) throw new ProviderError(ANTHROPIC_OAUTH_PROVIDER, 'Anthropic token request returned invalid JSON')
   return payload
 }
@@ -72,7 +72,7 @@ async function postJson(url: string, body: Record<string, string>, signal: Abort
 function credentialFromTokenResponse(p: Record<string, unknown>, nowMs: number): OAuthFlowCredential {
   const { access_token: access, refresh_token: refresh, expires_in: expiresIn, scope } = p
   if (typeof access !== 'string' || !access || typeof refresh !== 'string' || !refresh || typeof expiresIn !== 'number' || !Number.isFinite(expiresIn) || expiresIn <= 0) {
-    throw new ProviderError(ANTHROPIC_OAUTH_PROVIDER, `Anthropic token response missing fields: ${JSON.stringify(p).slice(0, 512)}`)
+    throw new ProviderError(ANTHROPIC_OAUTH_PROVIDER, 'Anthropic token response missing fields')
   }
   return { access, refresh, expires: Math.floor(nowMs / 1_000 + expiresIn), ...(typeof scope === 'string' && scope ? { scope } : {}) }
 }
@@ -99,21 +99,20 @@ async function loginWithBrowserFlow(options: AnthropicLoginOptions, pkce: { veri
 
   const cb = runLoopbackCallback<{ code?: string; state?: string }>({
     hostname: options.callbackHost ?? '127.0.0.1',
-    port: options.callbackPort ?? ANTHROPIC_CALLBACK_PORT,
+    port: options.callbackPort ?? ANTHROPIC_CALLBACK_PORT, forceStop: false,
     timeoutMs: options.timeoutMs ?? ANTHROPIC_LOGIN_TIMEOUT_MS,
     ...(options.signal ? { signal: options.signal } : {}),
     onTimeout: () => new Error('Anthropic sign-in timed out before the browser returned'),
     onAbort: () => new Error('Login cancelled'),
-    fetch(request, finish) {
-      const url = new URL(request.url)
-      if (url.pathname !== ANTHROPIC_CALLBACK_PATH) return htmlResponse(oauthCallbackHtml('error', 'Callback route not found.'), 404)
-      const error = url.searchParams.get('error')
-      if (error) return htmlResponse(oauthCallbackHtml('error', 'Anthropic authentication did not complete.', `Error: ${error}`), 400)
-      const code = url.searchParams.get('code'), state = url.searchParams.get('state')
-      if (!code || !state) return htmlResponse(oauthCallbackHtml('error', 'Missing code or state parameter.'), 400)
-      if (!constantTimeEquals(state, expectedState)) return htmlResponse(oauthCallbackHtml('error', 'State mismatch.'), 400)
-      finish({ code, state })
-      return htmlResponse(oauthCallbackHtml('success', 'Anthropic authentication completed. You can close this window.'))
+    fetch(request, finish, signInPage) {
+      const result = parseBrowserReturn(request, ANTHROPIC_CALLBACK_PATH, expectedState)
+      if (result.kind === 'invalid') return signInPage('Anthropic', 'invalid', result.status)
+      if (result.kind !== 'code') {
+        if (result.kind === 'denied') finish(undefined, new Error('Anthropic sign-in failed: access denied'))
+        return signInPage('Anthropic', result.kind, 400)
+      }
+      finish({ code: result.code, state: expectedState })
+      return signInPage('Anthropic', 'received')
     },
   })
 

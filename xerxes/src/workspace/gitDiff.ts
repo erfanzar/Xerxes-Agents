@@ -100,7 +100,7 @@ function parseDiffGitHeader(raw: string): string {
 
 export function parseUnifiedDiff(
   text: string,
-  { maxBytes = DEFAULT_MAX_BYTES, maxLines = DEFAULT_MAX_LINES }: { maxBytes?: number | undefined; maxLines?: number | undefined } = {},
+  { maxBytes = DEFAULT_MAX_BYTES, maxLines = DEFAULT_MAX_LINES, maxRowChars = MAX_RENDERED_ROW_CHARS }: { maxBytes?: number | undefined; maxLines?: number | undefined; maxRowChars?: number | undefined } = {},
 ): { insertions: number; deletions: number; files: number; lines: DiffLine[]; truncated: boolean } {
   const lines: DiffLine[] = []
   let files = 0, insertions = 0, deletions = 0, bytes = 0, truncated = false
@@ -109,8 +109,8 @@ export function parseUnifiedDiff(
   const push = (kind: DiffLineKind, row: string, numbers: Pick<DiffLine, 'oldLine' | 'newLine'> = {}): boolean => {
     if (lines.length >= maxLines || bytes >= maxBytes) { truncated = true; return false }
     let rendered = row
-    if (rendered.length > MAX_RENDERED_ROW_CHARS) {
-      rendered = sliceSafeUtf16(rendered, MAX_RENDERED_ROW_CHARS - TRUNCATED_ROW_SUFFIX.length) + TRUNCATED_ROW_SUFFIX
+    if (rendered.length > maxRowChars) {
+      rendered = sliceSafeUtf16(rendered, maxRowChars - TRUNCATED_ROW_SUFFIX.length) + TRUNCATED_ROW_SUFFIX
       truncated = true
     }
     const rowBytes = byteLength(rendered) + 1
@@ -129,7 +129,7 @@ export function parseUnifiedDiff(
     else if (raw.startsWith('+')) { insertions += 1; if (!push('add', raw, { newLine })) break; if (newLine !== undefined) newLine += 1 }
     else if (raw.startsWith('-')) { deletions += 1; if (!push('del', raw, { oldLine })) break; if (oldLine !== undefined) oldLine += 1 }
     else if (raw.startsWith(' ')) { if (!push('context', raw, { oldLine, newLine })) break; if (oldLine !== undefined) oldLine += 1; if (newLine !== undefined) newLine += 1 }
-    else if (/^(?:index |Binary |new file|deleted file|similarity|rename |\\)/.test(raw)) { if (!push('meta', raw)) break }
+    else if (/^(?:index |Binary |new file|deleted file|old mode |new mode |similarity|rename |\\)/.test(raw)) { if (!push('meta', raw)) break }
     else if (raw.trim() === '' && lines.length > 0) { if (!push('context', '')) break }
   }
   while (lines.length > 0 && lines[lines.length - 1]!.text === '') lines.pop()

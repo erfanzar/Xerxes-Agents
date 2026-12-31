@@ -7,6 +7,22 @@ describe the earlier implementation and are not current setup instructions.
 
 ---
 
+## 1.0.0 — 2026-12-31
+
+- **Darius builds a reviewed change.** In a private Desktop thread, Darius turns one request into a brief you can edit, builds it in a separate copy of your project, runs the approved checks and has other agents review the result. You can pause or stop it, and nothing reaches your project until you press **Apply**. Checks run without internet and cannot change your project.
+- **A new Desktop layout.** Threads are tabs in the top bar, with the ones that need you first. The conversation stays on the left and Changes, Files, Terminal, Browser, Agents and Activity share one work area on the right. The threads panel hides after a minute without use, which you can turn off in **Settings › General**.
+- **Plugins page.** Connect Linear, Slack, Notion, GitHub and dozens of other hosted services, most of them by approving access in the browser. Credentials stay in the system credential store. The page also lists 100 skills to install, each pinned to a commit and checked before use. Slack needs a one-time app in your own workspace.
+- **Hooks in Claude Code's format.** Xerxes runs hooks written for Claude Code with the same input and answers. It turns on hooks from installed skills and from your own Claude Code settings by itself. See and switch them in **Plugins → Hooks**, or set `XERXES_AUTO_HOOKS=0`. Hooks can make Xerxes stricter, never more permissive.
+- **Built-In ASR for dictation.** On a Mac, dictation now runs on the device by default. English and Persian work without a download, the language is detected as you speak, and other languages can be added in **Settings → Voice**. Dictation that used Apple Speech with English, Persian or no chosen language moves to it once.
+- **Sampling settings.** Change temperature, top-p, top-k and min-p in **Settings › Models & providers › Sampling** or with `/sampling`. Models on your computer or network now default to temperature 0.2, top-p 0.9, top-k 20 and min-p off, which suits engines with speculative decoding such as MTP. Hosted services keep their own defaults.
+- **Prompt caching on local servers.** The date and git status moved from the system prompt to a chat's first message, so chats in a folder share a cached prompt and a resumed chat keeps its own. Servers that report `supports_dynamic_tools` also keep the cache when an agent loads a tool.
+- **Waits out provider outages.** In private interactive chats, Xerxes keeps retrying when a provider drops the reply, times out, limits the rate or returns nothing. It shows the reason and the next attempt until you press **Stop**. Providers can bill for repeated requests.
+- **Moved project folders.** If you rename or move a project, choose **Find folder…** and its threads, notes and schedules follow.
+- **Your last model for new threads.** A new thread starts on the model and thinking level you picked last, whichever provider it belongs to.
+- **Terminal.** Desktop draws the terminal on the graphics card, with a plain-text fallback. Typing no longer waits behind slow requests.
+- **Long chats.** Saving, loading, searching and scrolling back through long chats use less memory and block the runtime less. Search covers every saved chat.
+- **Clearer sign-in pages.** After a browser sign-in, a Xerxes page says whether it worked and what to do next.
+
 ## 0.10.8 — 2026-12-24
 
 - **CuaDriver installs automatically.** On macOS, Xerxes now installs CuaDriver when its runtime starts, from the terminal, Desktop or VS Code. It checks the download's checksum and signature, and turns off usage reporting and update checks. Run `xerxes install --cua-driver` to retry, or set `XERXES_AUTO_INSTALL_CUA_DRIVER=0` to stop it.

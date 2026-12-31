@@ -4,13 +4,30 @@
 import { errorMessage, isRecord } from '../core/parse.js'
 
 export const HOOK_POINTS = [
-  'before_tool_call', 'tool_permission_check', 'after_tool_call', 'tool_result_persist',
-  'bootstrap_files', 'on_turn_start', 'on_turn_end', 'on_loop_warning',
+  'before_tool_call', 'tool_permission_check', 'after_tool_call', 'after_tool_failure', 'tool_result_persist',
+  'bootstrap_files', 'on_turn_start', 'on_stop', 'on_turn_end', 'on_loop_warning',
   'on_error', 'on_session_start', 'on_session_end', 'on_compact',
 ] as const
 
 export type HookPoint = (typeof HOOK_POINTS)[number]
+/** What hooks want from the turn, beyond a changed value. The turn loop makes one of these for each dispatch and reads it afterwards. */
+export interface HookEffects {
+  /** Text for the model. */
+  readonly context: string[]
+  /** Reasons to keep working instead of ending the turn. Read at `on_stop`. */
+  readonly continueWith: string[]
+  /** Ask the user before running the tool, even if it would run without asking. */
+  ask?: string
+  /** Do not run the tool, or do not send the prompt. */
+  denial?: string
+  /** End the turn. */
+  stop?: string
+}
+export const createHookEffects = (): HookEffects => ({ context: [], continueWith: [] })
+
 export type HookPayload = Record<string, unknown>
+export const hookEffects = (payload: HookPayload): HookEffects | undefined => payload.effects as HookEffects | undefined
+const MAX_PENDING_SESSION_STARTS = 256
 export type HookCallback = (payload: HookPayload) => unknown | Promise<unknown>
 export const TOOL_PERMISSION_HOOK = 'tool_permission_check'
 const MUTATION_HOOKS = new Set<HookPoint>(['before_tool_call', 'after_tool_call', 'tool_result_persist'])
@@ -36,6 +53,7 @@ function validateTimeout(value: number | undefined, field: string): number | und
 
 /** Safe hook dispatcher: observer failures are isolated; fail-closed hooks emit denials. */
 export class HookRunner {
+  private readonly sessionStarts = new Map<string, Promise<HookEffects>>()
   private readonly defaultTimeoutMs: number | undefined
   private readonly hooks = new Map<HookPoint, RegisteredHook[]>(HOOK_POINTS.map(point => [point, []]))
   private readonly onFailure: ((event: HookFailureEvent) => void) | undefined
@@ -78,6 +96,21 @@ export class HookRunner {
       }
     }
     return isMutation ? threaded : results
+  }
+
+  /** Run the session's start hooks now, without making the caller wait. What they say goes to the first turn. */
+  startSession(sessionId: string, payload: HookPayload): void {
+    if (!this.hasHooks('on_session_start')) return
+    const effects = createHookEffects()
+    this.sessionStarts.set(sessionId, this.run('on_session_start', { ...payload, session_id: sessionId, effects }).then(() => effects, () => effects))
+    if (this.sessionStarts.size > MAX_PENDING_SESSION_STARTS) this.sessionStarts.delete(this.sessionStarts.keys().next().value!)
+  }
+
+  /** What the start hooks said. Only the first call for a session gets it. */
+  async takeSessionStart(sessionId: string): Promise<HookEffects | undefined> {
+    const started = this.sessionStarts.get(sessionId)
+    this.sessionStarts.delete(sessionId)
+    return started
   }
 
   runAsync(point: HookPoint, payload: HookPayload = {}): Promise<unknown> { return this.run(point, payload) }

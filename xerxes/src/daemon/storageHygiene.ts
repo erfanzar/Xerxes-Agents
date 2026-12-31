@@ -47,17 +47,27 @@ async function dirSizeBytes(dir: string): Promise<number> {
   return total
 }
 
+const ARCHIVE_FRAME_BYTES = 4 * 1024 * 1024
+
 async function compressPrecompactArchive(path: string): Promise<{ before: number; after: number; compressed: boolean }> {
   const info = await statOrNone(path)
-  if (!info?.isFile() || info.size < 4096 || (await statOrNone(`${path}.zst`))?.isFile()) {
-    return { before: info?.size ?? 0, after: info?.size ?? 0, compressed: false }
+  if (!info?.isFile() || info.size < 4096) return { before: info?.size ?? 0, after: info?.size ?? 0, compressed: false }
+  const unchanged = { before: info.size, after: info.size, compressed: false }
+  // zstd frames concatenate, so newer records go behind the ones already compressed.
+  const older = await readFile(`${path}.zst`).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return undefined; throw error })
+  const frames: Uint8Array[] = [], source = Bun.file(path)
+  for (let at = 0; at < info.size; at += ARCHIVE_FRAME_BYTES) {
+    frames.push(await Bun.zstdCompress(await source.slice(at, Math.min(at + ARCHIVE_FRAME_BYTES, info.size)).bytes(), { level: 3 }))
   }
-  const raw = await readFile(path), compressed = Bun.zstdCompressSync(raw, { level: 3 })
-  if (compressed.byteLength >= raw.byteLength) return { before: info.size, after: info.size, compressed: false }
-  await atomicWriteBytes(`${path}.zst`, compressed)
+  const added = frames.reduce((sum, f) => sum + f.byteLength, 0)
+  if (added >= info.size) return unchanged
+  // A chat that archived more in the meantime keeps its plain file for the next pass.
+  const grew = async (): Promise<boolean> => (await statOrNone(path))?.size !== info.size
+  if (await grew()) return unchanged
+  await atomicWriteBytes(`${path}.zst`, Buffer.concat(older ? [older, ...frames] : frames))
   await utimes(`${path}.zst`, new Date(info.atimeMs), new Date(info.mtimeMs)).catch(() => undefined)
-  await rm(path, { force: true })
-  return { before: info.size, after: compressed.byteLength, compressed: true }
+  if (!await grew()) await rm(path, { force: true })
+  return { before: info.size, after: added, compressed: true }
 }
 
 export async function runStorageHygiene(options: StorageHygieneOptions): Promise<StorageHygieneReport> {

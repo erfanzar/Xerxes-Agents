@@ -9,7 +9,6 @@ import { requestWorkspaceSshForm, type DesktopPageName, type DesktopPanel } from
 import { elapsedOf } from './duration.js'
 import { ElapsedClock } from './ElapsedClock.js'
 import { ImportChatModal, OPEN_IMPORT_CHAT_EVENT } from './ImportChatModal.js'
-import { LearnedBadge } from './LearnedPanel.js'
 import { PickerLayer } from './Overlays.js'
 import { useDismissHandlers, useFixedPlacement } from './pickerPrimitives.js'
 import { ProjectMonogram } from './ProjectMonogram.js'
@@ -19,7 +18,7 @@ import { T3Icon } from './T3Icons.js'
 import { RuntimeBrandIcon } from './T3ModelPicker.js'
 import {
   formatSnoozeRemaining, isSnoozedActive, normalizeWorkspacePath, partitionInboxThreads,
-  recordThreadMetaObservations, snoozePresets, useThreadMetaCache,
+  recordThreadMetaObservations, snoozePresets, threadProgressStatus, useThreadMetaCache,
   type InboxUndoEntry, type SidebarViewMode, type ThreadInboxState, type ThreadMetaObservation,
 } from './threadInbox.js'
 import { SIDEBAR_SECTION_ROWS, THIS_MAC, hostOfScope, limitRows, loadCollapsedSections, saveCollapsedSections, workspaceName, type SidebarSection } from './workspaceGroups.js'
@@ -41,6 +40,8 @@ export interface T3SidebarRow {
   readonly current: boolean; readonly turns: number; readonly cwd: string; readonly branch?: string
   readonly provider?: AgentBrandProvider; readonly host?: string; readonly contextId?: number
   readonly opensWindow?: boolean; readonly offline?: boolean
+  /** Finished and not opened since. */
+  readonly unseen?: boolean; readonly failed?: boolean
 }
 export interface MachineSectionGroup<T> { readonly host: string; readonly isLocal: boolean; readonly sections: readonly SidebarSection<T>[] }
 export interface ClampedPopoverRect { readonly left: number; readonly top: number }
@@ -82,10 +83,10 @@ function applyFixedPopoverPosition(anchorEl: HTMLElement, popupEl: HTMLElement, 
 
 const statusDotTone = (s: string): 'working' | 'failed' | 'waiting' | 'idle' =>
   s === 'working' || s === 'running' ? 'working' : s === 'failed' || s === 'error' ? 'failed' : s === 'waiting' ? 'waiting' : 'idle'
-const folderStatusDot = (rows: readonly { readonly status: string }[]): 'failed' | 'working' | null =>
-  rows.some(r => statusDotTone(r.status) === 'failed') ? 'failed' : rows.some(r => statusDotTone(r.status) === 'working') ? 'working' : null
-// Words appear only for states that need the user (waiting, failed); working and offline are a dot plus screen-reader text.
-const STATUS_WORD = { working: 'Working', failed: 'Failed', waiting: 'Needs input', offline: 'Offline' } as const
+const folderStatusDot = (rows: readonly { readonly status: string; readonly unseen?: boolean; readonly failed?: boolean }[]): 'failed' | 'done' | 'working' | null =>
+  rows.some(r => statusDotTone(r.status) === 'failed' || (r.unseen && r.failed)) ? 'failed' : rows.some(r => r.unseen) ? 'done' : rows.some(r => statusDotTone(r.status) === 'working') ? 'working' : null
+// Words appear only for states that need the user (waiting, failed, finished but not opened); working and offline are a dot plus screen-reader text.
+const STATUS_WORD = { working: 'Working', failed: 'Failed', waiting: 'Needs input', offline: 'Offline', done: 'Done' } as const
 type SlotStatus = keyof typeof STATUS_WORD
 const slotStatusOf = (offline: boolean | undefined, tone: 'working' | 'failed' | 'waiting' | 'idle'): SlotStatus | null =>
   tone === 'waiting' && !offline ? 'waiting' : tone === 'working' || tone === 'failed' ? tone : offline ? 'offline' : null
@@ -104,13 +105,14 @@ type FolderMenuState =
   | { readonly kind: 'remote'; readonly key: string; readonly cwd: string; readonly label: string; readonly alias: string; readonly contextId?: number; readonly x: number; readonly y: number }
 
 export function T3Sidebar({
-  snap, page, sections, allRows, filter, setFilter, inbox, undo, onUndo, onDismissUndo,
+  snap, page, sections, allRows, buildTitles, filter, setFilter, inbox, undo, onUndo, onDismissUndo,
   onSetViewMode, onToggleProjectScope, onClearProjectScope, onTogglePin, onSnooze,
   onToggleShelf, onRemoveWorkspace, onRemoveRemoteHost, canGoBack, canGoForward, onGoBack,
   onGoForward, onOpen, sidebarToggle, runtimeStatus,
 }: {
   readonly snap: Pick<Snapshot, 'acpBinding' | 'savedAcpBinding' | 'branch' | 'connection' | 'contextHost' | 'currentId' | 'cwd' | 'noWorkspace' | 'sessionActivity' | 'snippets' | 'storageScope' | 'turnActive' | 'turnSeconds' | 'turnStartedAt' | 'workspaceDirectories' | 'learningCounts'>
   readonly page: DesktopPageName | null; readonly sections: readonly SidebarSection<Snapshot['live'][number]>[]; readonly allRows: readonly T3SidebarRow[]
+  readonly buildTitles?: ReadonlyMap<string, string>
   readonly filter: string; readonly setFilter: (value: string) => void; readonly inbox: ThreadInboxState; readonly undo: InboxUndoEntry | null
   readonly onUndo: () => void; readonly onDismissUndo: () => void; readonly onSetViewMode: (mode: SidebarViewMode) => void
   readonly onToggleProjectScope: (cwd: string) => void; readonly onClearProjectScope: () => void
@@ -195,9 +197,10 @@ export function T3Sidebar({
     const c = threadMeta[r.id], host = r.host || (r.contextId === undefined ? currentHost : undefined) || c?.host
     const provider: AgentBrandProvider = r.current ? activeProvider : (r.provider ?? brandProviderOf(c?.provider) ?? 'xerxes')
     const branch = r.branch || (r.contextId === undefined && r.cwd && r.cwd === snap.cwd ? snap.branch : '') || c?.branch || ''
+    const known = r.current || r.status === 'waiting' ? undefined : threadProgressStatus(c)
     const activeAt = r.activeAt ?? c?.activeAt, working = r.status === 'working' || r.status === 'running'
     const turnStartedAt = working ? (r.current && snap.turnActive && snap.turnStartedAt != null ? snap.turnStartedAt : (r.turnStartedAt ?? c?.turnStartedAt ?? activeAt)) : undefined
-    return { ...r, provider, age: r.age || (activeAt !== undefined ? ageOf(activeAt) : ''), ...(host ? { host } : {}), ...(branch ? { branch } : {}), ...(activeAt !== undefined ? { activeAt } : {}), ...(turnStartedAt !== undefined ? { turnStartedAt } : {}) }
+    return { ...r, ...(known === 'done' ? { status: 'idle', unseen: true } : known ? { status: known } : {}), provider, age: r.age || (activeAt !== undefined ? ageOf(activeAt) : ''), ...(host ? { host } : {}), ...(branch ? { branch } : {}), ...(activeAt !== undefined ? { activeAt } : {}), ...(turnStartedAt !== undefined ? { turnStartedAt } : {}) }
   }
 
   const visibleRows = useMemo(() => {
@@ -211,7 +214,7 @@ export function T3Sidebar({
       const host = c.host, cwd = c.cwd || '', st = c.status || 'idle', working = st === 'working' || st === 'running'
       const ctx = sections.find((s): s is Extract<typeof s, { kind: 'context' }> => s.kind === 'context' && Boolean(host && s.host === host) && (!cwd || normalizeWorkspacePath(s.cwd) === normalizeWorkspacePath(cwd)))
         ?? sections.find((s): s is Extract<typeof s, { kind: 'context' }> => s.kind === 'context' && Boolean(host && s.host === host))
-      cachedPins.push({ id, key: id, title, status: st, age: c.activeAt !== undefined ? ageOf(c.activeAt) : '', current: false, turns: 0, cwd, provider: brandProviderOf(c.provider) ?? 'xerxes', offline: true, ...(working && c.turnStartedAt !== undefined ? { turnStartedAt: c.turnStartedAt } : {}), ...(c.activeAt !== undefined ? { activeAt: c.activeAt } : {}), ...(c.branch ? { branch: c.branch } : {}), ...(host ? { host } : {}), ...(ctx ? { contextId: ctx.context.id } : {}) })
+      cachedPins.push({ ...(c.unseen ? { unseen: true } : {}), id, key: id, title, status: st, age: c.activeAt !== undefined ? ageOf(c.activeAt) : '', current: false, turns: 0, cwd, provider: brandProviderOf(c.provider) ?? 'xerxes', offline: true, ...(working && c.turnStartedAt !== undefined ? { turnStartedAt: c.turnStartedAt } : {}), ...(c.activeAt !== undefined ? { activeAt: c.activeAt } : {}), ...(c.branch ? { branch: c.branch } : {}), ...(host ? { host } : {}), ...(ctx ? { contextId: ctx.context.id } : {}) })
     }
     return cachedPins.length ? [...live, ...cachedPins] : live
   }, [allRows, hiddenWs, inbox.pinnedIds, threadMeta, needle, sections, currentHost, activeProvider, snap.cwd, snap.branch, snap.turnActive, snap.turnStartedAt])
@@ -246,28 +249,29 @@ export function T3Sidebar({
   const renderStatus = (r: T3SidebarRow, tone: 'working' | 'failed' | 'waiting' | 'idle', age: string, dot: boolean, variant: 'inbox' | 'folder' | 'snoozed', wakeAt?: number): ReactNode => {
     const start = tone === 'working' ? (r.current && snap.turnActive && snap.turnStartedAt != null ? snap.turnStartedAt : r.turnStartedAt) : undefined
     const ageEl = tone === 'working' && (start != null || (r.current && snap.turnActive)) ? <ElapsedClock active since={start} baseSeconds={r.current ? snap.turnSeconds : 0} format={elapsedOf} className="sess__age" /> : age ? <span className="sess__age">{age}</span> : null
-    const st = slotStatusOf(r.offline, tone)
-    if (st === 'waiting' || st === 'failed') return <span className="t3-thread__status" data-status={st}>{dot && <span className="sess__dot" data-status={st} />}<span className="t3-thread__word">{STATUS_WORD[st]}</span>{ageEl}</span>
+    const st = r.unseen ? r.failed ? 'failed' : 'done' : slotStatusOf(r.offline, tone)
+    if (st === 'waiting' || st === 'failed' || st === 'done') return <span className="t3-thread__status" data-status={st}>{dot && <span className="sess__dot" data-status={st} />}<span className="t3-thread__word">{STATUS_WORD[st]}</span>{ageEl}</span>
     if (st === 'working' || st === 'offline') return <span className="t3-thread__status" data-status={st}>{dot && <span className="sess__dot" data-status={st} />}<span className="sr-only">{STATUS_WORD[st]}</span>{ageEl}</span>
     if (variant === 'snoozed' && wakeAt) return <span className="t3-thread__snooze-badge"><T3Icon name="alarmClock" size={11} /><span>{formatSnoozeRemaining(wakeAt, now)}</span></span>
     return age ? <span className="sess__age t3-thread__age">{age}</span> : null
   }
 
   const renderCard = (r: T3SidebarRow, variant: 'inbox' | 'folder' | 'snoozed' | 'settled'): ReactElement => {
-    const title = r.snippet ?? r.title, proj = workspaceName(r.cwd) || 'workspace'
+    const sharedTitle = r.snippet ?? r.title, proj = workspaceName(r.cwd) || 'workspace'
+    const title = r.contextId === undefined && !r.offline ? buildTitles?.get(r.id) ?? sharedTitle : sharedTitle
     const host = r.host || (r.contextId === undefined ? currentHost : ''), showHost = Boolean(host && (host !== THIS_MAC || hasMultiHost))
     if (variant === 'settled') return (
       <div key={r.id} className={`t3-thread-wrap t3-thread-wrap--settled${r.current ? ' is-current' : ''}`}>
         <button type="button" className={`sess t3-settled-row${r.current ? ' is-current' : ''}`} onClick={() => openRow(r)} onContextMenu={e => { e.preventDefault(); openMenu(r, e.clientX, e.clientY) }} title={`${proj}${showHost ? ` · ${host}` : ''} · ${title}`}>
           <ProjectMonogram name={proj} seed={r.cwd} size={14} /><span className="sess__t t3-settled-row__title">{title}</span><RuntimeBrandIcon provider={r.provider ?? 'xerxes'} size={12} />{r.age && <span className="sess__age t3-thread__age">{r.age}</span>}
         </button>
-        <div className="t3-thread__hover-actions"><button type="button" className="t3-thread__act" title="Pin thread" aria-label={`Pin ${title}`} onClick={e => { e.stopPropagation(); onTogglePin(r.id, title) }}><T3Icon name="pin" size={13} /></button></div>
+        <div className="t3-thread__hover-actions"><button type="button" className="t3-thread__act" title="Pin thread" aria-label={`Pin ${title}`} onClick={e => { e.stopPropagation(); onTogglePin(r.id, sharedTitle) }}><T3Icon name="pin" size={13} /></button></div>
       </div>
     )
     const tone = statusDotTone(r.status), pinned = pinnedSet.has(r.id), snoozed = isSnoozedActive(inbox.snoozed, r.id, now), wakeAt = inbox.snoozed[r.id], snoozeOpen = snoozeMenuId === r.id
     const branch = r.branch || (r.contextId === undefined && r.cwd && r.cwd === snap.cwd ? snap.branch : ''), prov: AgentBrandProvider = r.provider ?? (r.current ? activeProvider : 'xerxes')
     const age = r.current && !r.age && tone !== 'working' ? 'now' : r.age, nested = variant === 'folder', rich = nested && r.current && Boolean(branch)
-    const slot = slotStatusOf(r.offline, tone)
+    const slot = r.unseen ? r.failed ? 'failed' : 'done' : slotStatusOf(r.offline, tone)
     return (
       <div key={r.id} className={`t3-thread-wrap${nested ? ' t3-thread-wrap--nested' : ''}${r.current ? ' is-current' : ''}${r.offline ? ' is-offline' : ''}${snoozeOpen ? ' has-menu' : ''}`}
         data-thread-id={r.id} data-thread-status={r.offline && tone === 'idle' ? 'offline' : tone} data-thread-provider={prov}>
@@ -293,15 +297,15 @@ export function T3Sidebar({
           )}
         </button>
         <div className="t3-thread__hover-actions" aria-label="Thread quick actions">
-          {variant === 'snoozed' ? <button type="button" className="t3-thread__act" title="Wake thread now" aria-label={`Wake ${title}`} onClick={e => { e.stopPropagation(); onSnooze(r.id, title, null) }}><T3Icon name="undo" size={13} /></button> : <>
-            <button type="button" className={`t3-thread__act${pinned ? ' is-active' : ''}`} title={pinned ? 'Unpin thread' : 'Pin thread'} aria-label={pinned ? `Unpin ${title}` : `Pin ${title}`} onClick={e => { e.stopPropagation(); onTogglePin(r.id, title) }}><T3Icon name={pinned ? 'pinOff' : 'pin'} size={13} /></button>
+          {variant === 'snoozed' ? <button type="button" className="t3-thread__act" title="Wake thread now" aria-label={`Wake ${title}`} onClick={e => { e.stopPropagation(); onSnooze(r.id, sharedTitle, null) }}><T3Icon name="undo" size={13} /></button> : <>
+            <button type="button" className={`t3-thread__act${pinned ? ' is-active' : ''}`} title={pinned ? 'Unpin thread' : 'Pin thread'} aria-label={pinned ? `Unpin ${title}` : `Pin ${title}`} onClick={e => { e.stopPropagation(); onTogglePin(r.id, sharedTitle) }}><T3Icon name={pinned ? 'pinOff' : 'pin'} size={13} /></button>
             <button type="button" className={`t3-thread__act${snoozed || snoozeOpen ? ' is-active' : ''}`} title="Snooze thread" aria-label={`Snooze ${title}`} aria-haspopup="menu" aria-expanded={snoozeOpen} onClick={e => { e.stopPropagation(); snoozeTriggerRef.current = e.currentTarget; setSnoozeMenuId(c => (c === r.id ? null : r.id)) }}><T3Icon name="alarmClock" size={13} /></button>
           </>}
         </div>
         {snoozeOpen && (
           <PickerLayer><div ref={snoozeRef} className="t3-snooze-menu" role="menu" onKeyDown={e => moveMenuFocus(e, e.currentTarget)} aria-label={`Snooze ${title}`} style={PORTALED_POPOVER_STYLE}>
             <div className="t3-snooze-menu__head">Snooze until</div>
-            {presets.map(p => <button key={p.id} type="button" role="menuitem" className="t3-snooze-menu__item" onClick={e => { e.stopPropagation(); setSnoozeMenuId(null); onSnooze(r.id, title, p.wakeAt) }}><span>{p.label}</span><span className="t3-snooze-menu__meta">{p.detail}</span></button>)}
+            {presets.map(p => <button key={p.id} type="button" role="menuitem" className="t3-snooze-menu__item" onClick={e => { e.stopPropagation(); setSnoozeMenuId(null); onSnooze(r.id, sharedTitle, p.wakeAt) }}><span>{p.label}</span><span className="t3-snooze-menu__meta">{p.detail}</span></button>)}
           </div></PickerLayer>
         )}
       </div>
@@ -309,29 +313,17 @@ export function T3Sidebar({
   }
 
   const shownSettled = partitioned.settled.slice(0, settledLimit), hiddenSettled = Math.max(0, partitioned.settled.length - shownSettled.length)
-  const footerNav: ReadonlyArray<{ readonly id: DesktopPageName; readonly label: string; readonly title: string; readonly icon: 'sparkles' | 'bot' | 'workflow' | 'alarmClock'; readonly needsOnline?: boolean; readonly extra?: ReactNode }> = [
-    { id: 'xerxes', label: 'Superagent', title: 'Superagent', icon: 'sparkles' },
-    { id: 'agents', label: 'Agents', title: 'Agents', icon: 'bot' },
-    { id: 'extensions', label: 'Skills', title: 'Skills & tools', icon: 'workflow', needsOnline: true, extra: <LearnedBadge snap={snap} /> },
-    { id: 'schedules', label: 'Schedules', title: 'Scheduled jobs', icon: 'alarmClock', needsOnline: true },
-  ]
-  const activeIds = new Set(partitioned.active.map(row => row.id))
+  const activeIds = new Map(partitioned.active.map((row, index) => [row.id, index]))
 
   return (
     <aside id="session-sidebar" className="side t3-side" data-app-sidebar="true" data-sidebar-view={inbox.viewMode} aria-label="Sessions">
       <div className="side__head t3-side__head">
         {sidebarToggle}
-        <button type="button" className="t3-wordmark" title="Return to active thread" onClick={() => onOpen(null)}><span className="t3-wordmark__brand">Xerxes</span><span className="t3-wordmark__sub">Agents</span></button>
+        <h2 className="t3-side__title">Threads</h2>
         <div className="t3-side__history" role="group" aria-label="Navigation history">
           <button type="button" className="t3-icon-btn" disabled={!canGoBack} title="Back" aria-label="Go back" onClick={onGoBack}><T3Icon name="arrowLeft" size={14} /></button>
           <button type="button" className="t3-icon-btn" disabled={!canGoForward} title="Forward" aria-label="Go forward" onClick={onGoForward}><T3Icon name="arrowRight" size={14} /></button>
         </div>
-      </div>
-
-      <div className="t3-side__new-row">
-        <button type="button" className="t3-side__new" disabled={!online} title={snap.cwd ? `New thread in ${workspaceName(snap.cwd)} (${isMacPlatform() ? '⌘N' : 'Ctrl+N'})` : `New thread (${isMacPlatform() ? '⌘N' : 'Ctrl+N'})`} aria-label="New thread" aria-keyshortcuts={isMacPlatform() ? 'Meta+N' : 'Control+N'} onClick={() => { if (!snap.turnActive) onOpen(null); store.newChat() }}>
-          <T3Icon name="squarePen" size={14} /><span className="t3-side__new-label">New thread</span><kbd className="t3-side__new-kbd" aria-hidden="true">{isMacPlatform() ? '⌘N' : 'Ctrl+N'}</kbd>
-        </button>
       </div>
 
       <div className="t3-side__toolbar">
@@ -396,7 +388,7 @@ export function T3Sidebar({
           {!needle && !partitioned.pinned.length && !partitioned.active.length && (
             <div className="side__empty t3-side__empty">
               {activeScope.size > 0 ? <>No active threads in selected projects. <button type="button" className="linkish" onClick={onClearProjectScope}>Show all</button></>
-                : partitioned.settled.length || partitioned.snoozed.length ? 'All caught up. Every thread is snoozed or settled.'
+                : partitioned.settled.length || partitioned.snoozed.length ? 'All caught up. Every thread is snoozed or finished.'
                   : snap.noWorkspace ? (snap.storageScope?.startsWith('ssh:') ? 'Remote threads appear after connecting' : 'Choose a project folder to begin')
                     : online ? 'No threads yet. Start a new thread above.' : 'Connecting to the workspace runtime…'}
             </div>
@@ -415,6 +407,7 @@ export function T3Sidebar({
                       const prov = r.current ? activeProvider : brandProviderOf(r.provider), act = r.activeAt ?? snap.sessionActivity?.[r.id], br = r.branch || (r.cwd === snap.cwd ? snap.branch : '')
                       return enrichRow({ id: r.id, key: r.key, title: r.title, status: r.status, age: r.age || (act !== undefined ? ageOf(act) : ''), current: r.current, turns: r.turns, cwd: r.cwd || section.cwd, host: section.host, opensWindow: snap.turnActive && r.id !== snap.currentId, ...(snap.snippets[r.id] !== undefined ? { snippet: snap.snippets[r.id] } : {}), ...(r.turnStartedAt !== undefined ? { turnStartedAt: r.turnStartedAt } : {}), ...(act !== undefined ? { activeAt: act } : {}), ...(br ? { branch: br } : {}), ...(prov ? { provider: prov } : {}) })
                     })
+                folderRows.sort((a, b) => Number(b.unseen === true) - Number(a.unseen === true))
                 return { section, folderRows }
               }).filter(e => !needle || e.folderRows.length > 0)
               if (needle && !rendered.length) return null
@@ -489,7 +482,7 @@ export function T3Sidebar({
           <div className="t3-side__shelves">
             {([
               ['snoozed', 'Snoozed', 'Snoozed threads', Boolean(needle) || inbox.snoozedOpen, partitioned.snoozed.length, () => <div className="t3-shelf__body">{partitioned.snoozed.map(r => renderCard(r, 'snoozed'))}</div>],
-              ['settled', 'Settled', 'Settled threads', Boolean(needle) || inbox.settledOpen, partitioned.settled.length, () => <div className="t3-shelf__body t3-shelf__body--settled">{shownSettled.map(r => renderCard(r, 'settled'))}{hiddenSettled > 0 && <button type="button" className="t3-folder__more" onClick={() => setSettledLimit(l => l + 12)}>Show {Math.min(hiddenSettled, 12)} more</button>}</div>],
+              ['settled', 'Earlier', 'Earlier threads', Boolean(needle) || inbox.settledOpen, partitioned.settled.length, () => <div className="t3-shelf__body t3-shelf__body--settled">{shownSettled.map(r => renderCard(r, 'settled'))}{hiddenSettled > 0 && <button type="button" className="t3-folder__more" onClick={() => setSettledLimit(l => l + 12)}>Show {Math.min(hiddenSettled, 12)} more</button>}</div>],
             ] as const).map(([key, lbl, aria, open, count, body]) => count > 0 ? (
               <section key={key} className="t3-shelf" aria-label={aria}>
                 {needle ? <div className="t3-side__sec-head">{lbl}<span className="t3-side__sec-count">{count}</span></div> : <button type="button" className="t3-shelf__toggle" aria-expanded={open} onClick={() => onToggleShelf(key)}>
@@ -531,13 +524,6 @@ export function T3Sidebar({
       )}
 
       <footer className="studio-side-bottom t3-side__foot">
-        <div className="t3-side__foot-grid" role="group" aria-label="Workspace destinations">
-          {footerNav.map(i => (
-            <button key={i.id} type="button" className={`t3-foot-link${page === i.id ? ' is-selected' : ''}`} aria-pressed={page === i.id} disabled={i.needsOnline && !online} title={i.title} aria-label={i.label} onClick={() => onOpen(page === i.id ? null : i.id)}>
-              <T3Icon name={i.icon} size={14} /><span>{i.label}</span>{i.extra}
-            </button>
-          ))}
-        </div>
         <div className="t3-side__foot-status">
           {runtimeStatus}
           <span className="t3-side__foot-utils" role="group" aria-label="App">

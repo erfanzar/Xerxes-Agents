@@ -249,7 +249,7 @@ export class GeminiClient implements LlmClient {
 
   async *stream(request: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
     const response = await this.post(request, true, signal)
-    if (!response.body) throw new ProviderError('gemini', 'stream request returned no response body')
+    if (!response.body) throw new StreamTruncatedError('gemini', 'stream request returned no response body')
     const pending = new Map<string, ToolCall>(), occurrences = new Map<string, number>()
     let emitted = false, terminal = false
     for await (const data of internalSseData(response.body, signal)) {

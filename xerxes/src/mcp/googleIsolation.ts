@@ -5,6 +5,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { isRecord } from '../core/parse.js'
 import type { ToolExecutionContext } from '../executors/toolRegistry.js'
+import { isHostedToolName } from '../tools/mcpTools.js'
 import type { ToolDefinition } from '../types/toolCalls.js'
 import type { GoogleRequest } from './googleTools.js'
 
@@ -13,14 +14,16 @@ export const GOOGLE_TOOL_NAMES: ReadonlySet<string> = Object.freeze(new Set([
   'gmail_search', 'gmail_read', 'gmail_draft', 'gmail_send', 'calendar_list', 'calendar_create', 'calendar_update', 'calendar_delete',
 ]))
 export const isGoogleToolName = (name: string): boolean => GOOGLE_TOOL_NAMES.has(name)
+export const isPrivateToolName = (name: string): boolean => isGoogleToolName(name) || isHostedToolName(name)
 
 // Fixed literals: refusals never echo arguments, account data or provider text.
 export const GOOGLE_DELEGATION_REFUSAL = 'Google tools are available only to the main agent of a private, local Xerxes Desktop chat. Delegated agents, swarm workers and side questions cannot use them.'
 export const GOOGLE_INELIGIBLE_REFUSAL = 'Google tools require a private, local Xerxes Desktop chat with network access.'
-export const GOOGLE_FORK_REFUSAL = 'This history contains Google tool data, so it cannot be forked into a swarm worker. Add the worker without fork and brief it explicitly.'
-export const GOOGLE_SIDE_QUESTION_NOTICE = 'The session transcript is withheld from this side question because it contains private Google data.'
+export const GOOGLE_FORK_REFUSAL = 'This history contains private connector data, so it cannot be forked into a swarm worker. Add the worker without fork and brief it explicitly.'
+export const GOOGLE_SIDE_QUESTION_NOTICE = 'The session transcript is withheld from this side question because it contains private connector data.'
 /** Session metadata key set once a Google request is attempted; it survives compaction of the transcript. */
 export const GOOGLE_DATA_METADATA_KEY = 'google_data_used'
+export const CONNECTOR_DATA_METADATA_KEY = 'hosted_connector_data_used'
 
 export type DelegatedKind = 'subagent' | 'resumed-subagent' | 'swarm-worker' | 'side-question'
 export interface DelegatedCaller { readonly kind: DelegatedKind }
@@ -49,7 +52,7 @@ export async function* iterateAsDelegate<T>(kind: DelegatedKind, source: AsyncIt
   }
 }
 
-const delegatedMetadata = (metadata: Readonly<Record<string, unknown>>): boolean =>
+export const delegatedMetadata = (metadata: Readonly<Record<string, unknown>>): boolean =>
   !!metadata.swarmWorkerSessionId || !!metadata.swarmMember || !!metadata.swarmSessionId || metadata.sideQuestion === true
   || metadata.session_kind === 'subagent' || !!metadata.subagent_id || !!metadata.subagent_handle_id || !!metadata.parent_session_id
 
@@ -58,7 +61,7 @@ export function assertGoogleCallerAllowed(context?: Pick<ToolExecutionContext, '
   if (delegatedCaller() || (context !== undefined && delegatedMetadata(context.metadata))) throw new Error(GOOGLE_DELEGATION_REFUSAL)
 }
 
-export const withoutGoogleTools = <T extends ToolDefinition>(tools: readonly T[]): T[] => tools.filter(t => !isGoogleToolName(t.function.name))
+export const withoutGoogleTools = <T extends ToolDefinition>(tools: readonly T[]): T[] => tools.filter(t => !isPrivateToolName(t.function.name))
 
 export interface GoogleRequestGate {
   readonly accounts: { request(service: 'gmail' | 'calendar', path: string, init?: RequestInit): Promise<unknown> } | undefined
@@ -87,11 +90,11 @@ function callName(call: unknown): string | undefined {
  * whole history instead of redacting individual messages.
  */
 export function transcriptHasGoogleData(messages: readonly unknown[], executions: readonly unknown[] = [], metadata: Readonly<Record<string, unknown>> = {}): boolean {
-  if (metadata[GOOGLE_DATA_METADATA_KEY] === true) return true
+  if (metadata[GOOGLE_DATA_METADATA_KEY] === true || metadata[CONNECTOR_DATA_METADATA_KEY] === true) return true
   for (const message of messages) {
     if (!isRecord(message)) continue
-    if (message.role === 'tool' && typeof message.name === 'string' && isGoogleToolName(message.name)) return true
-    if (Array.isArray(message.tool_calls) && message.tool_calls.some(call => { const n = callName(call); return n !== undefined && isGoogleToolName(n) })) return true
+    if (message.role === 'tool' && typeof message.name === 'string' && isPrivateToolName(message.name)) return true
+    if (Array.isArray(message.tool_calls) && message.tool_calls.some(call => { const n = callName(call); return n !== undefined && isPrivateToolName(n) })) return true
   }
-  return executions.some(record => isRecord(record) && typeof record.name === 'string' && isGoogleToolName(record.name))
+  return executions.some(record => isRecord(record) && typeof record.name === 'string' && isPrivateToolName(record.name))
 }

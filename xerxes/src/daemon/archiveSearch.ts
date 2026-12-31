@@ -3,6 +3,7 @@
 
 import type { SessionSearchPort, SessionSearchRequest } from '../tools/agentMetaTools.js'
 import type { JsonObject } from '../types/toolCalls.js'
+import { stripTurnContext } from '../context/assembly.js'
 import { ArchiveHistory, searchableHistory } from './archiveHistory.js'
 import type { DaemonSession } from './runtime.js'
 
@@ -54,7 +55,7 @@ export function archiveSessionSearchPort(options: ArchiveSearchPortOptions): Ses
       const archived = await archive.archived(options.archivePath(sessionId)), history = searchableHistory(archived?.messages ?? [], live)
       const scored: { index: number; score: number; text: string; first: number }[] = []
       history.messages.forEach((message, index) => {
-        const text = messageText(message)
+        const text = message.role === 'user' ? stripTurnContext(messageText(message)) : messageText(message)
         if (!text) return
         const lower = text.toLowerCase()
         let score = 0, first = -1

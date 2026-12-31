@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 import { useLayoutEffect, useRef, type ReactElement, type RefObject } from 'react'
+import { isVscodeHost } from './host.js'
 import { isPerfPaused, subscribeDocumentTheme, subscribePerfPaused } from './pageVisibility.js'
 
 const bleed = 14, tau = Math.PI * 2
@@ -107,4 +108,5 @@ export function AnimatedEdge({ voice }: { voice?: RefObject<number> }): ReactEle
   return <span className={voice ? 'voice-edge' : 'decision-edge'} aria-hidden="true"><canvas ref={canvas} style={{ inset: -bleed, width: size, height: size }} /></span>
 }
 
-export function DecisionEdge(): ReactElement { return <AnimatedEdge /> }
+/** Marks the card that is waiting on the user. The desktop draws a plain edge in CSS; only the editor panel keeps the inked one. */
+export function DecisionEdge(): ReactElement { return isVscodeHost() ? <AnimatedEdge /> : <span className="decision-edge" aria-hidden="true" /> }

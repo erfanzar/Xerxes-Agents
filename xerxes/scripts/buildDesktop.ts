@@ -12,6 +12,7 @@ import { DIST_DIR, PACKAGE_DIR, REPO_ROOT, readPackageVersion, requireDaemonBuil
 import { copySpeechEngine } from './speechEngine.js'
 import { buildVoiceAssets } from './buildVoice.js'
 import { buildPhononHelper, VOICE_BUILD_MANIFEST } from './phononToolchain.js'
+import { buildTinyAsrHelper } from './tinyAsrToolchain.js'
 
 const outputDirectory = join(DIST_DIR, 'desktop')
 const rendererOutput = join(outputDirectory, 'renderer')
@@ -35,6 +36,11 @@ async function buildDesktop(): Promise<void> {
     await buildPhononHelper({
       packageDir: PACKAGE_DIR, outputDirectory,
       targetDir: process.env.CARGO_TARGET_DIR || join(REPO_ROOT, 'node_modules/.cache/xerxes-phonon'),
+    })
+    await buildTinyAsrHelper({
+      packageDir: PACKAGE_DIR, outputDirectory,
+      targetDir: process.env.CARGO_TARGET_DIR || join(REPO_ROOT, 'node_modules/.cache/xerxes-tinyasr'),
+      modelCache: join(REPO_ROOT, 'node_modules/.cache/xerxes-asr-models'),
     })
     const sdk = Bun.spawnSync(['xcrun', '--sdk', 'macosx', '--show-sdk-version'])
     if (Number.parseInt(sdk.stdout.toString(), 10) >= 26) {
@@ -87,7 +93,7 @@ async function buildDesktop(): Promise<void> {
     }, null, 2)}\n`, 'utf8'),
     writeFile(join(rendererOutput, 'theme.css'), themeStylesheet(), 'utf8'),
     ...['orb.html', 'orb.css', 'artemis.html', 'artemis.css', 'screenLook.html', 'screenLook.css', 'permissionSetup.html', 'permissionSetup.css'].map(a => cp(join(rendererSrc, a), join(rendererOutput, a))),
-    ...['index.html', 'app.css', 'atelier.css', 'layout.css', 'vibes.css', 'neo.css'].map(a => cp(join(rendererSrc, a), join(rendererOutput, a))),
+    ...['index.html', 'app.css', 'atelier.css', 'layout.css', 'vibes.css', 'desk.css', 'neo.css'].map(a => cp(join(rendererSrc, a), join(rendererOutput, a))),
     cp(join(rendererSrc, 'backgrounds'), join(rendererOutput, 'backgrounds'), { recursive: true }),
     cp(join(PACKAGE_DIR, 'node_modules/@xterm/xterm/css/xterm.css'), join(rendererOutput, 'xterm.css')),
     cp(join(REPO_ROOT, 'assets/logo-128.png'), join(rendererOutput, 'logo-128.png')),

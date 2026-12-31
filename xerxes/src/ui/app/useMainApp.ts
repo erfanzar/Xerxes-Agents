@@ -430,6 +430,7 @@ export function useMainApp(gw: GatewayClient) {
     const handler = (ev: GatewayEvent) => onEventRef.current(ev)
     const closedHandler = () => {
       if (!gw.hasConnectionLease) turnController.reset()
+      else patchTurnState({ networkRetrying: false, retryProgress: null })
       patchOverlayState({ approval: null, clarify: null, confirm: null, sudo: null, secret: null })
       const cur = getUiState()
       const plan = planGatewayRecovery(cur.sid, recoverSidRef.current, recoveryAtRef.current, Date.now(), cur.disconnected ? cur.info?.session_id ?? null : null)

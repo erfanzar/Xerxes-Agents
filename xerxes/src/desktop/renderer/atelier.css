@@ -441,7 +441,6 @@ html,body,#root,.app.atelier,:root[data-backdrop] :is(body,#root,.app.atelier),:
   & .chat__head{& .tabs{gap:var(--s-3);flex-wrap:nowrap;scrollbar-width:none;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 20px),transparent);overflow:auto hidden}&>.workspace-page-nav{display:flex;align-items:center;gap:var(--s-2);flex:0 1 auto;min-width:0}}
   & .chat__body--home{overflow:auto;overscroll-behavior:contain;padding-block:clamp(16px,5vh,48px) 20px;box-sizing:border-box}
   & .execution-row{position:relative;padding:1px 0}
-  & .wsmenu__cap{padding:6px 10px 2px}
   & .jump-latest{padding:6px 14px}
   & .pcard__actions{padding-left:17px;margin-left:-8px}
   & .row__s.keyhints{display:flex;flex-wrap:wrap;gap:var(--s-3);align-items:center}
@@ -1286,6 +1285,10 @@ html,body,#root,.app.atelier,:root[data-backdrop] :is(body,#root,.app.atelier),:
 .composer__ring-fill{fill:none;stroke:var(--x-secondary);stroke-width:2;stroke-linecap:round}
 .composer__ring.is-high .composer__ring-fill{stroke:var(--x-failed,#e5484d)}
 @container (max-width:560px){.atelier .repobar__branch,.atelier .composer__toolbar .composer__text[aria-pressed]{display:none}}
+/* Closing by itself, the threads panel slides out and the conversation widens with it. Closing it by hand stays instant.
+   Idle and unfocused windows pause every animation, and this one only ever plays after a minute of idling. */
+@keyframes side-leave{from{margin-left:0;opacity:1}to{margin-left:calc(-1*var(--sidebar-width,240px));opacity:0}}
+@media (prefers-reduced-motion:no-preference){.atelier--focus:not(.app--narrow) #session-sidebar[data-leaving]{display:flex;pointer-events:none;animation:side-leave .32s cubic-bezier(.32,.72,0,1) both;animation-play-state:running!important}}
 .wgroup__head{&>.wgroup__cap{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}&:has(>.wgroup__cap) .wgroup__add{align-self:flex-end}}
 .wgroup[data-collapsed] .wgroup__caret,.acard__chev:not(.is-open){transform:rotate(-90deg)}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none !important;transition-property:color,background-color,border-color,opacity !important}.atelier :is(.msg__actions,.wgroup__caret){transition:none}.xerxes-dot-grid__dot{animation:none}}
@@ -2094,7 +2097,7 @@ details.swarm-ov-card[open]>.swarm-ov-card__head,.swarm-inspector__tool-details{
 .swarm-battlefield__member-label{fill:var(--x-title);font:500 var(--ui-small)/1 var(--sans);transition:fill 120ms ease}
 .swarm-battlefield__member[data-state='done'] .swarm-battlefield__member-label,.swarm-battlefield__member[data-state='killed'] .swarm-battlefield__member-label,.swarm-graph__marker--wait{fill:var(--x-secondary)}
 .swarm-battlefield__member-caption{fill:var(--x-meta);font:400 11px/1 var(--sans)}
-.swarm-battlefield__member-dot[data-state='done'],.swarm-battlefield__member-dot[data-state='killed']{fill:var(--x-done)}
+.swarm-battlefield__member-dot[data-state='done']{fill:var(--x-done)}
 .swarm-battlefield__status-dot[data-tone='rose'],.swarm-battlefield__member-dot[data-state='error']{fill:var(--x-failed)}
 .swarm-battlefield__overflow-text{fill:var(--x-meta);font:500 11px/1 var(--sans);font-variant-numeric:tabular-nums}
 .swarm-battlefield__vector-path{stroke-width:1.6;opacity:.84;stroke-linecap:round}
@@ -2344,8 +2347,8 @@ details.swarm-ov-card[open]>.swarm-ov-card__head,.swarm-inspector__tool-details{
   & button{display:flex;width:100%;border:0;background:transparent;color:inherit;cursor:pointer;margin:0;padding:0;text-align:left}
   & .turn-nav__mark{align-items:center;height:10px;padding-left:4px}
   & .turn-nav__mark span{display:block;width:6px;height:2px;background:var(--x-meta);opacity:.48;transition:width .12s,opacity .12s}
-  & .turn-nav__mark:has(+ .turn-nav__mark + .turn-nav__mark:hover) span,& .turn-nav__mark:hover + .turn-nav__mark + .turn-nav__mark span{width:11px;opacity:.65}
-  & .turn-nav__mark:has(+ .turn-nav__mark:hover) span,& .turn-nav__mark:hover + .turn-nav__mark span{width:17px;opacity:.8}
+  & .turn-nav__mark[data-near='2'] span{width:11px;opacity:.65}
+  & .turn-nav__mark[data-near='1'] span{width:17px;opacity:.8}
   & .turn-nav__mark[data-saved] span{width:16px;background:var(--x-accent-text);opacity:1}
   & .turn-nav__mark[aria-current] span{width:12px;opacity:1;background:var(--x-title)}
   & .turn-nav__mark[data-saved][aria-current] span{background:var(--x-accent-text)}

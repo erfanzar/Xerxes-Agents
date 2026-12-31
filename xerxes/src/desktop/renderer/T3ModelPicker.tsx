@@ -10,6 +10,7 @@ import {
   resolveRuntimeList, runtimeSubtitle,
 } from './AcpRuntimePicker.js'
 import { RuntimeBrandIcon } from './BrandMark.js'
+import { isVscodeHost } from './host.js'
 import { openImportChatModal } from './ImportChatModal.js'
 import { PickerLayer, bareModelName, DELEGATION_CHOICES } from './Overlays.js'
 import { loadStoredStrings, saveStoredStrings, useFixedPlacement } from './pickerPrimitives.js'
@@ -52,6 +53,14 @@ export function preferredFavoriteEffort(favs: readonly string[], r: string, m: s
   for (const k of favs) { if (k.startsWith(pre)) { const id = k.slice(pre.length); if (id && (!ok || ok.has(id))) return id } }
 }
 export const compactModelTriggerName = (raw: string): string => { const c = bareModelName(raw).trim(); return !c ? 'Choose model' : c.replace(/^(?:Gemini|Claude|OpenAI)\s+/i, '').trim() || c }
+function nativeTriggerName(label: string): string {
+  const name = compactModelTriggerName(label)
+  if (name.length <= 24 || /\s/.test(name)) return name
+  // Keep the family and first parameter count; leave variant and quantization tags in the picker.
+  const parts = name.split(/[-_]+/)
+  const size = parts.findIndex(part => /^\d+(?:\.\d+)?[bm]$/i.test(part))
+  return size > 0 && size < parts.length - 1 ? parts.slice(0, size + 1).join(' ') : name
+}
 export const reasoningLevelLabel = (e: string): string => REASONING_LABELS[e.trim().toLowerCase()] ?? cap(e.trim())
 const permLabel = (m: string): string => PERM_LABELS[m] ?? (m ? cap(m.replace(/[-_]/g, ' ')) : 'Full access')
 
@@ -73,7 +82,7 @@ function groupModels(rows: readonly UnifiedModelEntry[]) {
 
 const pickerFields = [
   'sessionKey', 'cwd', 'storageScope', 'acpAgents', 'acpBinding', 'acpConnecting', 'acpError', 'connection', 'currentId', 'daemonWarning', 'delegationMode',
-  'model', 'models', 'modelsError', 'modelsLoading', 'permissionMode', 'pickerOpen', 'planMode', 'reasoningDefault',
+  'model', 'models', 'modelsError', 'modelsLoading', 'modelCatalogRevision', 'permissionMode', 'pickerOpen', 'planMode', 'reasoningDefault',
   'reasoningEffort', 'reasoningLevels', 'reasoningLoading', 'reasoningNote', 'runtimeUpdate', 'savedAcpBinding', 'turnActive',
   'harnessMode', 'harnessModePending', 'harnessModeError',
 ] as const satisfies readonly (keyof Snapshot)[]
@@ -93,6 +102,7 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
 
   const ext = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
   const displayExt = ext ?? (snap.savedAcpBinding && snap.savedAcpBinding.transport !== 'native' ? snap.savedAcpBinding : null)
+  const nativeDesktop = !displayExt && !isVscodeHost()
   const needsReconnect = Boolean(displayExt && !ext), activeRuntimeId = displayExt ? displayExt.agent_id : 'xerxes'
   const activeProvider: AgentBrandProvider = displayExt ? displayExt.provider : 'xerxes'
   const agents = useMemo(() => resolveRuntimeList(snap.acpAgents), [snap.acpAgents]), online = snap.connection === 'online', connecting = Boolean(snap.acpConnecting)
@@ -102,11 +112,11 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
   useEffect(() => { setFooterPanel(null) }, [snap.sessionKey, activeRuntimeId])
   const all = effectiveRail === 'all'
   const codexMismatch = (effectiveRail === 'codex' || (all && activeRuntimeId === 'codex')) && snap.daemonWarning && !snap.daemonWarning.startsWith('The app is older')
-  const [catalog, setCatalog] = useState<readonly PickerProfile[]>([])
+  const [catalog, setCatalog] = useState<readonly PickerProfile[] | null>(null)
   const [selectedProfile, setSelectedProfile] = useState('')
   // A slow discovery response must not undo a choice made while it was loading.
-  const profiles = useMemo(() => selectedProfile
-    ? catalog.map(p => ({ ...p, active: p.name === selectedProfile })) : catalog, [catalog, selectedProfile])
+  const profiles = useMemo(() => selectedProfile && catalog
+    ? catalog.map(p => ({ ...p, active: p.name === selectedProfile })) : catalog ?? [], [catalog, selectedProfile])
   const [catalogError, setCatalogError] = useState(''), [loading, setLoading] = useState(false)
   const [selectionError, setSelectionError] = useState(''), [selecting, setSelecting] = useState(false)
   const [revision, setRevision] = useState(0)
@@ -117,13 +127,14 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
     if (!open || !online) return
     const request = new AbortController(), refresh = refreshing.current
     refreshing.current = false
+    if (nativeDesktop) setCatalog(null)
     setLoading(true); setCatalogError(''); setSelectionError('')
     void store.loadPickerProfiles(request.signal, setCatalog, refresh).catch(error => {
       if (!request.signal.aborted) setCatalogError(error instanceof Error ? error.message : String(error))
     }).finally(() => { if (!request.signal.aborted) setLoading(false) })
     return () => request.abort()
-  }, [open, online, snap.sessionKey, snap.currentId, workspace, revision])
-  useEffect(() => { setCatalog([]); setSelectedProfile(''); setCursorKey('') }, [open, snap.sessionKey, snap.currentId, workspace])
+  }, [open, online, snap.sessionKey, snap.currentId, workspace, revision, nativeDesktop, snap.modelCatalogRevision])
+  useEffect(() => { setCatalog(null); setSelectedProfile(''); setCursorKey('') }, [open, snap.sessionKey, snap.currentId, workspace])
   const retry = (): void => { refreshing.current = true; setRevision(r => r + 1) }
 
   // ACP agents advertise models after a connection. Remember only names and IDs
@@ -139,6 +150,7 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
   const openPicker = (): void => {
     setSelectedRail('all'); setSearch(''); setFooterPanel(null); setCustomOpen(false); setOpen(true)
     if (online) {
+      if (nativeDesktop) setLoading(true)
       void store.refreshAcpAgents({ silent: true, includeModels: true })
       if (!displayExt) store.loadReasoningLevels({ silent: snap.reasoningLevels.length > 0 })
     }
@@ -186,15 +198,15 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
         runtimeId: 'xerxes', provider: 'xerxes' as const, group, profile, active: m.id === current,
       }))
     })
-    // Older runtimes can still supply an unscoped native list.
-    if (loading) return []
+    // A scoped list, even an empty one, supersedes older unscoped choices.
+    if (loading || (nativeDesktop && (catalog !== null || catalogError || snap.modelsLoading || snap.modelsError))) return []
     const models = new Map(snap.models.map(m => [m.id, m]))
-    if (!displayExt && snap.model && !models.has(snap.model)) models.set(snap.model, { id: snap.model, provider: 'Xerxes' })
+    if (!nativeDesktop && !displayExt && snap.model && !models.has(snap.model)) models.set(snap.model, { id: snap.model, provider: 'Xerxes' })
     return [...models.values()].map(m => ({
       key: `xerxes:${m.id}`, id: m.id, name: m.label || bareModelName(m.id), runtimeId: 'xerxes',
       provider: 'xerxes', group: m.provider || 'Xerxes', active: !displayExt && m.id === snap.model,
     }))
-  }, [open, profiles, snap.model, snap.models, displayExt, loading])
+  }, [open, profiles, snap.model, snap.models, snap.modelsLoading, snap.modelsError, displayExt, loading, nativeDesktop, catalog, catalogError])
 
   const acpEntries = useMemo<UnifiedModelEntry[]>(() => {
     if (!open) return []
@@ -307,7 +319,8 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
 
   const matchedNative = !displayExt && snap.model ? (profiles.find(p => p.active)?.models ?? snap.models).find(m => m.id === snap.model) : undefined
   const fullModelLabel = displayExt ? activeAcpModelLabel(displayExt) : matchedNative?.label?.trim() || (snap.model ? bareModelName(snap.model) : 'Choose model')
-  const shortModelLabel = compactModelTriggerName(fullModelLabel), activeEffort = snap.reasoningEffort || snap.reasoningDefault
+  const shortModelLabel = nativeDesktop ? nativeTriggerName(fullModelLabel) : compactModelTriggerName(fullModelLabel)
+  const activeEffort = snap.reasoningEffort || snap.reasoningDefault
   const activeThoughtLabel = displayExt ? (displayExt.current_model_unavailable ? 'Unavailable' : activeAcpThoughtLevelLabel(displayExt)) : snap.reasoningLevels.length > 0 && activeEffort ? reasoningLevelLabel(activeEffort) : null
   const thinkingLevels: ReadonlyArray<{ readonly id: string; readonly label: string; readonly active: boolean; readonly description?: string }> = ext
     ? (ext.thought_levels ?? []).map(o => ({ id: o.id, label: o.name && o.name.toLowerCase() !== o.id.toLowerCase() ? o.name : reasoningLevelLabel(o.id), active: o.id === ext.thought_level, ...(o.description ? { description: o.description } : {}) }))
@@ -338,6 +351,7 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
         <RuntimeBrandIcon provider={activeProvider} size={15} className="t3-model-trigger__glyph" />
         <span className="t3-model-trigger__name">{connecting ? 'Connecting…' : shortModelLabel}</span>
         {activeThoughtLabel && !connecting && <span className="t3-model-trigger__effort">{activeThoughtLabel}</span>}
+        {nativeDesktop && <T3Icon name="chevronDown" size={12} className="t3-model-trigger__caret" />}
       </button>
 
       <PickerLayer>{open && <>

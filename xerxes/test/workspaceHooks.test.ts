@@ -119,3 +119,15 @@ test('hook preview resolves aliases, preserves execution order, and never execut
   expect(await Bun.file(join(root, 'should-not-exist')).exists()).toBe(false)
   expect(await Bun.file(join(root, 'untrusted')).exists()).toBe(false)
 }, 'xerxes-hook-preview-'))
+
+test('hooks can be inspected before any chat is open', () => withTempDir(async root => {
+  const home = join(root, 'home')
+  await mkdir(home)
+  await Bun.write(join(home, 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'finish' }] }] } }))
+  const hooksFor = workspaceShellHooks({ home, allowWorkspace: false, reportError: () => {} })
+  const runtime = new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: root, sessionDirectory: join(root, 'sessions'), hookRunnerForSession: s => hooksFor(s.cwd) })
+  try {
+    expect(runtime.inspectHooks('not-open')).toMatchObject({ workspace: root, hooks: [{ command: 'finish' }] })
+    expect(runtime.sessionStatus('not-open')).toBeUndefined()
+  } finally { await runtime.shutdown() }
+}, 'xerxes-no-chat-hooks-'))

@@ -12,6 +12,7 @@ import { InMemoryDaemonRuntime } from '../src/daemon/runtime.js'
 import { DaemonServer } from '../src/daemon/server.js'
 import { saveLocalProfile } from '../src/local/cliEntry.js'
 import { probeLoadedWindows, systemWindowFetch, type LoadedWindows, type ProbeLoadedWindowsInput } from '../src/local/loadedWindow.js'
+import { completionsDeferredToolsMode } from '../src/llms/deferredTools.js'
 import { seedModelsDev } from './fixtures/modelsDev.js'
 
 seedModelsDev()
@@ -128,4 +129,19 @@ test('a cloud profile is never probed', async () => {
   const { client, profileStore } = await daemonFor('https://models.example.test/v1', async () => { probes += 1; return { ok: true, engine: 'llama-server', window: 1 } })
   expect(await client.request(1, 'fetch_models', { profile_name: 'bonsai-local' })).toMatchObject({ ok: true })
   expect(probes).toBe(0); expect(profileStore.get('bonsai-local')?.model_capabilities?.[KEY]).toEqual({})
+})
+
+test("a local server's statement that it reads mid-chat tool definitions is used for that server and saved", async () => {
+  let supported: boolean | undefined = true
+  const http = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ data: [{ id: KEY, ...(supported === undefined ? {} : { supports_dynamic_tools: supported }) }] }) })
+  cleanups.push(() => http.stop(true))
+  const baseUrl = `${http.url.href}v1`
+  const { client, profileStore } = await daemonFor(baseUrl)
+  await client.request(1, 'fetch_models', { profile_name: 'bonsai-local' })
+  expect(completionsDeferredToolsMode('openai', KEY, baseUrl)).toBe('kimi')
+  expect(completionsDeferredToolsMode('openai', KEY, 'http://127.0.0.1:1/v1')).toBeUndefined()
+  expect(profileStore.get('bonsai-local')?.model_capabilities?.[KEY]).toEqual({ dynamic_tools: true })
+  supported = undefined
+  await client.request(2, 'fetch_models', { profile_name: 'bonsai-local' })
+  expect(completionsDeferredToolsMode('openai', KEY, baseUrl)).toBeUndefined()
 })

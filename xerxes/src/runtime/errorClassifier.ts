@@ -87,7 +87,7 @@ export class ErrorClassifier {
       return classified(ErrorKind.TRANSIENT, error, d.message, retryAfter)
     }
     if (d.code === MODEL_REFUSAL_CODE) return classified(ErrorKind.FATAL, error, d.message)
-    if (d.name === 'ConfigurationError') return classified(ErrorKind.FATAL, error, d.message, retryAfter)
+    if (d.name === 'ConfigurationError' || d.name === 'DataBoundaryError') return classified(ErrorKind.FATAL, error, d.message, retryAfter)
     if (d.name === 'ValidationError') return classified(ErrorKind.BAD_REQUEST, error, d.message, retryAfter)
     if (d.name === 'ConnectionError' || (d.code !== undefined && CONNECTION_CODES.has(d.code)) || isRecoverableNetworkError(error)) {
       return classified(ErrorKind.PROVIDER_DOWN, error, d.message)
@@ -242,6 +242,9 @@ export function isRecoverableNetworkError(error: unknown, depth = 0): boolean {
   if (d.name === 'AbortError' || d.name === 'ConfigurationError' || d.status !== undefined) return false
   return d.name === 'ConnectionError' || d.name === 'ProviderConnectTimeoutError' || d.name === 'StreamInactivityError'
     || (d.code !== undefined && CONNECTION_CODES.has(d.code))
+    // Bun fetch reports EPROTO; a provider wrapper may preserve only the handshake text.
+    // Keep this behind the HTTP status guard so a rejection is not retried as a disconnect.
+    || d.code === 'EPROTO' || /\bTLS handshake failed\b/i.test(d.message)
     || (error instanceof TypeError && /(?:fetch failed|network(?: request)? failed)/i.test(d.message))
     || /Unable to connect\. Is the computer able to access the url\?/i.test(d.message)
     || CERT_ERR_RE.test(d.message)

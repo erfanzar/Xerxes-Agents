@@ -11,6 +11,7 @@ import { errorMessage, isRecord } from '../../core/parse.js'
 import { DEFAULT_MAX_TOOL_RESULT_BYTES, TOOL_SEARCH_LOADED_KEY, ToolRegistry, type ToolCapabilities, type ToolExecutionContext } from '../../executors/toolRegistry.js'
 import { skillActivationPrompt, skillMetadataIndexLine, type SkillRegistry } from '../../extensions/skills.js'
 import { expandSkillInstructions } from '../../extensions/skillInjection.js'
+import { noteSkillUse } from '../../extensions/skillUse.js'
 import { completeLlm, type LlmClient } from '../../llms/client.js'
 import { SpawnedAgentManager, type SpawnedAgentDescriptor, type SpawnedAgentManagerPort, type SpawnedAgentSnapshot } from '../../operators/subagents.js'
 import { UserPromptManager } from '../../operators/userPrompt.js'
@@ -278,7 +279,7 @@ export function registerToolSearchTool(registry: ToolRegistry, agentId = 'defaul
 }
 
 export function registerClaudeSkillTool(registry: ToolRegistry, skillRegistry: SkillRegistry, agentId = 'default', defaultCwd: () => string = () => process.cwd()): ToolDefinition {
-  registry.replace(SKILL_TOOL_DEFINITION, (inputs, context) => renderSkill(skillRegistry, inputs, skillCommandCwd(context, defaultCwd)), agentId, CLAUDE_WORKFLOW_TOOL_CAPABILITIES.SkillTool)
+  registry.replace(SKILL_TOOL_DEFINITION, (inputs, context) => renderSkill(skillRegistry, inputs, skillCommandCwd(context, defaultCwd), context.sessionId), agentId, CLAUDE_WORKFLOW_TOOL_CAPABILITIES.SkillTool)
   return SKILL_TOOL_DEFINITION
 }
 
@@ -323,7 +324,7 @@ export class ClaudeWorkflowTools {
       case 'ToolSearchTool': return this.searchTools(inputs, context)
       case 'SkillTool':
         if (this.options.skillRegistry === undefined) throw new ClientError('skills', 'no SkillRegistry is attached to this Claude workflow session')
-        return renderSkill(this.options.skillRegistry, inputs, skillCommandCwd(context, () => this.options.workspaceRoot ?? process.cwd()))
+        return renderSkill(this.options.skillRegistry, inputs, skillCommandCwd(context, () => this.options.workspaceRoot ?? process.cwd()), context.sessionId)
       case 'PlanTool': return this.plan(inputs, context, signal)
       default: throw new ValidationError('tool', 'is not handled by ClaudeWorkflowTools', name)
     }
@@ -487,7 +488,7 @@ export function clipPlanResult(result: string, limit: number, taskId: string): s
 const skillCommandCwd = (context: ToolExecutionContext, fallback: () => string): string =>
   typeof context.metadata?.project_root === 'string' && context.metadata.project_root ? context.metadata.project_root : fallback()
 
-async function renderSkill(registry: SkillRegistry, inputs: JsonObject, cwd: string): Promise<string> {
+async function renderSkill(registry: SkillRegistry, inputs: JsonObject, cwd: string, sessionId: string | undefined): Promise<string> {
   const skillName = optionalString(inputs, 'skill_name')?.trim()
   if (!skillName) {
     if (optionalString(inputs, 'args')?.trim()) throw new ValidationError('skill_name', 'is required when args is provided')
@@ -495,6 +496,7 @@ async function renderSkill(registry: SkillRegistry, inputs: JsonObject, cwd: str
   }
   const skill = registry.get(skillName)
   if (skill === undefined) return `No installed skill has that exact name.\n${renderSkillSearch(registry, { query: skillName })}`
+  noteSkillUse(sessionId, skill.metadata.name)
   const args = optionalString(inputs, 'args')?.trim()
   const instructions = await expandSkillInstructions(skill.instructions, { allowCommandExecution: skill.allowCommandExecution !== false, ...(args ? { args } : {}), cwd })
   return skillActivationPrompt({ ...skill, instructions }, args ? { request: args } : {})

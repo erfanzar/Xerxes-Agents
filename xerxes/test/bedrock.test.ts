@@ -288,7 +288,8 @@ describe('BedrockConverseClient streaming', () => {
 
   test('a stream without a stop reason is an error, not a silent success', async () => {
     const scripted = scriptedTransport([{ contentBlockDelta: { contentBlockIndex: 0, delta: { text: 'orphan' } } }])
-    await expect(collect(new BedrockConverseClient({ env: EMPTY_ENV, createClient: () => scripted.transport }).stream(claudeRequest()))).rejects.toThrow(/without a stop reason/)
+    await expect(collect(new BedrockConverseClient({ env: EMPTY_ENV, createClient: () => scripted.transport }).stream(claudeRequest())))
+      .rejects.toMatchObject({ name: 'StreamTruncatedError', message: expect.stringMatching(/without a stop reason/) })
   })
 
   test('the client resolves bearer-token auth from AWS_BEARER_TOKEN_BEDROCK', async () => {

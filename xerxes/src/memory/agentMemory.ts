@@ -2,7 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { createHash } from 'node:crypto'
-import { appendFile, mkdir, open, readdir, realpath, stat } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { appendFile, mkdir, open, readdir, realpath, rename, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ValidationError } from '../core/errors.js'
 import { xerxesHome } from '../daemon/paths.js'
@@ -363,6 +364,14 @@ export const parseMemoryFrontmatter = parseFrontmatter
 export function defaultGlobalMemoryDirectory(): string { return join(xerxesHome(), 'memory') }
 export function projectMemoryDirectoryFor(projectRoot: string, salt = process.env.XERXES_PROJECT_SALT): string {
   return join(xerxesHome(), 'projects', createHash('sha256').update(`${salt?.trim() || 'xerxes-project-salt'}|${resolve(projectRoot)}`, 'utf8').digest('hex').slice(0, 12), 'memory')
+}
+/** A project's notes live in a folder named after its path. Existing notes at the new path are never replaced. */
+export async function moveProjectMemory(from: string, to: string): Promise<'moved' | 'kept' | 'none'> {
+  const source = dirname(projectMemoryDirectoryFor(from)), target = dirname(projectMemoryDirectoryFor(to))
+  if (!existsSync(source)) return 'none'
+  if (existsSync(target)) return 'kept'
+  await rename(source, target)
+  return 'moved'
 }
 export function normalizeScope(scope: AgentMemoryScope | string): AgentMemoryScope {
   if (scope === AgentMemoryScope.GLOBAL || scope === AgentMemoryScope.PROJECT) return scope

@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { stripTurnContext } from '../src/context/assembly.js'
 import { BUILTIN_AGENTS } from '../src/agents/definitions.js'
 import { SubAgentManager, type SubagentTaskRunRequest } from '../src/agents/subagentManager.js'
 import { ValidationError } from '../src/core/errors.js'
@@ -81,7 +82,7 @@ for (const tool of ['AgentTool', 'SendMessageTool']) {
       const receipt = JSON.parse(await f.execute(tool, args)); expect(receipt).toMatchObject({ id: child.id, model: 'codex-new', attempt: 1 })
       await f.host.managerPort.wait([child.id], 5_000); expect(f.oldClient.requests).toHaveLength(1); expect(f.newClient.requests).toHaveLength(1)
       const request = f.newClient.requests[0]!; expect(request.model).toBe('codex-new'); expect(request.thinking?.effort).toBe('high')
-      expect(request.messages.filter(message => message.role === 'user').map(message => message.content)).toEqual(['Original brief', 'Continue with the new model'])
+      expect(request.messages.filter(message => message.role === 'user').map(message => stripTurnContext(String(message.content)))).toEqual(['Original brief', 'Continue with the new model'])
       expect(request.messages.some(message => message.role === 'assistant' && message.content === 'Reply from codex-old')).toBe(true)
       expect(request.tools?.map(tool => tool.function.name)).toEqual(['ReadFile']); const saved = f.host.managerPort.listHandles()[0]!
       expect(saved).toMatchObject({ id: child.id, historySessionId: child.historySessionId, name: 'worker', title: 'Saved worker', promptProfile: 'coder', sourceAgentId: 'parent', workspace: f.directory, providerRoute: f.route('new', 'codex-new'), providerProfile: 'new', reasoningEffort: 'high', status: 'completed', toolsets: ['ReadFile'] })
@@ -169,7 +170,7 @@ test.each(['explicit', 'plain'] as const)('a competing %s retry cannot overwrite
     expect(resumed).toMatchObject({ id: child.id, historySessionId: child.historySessionId, attempt: 1, model: 'codex-new', providerProfile: 'new', reasoningEffort: 'high' })
     expect(f.host.managerPort.listHandles()[0]).toMatchObject({ id: child.id, status: 'completed', lastOutput: 'Reply from codex-new' })
     expect(f.oldClient.requests).toHaveLength(1); expect(f.newClient.requests).toHaveLength(1)
-    expect(f.newClient.requests[0]?.messages.filter(message => message.role === 'user').map(message => message.content)).toEqual(['Delayed original brief', 'Resume after delayed cancellation'])
+    expect(f.newClient.requests[0]?.messages.filter(message => message.role === 'user').map(message => stripTurnContext(String(message.content)))).toEqual(['Delayed original brief', 'Resume after delayed cancellation'])
   } finally { finishValidation.resolve(); finishCancellation.resolve(); finishResumed.resolve(); release.resolve(); await f.close(); checkpoint.mockRestore() }
 })
 
@@ -260,7 +261,7 @@ test('inherited model switches recompute the current host route and keep the ori
     await f.host.managerPort.wait([child.id], 5_000)
     expect(resumed).toMatchObject({ id: child.id, model: 'codex-new', reasoningEffort: 'medium', providerRoute: newRoute, workspace: f.directory })
     expect(resumed.providerProfile).toBeUndefined(); expect(f.newClient.requests).toHaveLength(1)
-    expect(f.newClient.requests[0]?.messages.filter(message => message.role === 'user').map(message => message.content)).toEqual(['Inherited original brief', 'Inherited continuation'])
+    expect(f.newClient.requests[0]?.messages.filter(message => message.role === 'user').map(message => stripTurnContext(String(message.content)))).toEqual(['Inherited original brief', 'Inherited continuation'])
   } finally { await f.close() }
 })
 
@@ -282,7 +283,7 @@ test('a recovered terminal agent can explicitly replace a stale route without ch
     const result = await restarted.retry(child.id, { message: 'Recovered with a new provider', sourceAgentId: 'parent', selection: { model: 'codex-new', providerProfile: 'new', reasoningEffort: 'high' } })
     expect(result).toMatchObject({ id: child.id, historySessionId: child.historySessionId, attempt: 1, providerProfile: 'new', reasoningEffort: 'high', providerRoute: f.route('new', 'codex-new') })
     await restarted.managerPort.wait([child.id], 5_000)
-    expect(f.newClient.requests[0]?.messages.filter(message => message.role === 'user').map(message => message.content)).toEqual(['Original brief', 'Recovered with a new provider'])
+    expect(f.newClient.requests[0]?.messages.filter(message => message.role === 'user').map(message => stripTurnContext(String(message.content)))).toEqual(['Original brief', 'Recovered with a new provider'])
     expect(restarted.managerPort.listHandles()).toHaveLength(1)
   } finally { await restarted?.manager.shutdown(); await f.close() }
 })

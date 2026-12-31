@@ -6,7 +6,7 @@ import type { ProfileStore, ProviderProfile } from '../bridge/profiles.js'
 import type { LlmClient } from '../llms/client.js'
 import { DEFAULT_MAX_OUTPUT_TOKENS, isOpenAiOutputTokenProvider } from '../llms/outputTokens.js'
 import { resolveProvider, type ProviderName } from '../llms/providerRegistry.js'
-import { nativeSamplingDefaults } from '../llms/samplingDefaults.js'
+import { requestSampling, routeSampling } from '../llms/samplingDefaults.js'
 import { resolveTurnThinking } from '../runtime/thinkingLevels.js'
 import { LocalProviderEndpoint } from '../security/localProviderEndpoint.js'
 import { LocalProviderRelay, LocalProviderRelayError, type LocalProviderDefaults, type LocalProviderGrant, type LocalProviderGrantView, type RelayPeer } from '../security/localProviderRelay.js'
@@ -152,15 +152,14 @@ function profileDefaults(profile: ProviderProfile): LocalProviderDefaults {
   }
   const budgetTokens = num('thinking_budget', 1, Infinity, true), openAi = isOpenAiOutputTokenProvider(relayProvider(profile, profile.model) ?? '')
   const maxTokens = openAi && s.max_tokens === -1 ? undefined : num('max_tokens', 1, Infinity, true) ?? (openAi ? DEFAULT_MAX_OUTPUT_TOKENS : undefined)
-  const topP = num('top_p', 0, 1), native = nativeSamplingDefaults(profile.model || undefined, { provider: profile.provider, baseUrl: profile.base_url })
-  const temperature = num('temperature', 0, 2) ?? native.temperature, topK = num('top_k', 0, Infinity, true) ?? native.top_k
+  num('temperature', 0, 2); num('top_p', 0, 1); num('top_k', 0, Infinity, true); num('min_p', 0, 1) // Refuse a bad saved value.
   const thinking = resolveTurnThinking({ prompt: '', ultraMode: false, defaults: {
     ...(typeof s.thinking === 'boolean' ? { enabled: s.thinking } : {}), ...(budgetTokens === undefined ? {} : { budgetTokens }),
     ...(typeof s.reasoning_effort === 'string' ? { effort: s.reasoning_effort } : {}),
   } })
   return Object.freeze({
-    ...(maxTokens === undefined ? {} : { maxTokens }), ...(temperature === undefined ? {} : { temperature }),
-    ...(topK === undefined ? {} : { topK }), ...(topP === undefined ? {} : { topP }),
+    ...(maxTokens === undefined ? {} : { maxTokens }),
+    ...requestSampling(routeSampling(profile.model || undefined, { provider: profile.provider, baseUrl: profile.base_url }, s)),
     ...(typeof s.service_tier === 'string' && ['auto', 'default', 'flex', 'priority'].includes(s.service_tier) ? { serviceTier: s.service_tier } : {}),
     ...(thinking ? { thinking: Object.freeze({ ...(thinking.budgetTokens === undefined ? {} : { budgetTokens: thinking.budgetTokens }), effort: thinking.effort }) } : {}),
   })

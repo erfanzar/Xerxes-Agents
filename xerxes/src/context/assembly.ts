@@ -14,6 +14,8 @@ export interface ContextAssemblyInput {
 }
 
 export interface TurnContextInput {
+  /** Date and git state, sent once with the chat's first message; see sessionStart.ts. */
+  readonly sessionStart?: string
   readonly dateChange?: string; readonly goalStatus?: string; readonly recoveredSubagents?: string
   readonly memoryChanges?: string; readonly selfMemoryChanges?: string; readonly contextDeltas?: string
   readonly approvedLessons?: string; readonly instructionUpdates?: string
@@ -36,7 +38,7 @@ const SYSTEM_LAYERS: readonly { readonly name: string; readonly key: keyof Conte
 ]
 
 const TURN_LAYERS: readonly { readonly name: string; readonly key: keyof TurnContextInput }[] = [
-  { name: 'date_change', key: 'dateChange' }, { name: 'recovered_subagents', key: 'recoveredSubagents' },
+  { name: 'session_start', key: 'sessionStart' }, { name: 'date_change', key: 'dateChange' }, { name: 'recovered_subagents', key: 'recoveredSubagents' },
   { name: 'goal_status', key: 'goalStatus' }, { name: 'instruction_updates', key: 'instructionUpdates' },
   { name: 'context_deltas', key: 'contextDeltas' }, { name: 'memory_changes', key: 'memoryChanges' },
   { name: 'self_memory_changes', key: 'selfMemoryChanges' }, { name: 'approved_lessons', key: 'approvedLessons' },
@@ -83,7 +85,7 @@ export function renderTurnContext(segments: readonly SystemPromptSegment[]): str
   return `${TURN_CONTEXT_PREAMBLE}${facts.join('\n\n')}\n</turn-context>`
 }
 
-const LEADING_TURN_CONTEXT = /^(?:\s*<turn-context>[\s\S]*?<\/turn-context>\s*)+/
+export const LEADING_TURN_CONTEXT = /^(?:\s*<turn-context>[\s\S]*?<\/turn-context>\s*)+/
 export const stripTurnContext = (text: string): string => text.replace(LEADING_TURN_CONTEXT, '')
 
 const MAX_DIGEST_CACHE = 32
