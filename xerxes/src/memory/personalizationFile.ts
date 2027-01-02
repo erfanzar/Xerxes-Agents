@@ -44,7 +44,8 @@ export interface ProfileFile {
   learning: boolean
   off: string[]
   notes: Row[]
-  pending: Row[]
+  /** Always empty: notes save without review. Older apps still require the field. */
+  readonly pending: readonly []
   blocked: string[]
 }
 
@@ -77,8 +78,11 @@ function decode(text: string): ProfileFile {
   const { revision, enabled, learning } = file
   if (file.version !== 1 || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1
     || typeof enabled !== 'boolean' || typeof learning !== 'boolean') invalid()
-  return { version: 1, revision, enabled, learning, off: hashes(file.off, MAX_OFF), notes: rows(file.notes, ids, false),
-    pending: rows(file.pending, ids, true), blocked: hashes(file.blocked, MAX_BLOCKED) }
+  const notes = rows(file.notes, ids, false)
+  rows(file.pending, ids, true)
+  // Recall used to start off, so learning without recall means it was never turned on. This app never writes that pair.
+  return { version: 1, revision, enabled: enabled || learning, learning, off: hashes(file.off, MAX_OFF), notes,
+    pending: [], blocked: hashes(file.blocked, MAX_BLOCKED) }
 }
 
 export class PrivateReadError extends Error {
@@ -136,7 +140,7 @@ export async function accessProfile<T>(home: string, write: boolean, operation: 
         const text = exists ? await readPrivateText(path, MAX_BYTES, 0o077) : undefined
         let file: ProfileFile
         try {
-          file = text === undefined ? { version: 1, revision: 0, enabled: false, learning: false, off: [], notes: [], pending: [], blocked: [] } : decode(text)
+          file = text === undefined ? { version: 1, revision: 0, enabled: true, learning: true, off: [], notes: [], pending: [], blocked: [] } : decode(text)
         } catch { throw new PersonalizationError('unavailable', 'Personal memory is damaged or from an unsupported version. The original was not changed.') }
         const before = file.revision, result = operation(file)
         if (write && file.revision !== before) {

@@ -44,7 +44,7 @@ export function grantScopeSet(grant: HubGrant): Set<HubScope> {
 export function assertGrantAllowed(kind: UserRow['kind'], grant: HubGrant): void {
   if (grant.effect === 'deny') return
   if ((grant.scopes ?? []).includes('question.delegated') || (kind === 'agent' && grantScopeSet(grant).has('question.delegated'))) {
-    throw new HubIdentityError('forbidden', 'question.delegated is only delegated by XERXES Autopilot and cannot be stored in a grant')
+    throw new HubIdentityError('forbidden', 'question.delegated is only delegated by Xerxes Autopilot and cannot be stored in a grant')
   }
   if (kind !== 'agent') return
   for (const scope of grantScopeSet(grant)) {

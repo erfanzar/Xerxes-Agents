@@ -859,6 +859,8 @@ export class ClaudeCodeClient implements LlmClient {
       let released = attempt === 0
       try {
         for await (const delta of this.attempt(request, signal, attempt > 0 ? NATIVE_CALL_CORRECTION : undefined)) {
+          // What a declined attempt wrote is not part of the reply a later retry continues.
+          if (delta.declined) { shown = ''; retraced = ''; released = true }
           const text = delta.content
           if (!text || released) { if (text) shown += text; yield delta; continue }
           retraced += text
@@ -945,7 +947,7 @@ export class ClaudeCodeClient implements LlmClient {
     }
     const abort = () => child.kill()
     signal?.addEventListener('abort', abort, { once: true })
-    const extractor = new FunctionCallExtractor(toolParameterTypes(tools))
+    let extractor = new FunctionCallExtractor(toolParameterTypes(tools))
     let usage: TokenUsage | undefined
     let streamed: TokenUsage | undefined
     let failure: ProviderError | undefined
@@ -961,6 +963,10 @@ export class ClaudeCodeClient implements LlmClient {
     const building = new Map<number, { id: string; name: string; json: string }>()
     let nativeEnded = false
     let nativeCutOff = false
+    let declined: { category?: string; explanation?: string } | undefined
+    let firstModel = ''
+    let servedBy = ''
+    const refused = () => stopReason === 'refusal' || stopReason === 'sensitive'
     const finishNative = (id: string, name: string, rawInput: unknown) => {
       nativeCalls.push({
         id: id || `call_cc_${Date.now().toString(36)}_n${nativeCalls.length}`,
@@ -990,13 +996,38 @@ export class ClaudeCodeClient implements LlmClient {
             try { finishNative(call.id, call.name, call.json.trim() ? JSON.parse(call.json) : {}) } catch { nativeCutOff = true }
           }
           if (inner.type === 'message_stop') responseEnded = true
-          if (inner.type === 'message_start' && responseEnded) { continued = true; break }
+          if (inner.type === 'message_start' && responseEnded) {
+            // After a refusal Claude Code asks again by itself, ending with the fallback model Anthropic permits.
+            // Any other second response is a turn of its own, and Xerxes runs those.
+            if (!refused()) { continued = true; break }
+            yield { declined: declined ?? {} }
+            extractor = new FunctionCallExtractor(toolParameterTypes(tools))
+            nativeCalls.length = 0
+            building.clear()
+            streamed = undefined
+            stopReason = ''
+            fallbackText = ''
+            sawText = false
+            responseEnded = false
+            nativeCutOff = false
+          }
           if (inner.type === 'message_start') {
+            const model = asRecord(inner.message).model
+            if (typeof model === 'string' && model) { servedBy = model; firstModel ||= model }
+            if (declined && servedBy !== firstModel) yield { answeredBy: servedBy }
             const start = usageOf(asRecord(inner.message).usage)
             if (start) streamed = { ...start, outputTokens: 0 }
           } else if (inner.type === 'message_delta') {
             const reason = asRecord(inner.delta).stop_reason
             if (typeof reason === 'string') stopReason = reason
+            if (refused()) {
+              // A repeated refusal can leave these out, so keep what the earlier one said.
+              const { category, explanation } = asRecord(asRecord(inner.delta).stop_details)
+              declined = {
+                ...declined, ...(typeof category === 'string' && category ? { category } : {}),
+                ...(typeof explanation === 'string' && explanation ? { explanation } : {}),
+              }
+            }
             const out = streamed ? finiteNumber(asRecord(inner.usage).output_tokens) : undefined
             if (streamed && out !== undefined) streamed = { ...streamed, outputTokens: out }
             if (reason === 'tool_use' && nativeCalls.length) { nativeEnded = true; break }
@@ -1061,8 +1092,8 @@ export class ClaudeCodeClient implements LlmClient {
       if (!sawResult && !responseEnded && !stopReason && !extractor.done && !nativeEnded) {
         throw new StreamTruncatedError(CLAUDE_CODE_PROVIDER, 'stream ended before message_stop or result')
       }
-      if (stopReason === 'refusal' || stopReason === 'sensitive') {
-        yield { finishReason: stopReason, ...(usage ? { usage } : {}) }
+      if (refused()) {
+        yield { finishReason: stopReason, declined: declined ?? {}, ...(usage ? { usage } : {}) }
         return
       }
       const toolCalls: ToolCall[] = [...nativeCalls, ...extractor.parsedCalls.map((c, i) => ({
@@ -1074,7 +1105,8 @@ export class ClaudeCodeClient implements LlmClient {
       // Stopping at malformed markup with no real call must request a correction, not
       // complete the turn with just the introductory prose. Never retry a valid batch.
       if (extractor.done && !toolCalls.length) throw claudeCodeFailure('The model’s tool call could not be parsed. No tool ran.')
-      usage ??= streamed
+      // After a refusal the final total can cover every attempt. Only the answer's own request measures the context.
+      usage = declined ? streamed ?? usage : usage ?? streamed
       if (usage) yield { usage }
       yield { ...(toolCalls.length ? { toolCalls } : {}), finishReason: toolCalls.length ? 'tool_calls' : extractor.cutOff || nativeCutOff || stopReason === 'max_tokens' ? 'length' : 'stop' }
     } finally {

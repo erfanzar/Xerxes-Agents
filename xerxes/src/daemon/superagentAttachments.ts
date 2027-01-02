@@ -33,7 +33,7 @@ export class SuperagentAttachments {
     db.exec(`CREATE TABLE IF NOT EXISTS local_attachments (id TEXT PRIMARY KEY, message TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, digest TEXT);
       CREATE INDEX IF NOT EXISTS local_attachments_message ON local_attachments(message)`)
     const cleanup = () => {
-      try { this.prune() } catch { console.warn('Unable to clean local XERXES previews') }
+      try { this.prune() } catch { console.warn('Unable to clean local Xerxes previews') }
     }
     cleanup()
     this.sweep = setInterval(cleanup, HOUR)
@@ -45,7 +45,7 @@ export class SuperagentAttachments {
   private checkDirectory(): void {
     const stat = lstatSync(this.directory)
     if (!stat.isDirectory() || (stat.mode & 0o777) !== 0o700 || stat.uid !== process.getuid?.() || realpathSync(this.directory) !== this.directory) {
-      throw new Error('XERXES needs a private attachment directory (0700).')
+      throw new Error('Xerxes needs a private attachment directory (0700).')
     }
   }
 

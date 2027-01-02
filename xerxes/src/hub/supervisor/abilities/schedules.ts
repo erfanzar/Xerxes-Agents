@@ -13,11 +13,17 @@ export interface Schedule extends WakeScope {
   readonly reason: string; readonly enabled: boolean; readonly nextRunAt: number
   readonly lastRunAt: number | null; readonly lastStatus: string | null; readonly runCount: number
   readonly createdAt: number; readonly updatedAt: number
+  /** Failed checks in a row, and why the last run failed. A good run or Resume clears both. */
+  readonly failures: number; readonly lastError: string | null
 }
+/** The check itself could not be done. Other errors, such as an unreachable model, say nothing about the schedule. */
+export class CheckFailedError extends Error {}
 export interface CreateScheduleInput { readonly name: string; readonly cronExpr: string; readonly timezone?: string; readonly reason: string; readonly enabled?: boolean }
 export interface ScheduleOptions {
   readonly clock?: () => number; readonly paused?: () => boolean; readonly authorized: (scope: NotebookScope) => boolean
   readonly deliver: (schedule: Schedule) => Promise<void>; readonly onError?: (error: unknown) => void
+  /** Called once when repeated failed checks pause a schedule. */
+  readonly onAutoPaused?: (schedule: Schedule) => void
 }
 export interface ParsedCron {
   readonly minutes: ReadonlySet<number>; readonly hours: ReadonlySet<number>; readonly daysOfMonth: ReadonlySet<number>
@@ -27,11 +33,14 @@ interface ScheduleRow {
   origin: StoredOrigin
   id: string; owner: string; thread: string; workspace: string; name: string; cron_expr: string; timezone: string
   reason: string; enabled: number; next_run_at: number; last_run_at: number | null; last_status: string | null
-  run_count: number; created_at: number; updated_at: number
+  run_count: number; created_at: number; updated_at: number; failures: number; last_error: string | null
 }
 
 export const MIN_CRON_INTERVAL_MS = 5 * 60_000
 export const MAX_ACTIVE_SCHEDULES_PER_OWNER = 50
+export const MAX_FAILED_CHECKS = 3
+/** Paused by its own failures, not by a person. */
+export const autoPaused = (s: Pick<Schedule, 'enabled' | 'failures'>): boolean => !s.enabled && s.failures >= MAX_FAILED_CHECKS
 const WEEKDAY: Readonly<Record<string, number>> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
 const FORMATTERS = new Map<string, Intl.DateTimeFormat>()
 
@@ -153,6 +162,7 @@ const toSchedule = (r: ScheduleRow): Schedule => ({
   id: r.id, origin: r.origin, owner: r.owner, thread: r.thread, workspace: r.workspace, name: r.name, cronExpr: r.cron_expr,
   timezone: r.timezone, reason: r.reason, enabled: r.enabled === 1, nextRunAt: r.next_run_at,
   lastRunAt: r.last_run_at, lastStatus: r.last_status, runCount: r.run_count, createdAt: r.created_at, updatedAt: r.updated_at,
+  failures: r.failures, lastError: r.last_error,
 })
 
 /** Durable recurring cron schedules scoped by (owner, thread, workspace). Data-only triggers. */
@@ -177,6 +187,9 @@ export class SupervisorSchedules {
       CREATE INDEX IF NOT EXISTS hub_superagent_schedules_due ON hub_superagent_schedules(enabled, next_run_at);
       CREATE INDEX IF NOT EXISTS hub_superagent_schedules_owner ON hub_superagent_schedules(owner, updated_at DESC);`)
     ensureWakeOrigin(db, 'schedules')
+    const columns = new Set(db.query<{ name: string }, []>('PRAGMA table_info(hub_superagent_schedules)').all().map(c => c.name))
+    if (!columns.has('failures')) db.exec('ALTER TABLE hub_superagent_schedules ADD COLUMN failures INTEGER NOT NULL DEFAULT 0')
+    if (!columns.has('last_error')) db.exec('ALTER TABLE hub_superagent_schedules ADD COLUMN last_error TEXT')
   }
 
   private assertActiveBudget(owner: string): void {
@@ -231,6 +244,7 @@ export class SupervisorSchedules {
       this.s.q(`UPDATE hub_superagent_schedules SET enabled=?, next_run_at=?, updated_at=?,
         origin=CASE WHEN ?='owner' THEN origin ELSE 'untrusted' END WHERE id=? AND owner=? AND thread=? AND workspace=?`)
         .run(enabled ? 1 : 0, nextRunAt, now, scope.origin ?? 'untrusted', id, scope.owner, scope.thread, scope.workspace)
+      if (enabled) this.s.q('UPDATE hub_superagent_schedules SET failures=0, last_error=NULL WHERE id=?').run(id)
     })
     this.refresh()
     return this.require(scope, id)
@@ -265,13 +279,14 @@ export class SupervisorSchedules {
           await this.options.deliver(snap)
           if (this.disposed) return fired
           const t = this.clock()
-          this.s.q("UPDATE hub_superagent_schedules SET last_status='delivered', updated_at=? WHERE id=?").run(t, row.id)
-          fired.push({ ...snap, lastStatus: 'delivered', updatedAt: t })
+          this.s.q("UPDATE hub_superagent_schedules SET last_status='delivered', failures=0, last_error=NULL, updated_at=? WHERE id=?").run(t, row.id)
+          fired.push({ ...snap, lastStatus: 'delivered', failures: 0, lastError: null, updatedAt: t })
         } catch (error) {
           if (!this.disposed) {
-            const t = this.clock()
-            this.s.q("UPDATE hub_superagent_schedules SET last_status='failed', updated_at=? WHERE id=?").run(t, row.id)
-            fired.push({ ...snap, lastStatus: 'failed', updatedAt: t })
+            const t = this.clock(), { paused, ...outcome } = this.recordFailure(row.id, error, t)
+            const failed: Schedule = { ...snap, ...outcome, lastStatus: 'failed', updatedAt: t }
+            fired.push(failed)
+            if (paused) { try { this.options.onAutoPaused?.(failed) } catch (e) { this.options.onError?.(e) } }
           }
           this.options.onError?.(error)
         }
@@ -280,6 +295,19 @@ export class SupervisorSchedules {
     }
     this.activeTick = run().finally(() => { this.activeTick = undefined; this.refresh() })
     return this.activeTick
+  }
+
+  /** Only a check that could not be done counts towards the pause. Read the row again: it may have changed during the run. */
+  private recordFailure(id: string, error: unknown, at: number): { paused: boolean; enabled: boolean; failures: number; lastError: string } {
+    const counts = error instanceof CheckFailedError, lastError = (error instanceof Error ? error.message : String(error)).slice(0, 400)
+    return this.s.tx(() => {
+      const row = this.s.q<{ enabled: number; failures: number }, [string]>('SELECT enabled, failures FROM hub_superagent_schedules WHERE id=?').get(id)
+      if (!row) return { paused: false, enabled: false, failures: 0, lastError }
+      const failures = row.failures + (counts ? 1 : 0), paused = counts && row.enabled === 1 && failures >= MAX_FAILED_CHECKS
+      const enabled = row.enabled === 1 && !paused
+      this.s.q("UPDATE hub_superagent_schedules SET last_status='failed', last_error=?, failures=?, enabled=?, updated_at=? WHERE id=?").run(lastError, failures, enabled ? 1 : 0, at, id)
+      return { paused, enabled, failures, lastError }
+    })
   }
 
   start(): void { if (!this.disposed) { this.started = true; this.refresh() } }

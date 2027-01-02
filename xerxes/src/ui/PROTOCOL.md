@@ -92,12 +92,14 @@ or writable and chat exclusions are unavailable. All profile calls use the
 normal serialized queue and skip workspace startup.
 
 - `personalization.get` returns `{ok:true,profile}` with `revision`, `enabled`,
-  `learning`, `chatOff`, visible `notes`, pending `suggestions` and last `used`
-  note IDs/reasons. Global and current project only.
+  `learning`, `chatOff`, visible `notes` and last `used` note IDs/reasons.
+  Global and current project only. `learning` is always false while `enabled` is.
 - `personalization.update` also requires `revision` and `mutation` (action:
-  `configure`, `chat`, `save`, `forget`, `accept`, `dismiss` or `import`; see
+  `configure`, `chat`, `save`, `forget` or `import`; see
   `client/personalization.ts`). Returns the updated profile. Errors include
   `{ok:false,code:'stale',error}`; refresh rather than replaying writes.
+  `save` and `import` accept `enable:true` to turn memory on in the same write.
+  Desktop sends it only when the owner leaves that choice on.
   Safety bounds: 10,000 characters per note, 10,000 notes per import and per
   profile, 12 MiB per stored profile. The last keeps a request or reply within
   the 16 MiB socket frame. `import` is all or nothing.
@@ -110,26 +112,34 @@ normal serialized queue and skip workspace startup.
   counts and a limit flag. Only the owner's Xerxes `memory/USER.md`,
   `~/.claude/projects/*/memory/*.md` and `~/.codex/memories/{memory_summary.md,MEMORY.md}`
   are checked. No raw files or chat history are returned. Preview writes nothing.
-  Only approved entries use the existing revision-checked `import` action, with
+  Only entries the owner chooses use the existing revision-checked `import` action, with
   `legacy`, `claude` or `codex` provenance. Manual imports use `paste`, `import`
   or `chatgpt`. Recall treats all notes as untrusted data.
 - `personalization.superagent` takes `action` of `list`, `correct` or `delete`.
   Changes require the saved `key` and matching `original` text. Corrections
   also require new `text`. Returns `{ok:true,entries:[{key,kind,text,updatedAt,reading?,quote?}]}`
   for up to 500 local owner notes or a stale, busy, invalid or unavailable
-  error. A reading is XERXES’s interpretation. Only the verified quote contains the
+  error. A reading is Xerxes’s interpretation. Only the verified quote contains the
   owner’s wording. Sensitive legacy values are masked. Use the returned key
   and displayed text for deletion. Corrections keep recent chat visible.
   Deleting hides the linked sentence until a new statement by the owner.
   The original transcript and shared agent files stay unchanged.
 
-Recall and suggestion collection default off independently. `chat` with
-`off:true` suppresses both even before a first turn; it follows the session ID
+Recall and automatic saving default on, with no review step. A stored profile
+with `learning` on and `enabled` off predates this and loads with both on. Both
+off stays off. `chat` with `off:true` suppresses both even before a first turn; it follows the session ID
 on resume. Only a direct human `turn.submit` from the composer with
 `personalization_input:true` can acquire request-only context. The marker is
 not authentication. Steers, `if_busy` collaboration, queued continuations,
 automation and composed prompts cannot acquire it.
-Approved matches can be sent to the chosen model; its answers can reflect them.
+With memory on, all saved notes go to the chosen model when they fit in
+36,000 rendered characters or about 5% of its context window, whichever is
+smaller. Larger profiles send a fixed set plus notes that share words with the
+message. Answers can reflect them. Notes are never added to stored messages.
+Lasting facts the owner types about themselves are saved in such a turn. The
+`RememberAboutUser` tool works only there too. It saves a note when that typed
+message asks for it or states it as a lasting fact, and supplies the words.
+Otherwise it refuses. Delegated agents cannot use it.
 
 On a local desktop connection, `initialize` may include `superagent_questions: true`
 alongside `session_owned_turns: true`. The client requests private Superagent review
@@ -331,7 +341,7 @@ params fall back to per-connection defaults.
 | `session.most_recent`   | `{ project_dir? }`                                           | `{ ok, session? }`                                         | Newest saved session in the resolved project boundary; used by resume-last.                                                                        |
 | `session.compress`      | `{ session_key? }`                                           | `{ ok, ... }`                                              | Provider-backed compaction on demand. Progress surfaces as `status_update` plus slash `notification`s, not as `compaction_begin`/`compaction_end`. |
 | `session.search`        | `{ query \| text, session_id?, limit? }`                      | `{ ok, results, stats }`                                   | Full-text search across every saved transcript, newest first; it stops reading once `limit` is met, so `stats` covers the transcripts read. `session_id` scopes to one transcript; `limit` defaults to 20 and must be a positive integer.                          |
-| `context_breakdown`     | `{ session_key? }`                                           | `{ ok, ... }`                                              | Per-section context accounting behind the context inspector.                                                                                       |
+| `context_breakdown`     | `{ session_key? }`                                           | `{ ok, ... }`                                              | Estimated context sizes, measured from the live messages while a turn runs. `system_prompt_tokens` (which includes `memory_tokens`), `tools_tokens` and `messages_tokens` (which includes `tool_result_tokens`) do not overlap. `run_tokens` is what the running turn added; it is absent when idle or when a mid-turn summary replaced the earlier messages. `assembled` is false until the first turn after a restart. `external` marks an agent that manages its own context. `context_limit` and `compact_at_tokens` are `0` when unknown or off. Also `model`, `total_tokens` and `summary_count` (at most 100).                                                                                       |
 | `changes.undo`          | `{ session_key?, path? }`                                    | `{ ok, ... }`                                              | Reverse recorded text edits for one exact recorded path, or all of them when `path` is empty. Not a general Git discard.                            |
 | `workspace.worktree`    | `{ session_key?, action: "create", name }`                   | `{ ok, ... }`                                              | Only `action: "create"` is supported; any other action is an explicit error.                                                                        |
 | `workspace.relocate`    | `{ from, to }` (absolute paths)                               | `{ ok, from, to, moved, warnings?: string[] }` or `{ ok: false, error }` | A project folder was renamed or moved: point every saved and open thread, the project's notes and its schedules at `to`. Refused while `from` still exists, when `to` is not a folder, and while a thread in the project is working. `moved` counts threads. Serialized; never accepted with `hub_auth`. |
@@ -438,7 +448,7 @@ terminal turn events by that identity instead of the currently selected tab.
 | `StepEnd`          | `step_end` *(bridge only)* | `n`                                                                                     |
 | `StepInterrupted`  | `step_interrupted` *(bridge only)* | —                                                                                       |
 | `SteerInput`       | `steer_input`         | `content`                                                                               |
-| `SteerApplied`     | `steer_applied`       | `contents: string[], count` — the steers just handed to the model at a step boundary; clients stop showing them as queued (a long goal round may not reach `turn_end` for hours). |
+| `SteerApplied`     | `steer_applied`       | `contents: string[], count` — the steers just handed to the model at a step boundary; clients stop showing them as queued (a long goal round may not reach `turn_end` for hours). Optional `attachments: { index, image_count, images? }[]` carries the images of `contents[index]` as data URLs; `images` omits any that do not fit one event. Image data is never written to the event journal file. |
 | `CompactionBegin`  | `compaction_begin` *(bridge only)* | —                                                                                       |
 | `CompactionEnd`    | `compaction_end` *(bridge only)* | —                                                                                       |
 | `HookTriggered`    | `hook_triggered` *(bridge only)* | `hook_name, trigger_type`                                                               |
@@ -486,7 +496,7 @@ losing turn output.
 | `swarm_event`        | broadcast  | `session_id, kind, head, status?, message?, member?, activity?` — live Xerxes Immortals lifecycle, worker activity, or board update (`titled`, `member_added`, `member_updated`, `member_killed`, `member_activity`, `message_posted`, `channel_updated`, `overview_updated`). |
 | `btw_event`          | broadcast  | `session_id, request_id, kind, question?, delta?, answer?, model?, error?, tool?` — live ephemeral side-question (`/btw` / `/side`) stream (`begin`, `delta`, `tool`, `end`, `error`). Never mutates session history. |
 | `acp_status`         | broadcast  | `session_id, binding, agents?` — active external ACP runtime binding (`AcpSessionBinding \| null`, e.g., Claude Code, Antigravity, custom stdio ACP, or `null` for native Xerxes) and discovered agent roster. |
-| `superagent_event`   | broadcast  | `kind, message_id?, sentence?, stop?, dot_id?, message?, step?, working?, working_since?, confirmation?, config?, autopilot?, autopilot_settings?, tasks?, dots?, item?, unread_count?, todos?, computer_use?, phase?, transaction?` — live local-first Superagent stream (`voice`, `message`, `step`, `status`, `confirmation`, `config`, `autopilot`, `tasks`, `dots`, `inbox`, `todos`, `computer_use`, `app_update`) emitted by the daemon's embedded `LocalSuperagent`. A `computer_use` event carries `{enabled,available,autonomous}` after the owner switches XERXES screen control or Autonomous computer control. An `app_update` event with `phase:'quitting'` and `transaction` asks the local Desktop to flush drafts and quit gracefully for an owner-confirmed update; it carries no paths. Thread events include `dot_id` for a Dot. A `todos` event carries the thread's full live checklist `{revision, items:[{id,content,status:'pending'\|'in_progress'\|'completed'}]}` after a `todo_write` changes it; clients keep the highest revision. `status` carries boolean `working`. Confirmations may include ISO `created_at`, `requested_by`, `confirmed_by`, `auto`, and `message`. Each `step` carries `{ id?, kind?: 'say' | 'tool', tool?, text, state?: 'running' | 'done' | 'error', at }` and updates in place by `id` across `running → done | error`. A local `voice` event carries the submitted `message_id` and either one speakable `sentence` or a terminal supervisor `stop`. Sentences include queue acknowledgments and short redacted action announcements. An `autopilot` event follows every Autopilot change, including expiry, and carries the same `autopilot` and `autopilot_settings` as `superagent.list {kind:'autopilot'}`. In a settings row `mode` is only the saved choice; `active:false` means Autopilot is off whatever `mode` says. Events omit raw audio, reasoning and tool payloads. |
+| `superagent_event`   | broadcast  | `kind, message_id?, sentence?, stop?, dot_id?, message?, step?, working?, working_since?, confirmation?, config?, autopilot?, autopilot_settings?, tasks?, dots?, item?, unread_count?, todos?, computer_use?, phase?, transaction?` — live local-first Superagent stream (`voice`, `message`, `step`, `status`, `confirmation`, `config`, `autopilot`, `tasks`, `dots`, `inbox`, `todos`, `computer_use`, `app_update`, `needs`) emitted by the daemon's embedded `LocalSuperagent`. A `needs` event carries nothing else: what needs the owner changed, so read `superagent.needs` again. A `computer_use` event carries `{enabled,available,autonomous}` after the owner switches Xerxes screen control or Autonomous computer control. An `app_update` event with `phase:'quitting'` and `transaction` asks the local Desktop to flush drafts and quit gracefully for an owner-confirmed update; it carries no paths. Thread events include `dot_id` for a Dot. A `todos` event carries the thread's full live checklist `{revision, items:[{id,content,status:'pending'\|'in_progress'\|'completed'}]}` after a `todo_write` changes it; clients keep the highest revision. `status` carries boolean `working`. Confirmations may include ISO `created_at`, `requested_by`, `confirmed_by`, `auto`, and `message`. Each `step` carries `{ id?, kind?: 'say' | 'tool', tool?, text, state?: 'running' | 'done' | 'error', at }` and updates in place by `id` across `running → done | error`. A local `voice` event carries the submitted `message_id` and either one speakable `sentence` or a terminal supervisor `stop`. Sentences include queue acknowledgments and short redacted action announcements. An `autopilot` event follows every Autopilot change, including expiry, and carries the same `autopilot` and `autopilot_settings` as `superagent.list {kind:'autopilot'}`. In a settings row `mode` is only the saved choice; `active:false` means Autopilot is off whatever `mode` says. Events omit raw audio, reasoning and tool payloads. |
 
 **Reflection proposal notifications.** The native `notification` payload for a new stored proposal is exactly:
 
@@ -1360,8 +1370,35 @@ not a session-only grant. This route never runs arbitrary commands or edits file
 The daemon embeds a local-first Superagent (`LocalSuperagent`, backed by `<xerxes home>/local-superagent.sqlite`)
 so `/superagent` and `/god` run locally on the host machine using the daemon's own `profileStore`
 and workspaces without requiring a remote Hub. All `superagent.{open,send,cancel,respond,config,list,control}`
-methods refuse signed `hub_auth` callers (local clients only) and stream live updates over the
-`superagent_event` broadcast notification. The local adapter relays private
+methods are for local clients and stream live updates over the
+`superagent_event` broadcast notification, which is never written to the event journal.
+
+One signed caller is accepted: the Hub owner in person (`principal_kind: user`, `hub_owner: true`),
+through the Hub installed on the same computer. The daemon compares the enrolled key with that Hub's own key.
+It advertises `owner_chat_v1_supported: true` in `runtime.status` and accepts only these forms:
+
+- `superagent.open {remotes?}` (`session.read`): the main thread. Each pending confirmation carries either
+  `detail` (every argument in full, up to 4 KiB) or `local_only: true`.
+- `superagent.send {text,source?,message_id,remotes?}` (`session.submit`). A repeated `message_id` returns `duplicate: true`.
+- `superagent.cancel {}` (`session.cancel`) and `superagent.respond {confirmation_id,decision}` (`permission.respond`).
+- `superagent.config {profile?,model?,effort?}` (`session.configure`).
+- `superagent.safety {revision?,paused?,killed?,limits?}` (`session.configure`): pause, stop and daily limits only.
+- `superagent.needs {id?,action?,minutes?}` (`session.submit`): reads the list of what needs the owner, or snoozes, dismisses
+  or asks again for one item. It never approves anything.
+
+`remotes` has the `workspaces` shape of `superagent.remotes.sync` and lists projects on machines the Hub links.
+It never removes projects reported by Desktop. A message sent this way cannot start or steer Antigravity, use the
+screen or update the app, and a `local_only` card can be cancelled but not confirmed. `workspace.run`,
+`workspace.write`, `workspace.edit` and swarm actions always wait for Confirm. Wakes, schedules, subscriptions and
+jobs created or changed by such a message are stored as `untrusted`, so Autopilot never runs actions for them without
+Confirm. After such a message, every wake needs Confirm for workspace and swarm actions, and anything it schedules is
+`untrusted`, until Auto starts again in that workspace, from off or Watch only, through `superagent.control` on this
+computer. Editing a running Auto does not count, nor does changing a workspace's own settings while Auto runs there
+through All workspaces. Switching the workspace to Watch only and back to Auto always counts. Work stored as
+`untrusted` stays so afterwards. Task or goal text that opens with `/immortals` or `/swarm` counts as a swarm action.
+Every other `superagent.*` method, and every other Hub, person or agent, is refused.
+
+The local adapter relays private
 `supervisor.thread_event` messages here, including a review outcome or a question
 that still needs the owner. Only `superagent_event` is sent over the daemon connection.
 
@@ -1413,10 +1450,12 @@ Task permissions always require a person.
 | `superagent.respond` | `{confirmation_id,decision}` | `{ok:true,state}` — confirms (`confirm`) or cancels (`cancel`) a pending local confirmation card. |
 | `superagent.config` | `{profile?,model?,effort?,session_key?}` | `{ok:true,config}` — reads or validates and persists the local Superagent `(profile, model, effort)` against `profileStore` and broadcasts a `config` `superagent_event`. |
 | `superagent.list` | `{kind:'run_preview',confirmation_id}` | Local owner only. A pending, unexpired `workspace.run` returns `{ok:true,kind:'script'\|'argv',preview,cwd?}` with the original script or JSON argument vector. Otherwise `{ok:false}`. Full previews are never broadcast. |
-| `superagent.list` | `{kind,dot_id?,include_retired?,unread_only?,limit?}` | `{ok:true,jobs?\|entries?\|schedules?\|control?\|autopilot?\|autopilot_settings?\|dots?\|watches?\|items?,unread_count?}` — reads `jobs`, `memory`, `schedules`, `control`, `autopilot`, `dots`, `watches`, or `inbox` state from the local Superagent. |
+| `superagent.list` | `{kind,dot_id?,include_retired?,unread_only?,limit?}` | `{ok:true,jobs?\|entries?\|schedules?\|control?\|autopilot?\|autopilot_settings?\|dots?\|watches?\|items?,unread_count?}` — reads `jobs`, `memory`, `schedules`, `control`, `autopilot`, `dots`, `watches`, or `inbox` state from the local Superagent. A schedule whose last run failed carries `last_error`. Three checks in a row that could not be done (the model declined, or the task or its project is gone) pause it and set `auto_paused:true`; a good run or resuming it clears both. An unreachable model or computer and a used-up daily limit are recorded but do not count. |
 | `superagent.list` | `{kind:'risk_preview',confirmation_id}` | Local owner only. For the owner's own pending, unexpired typed `risk.execute` card returns server-authored detail: `{ok:true,kind:'app_update',update:{revision,from,to,impact,rollback,trust}}` for `app.update`, or `{ok:true,kind:'computer_use',computer_use:{app,step}}` for `computer.use`. Otherwise `{ok:false}`. Never broadcast. |
 | `superagent.computer_use` | `{enabled?,autonomous?,proof?}` | Local Desktop connection only. Without `enabled` or `autonomous`, returns `{ok:true,computer_use:{enabled,available,autonomous}}`. With boolean `enabled`, requires a single-use Desktop owner proof bound to `\0superagent.computer_use`; turning it off revokes immediately, invalidates pending screen-control cards and also turns Autonomous computer control off (turning screen control back on never restores it). With boolean `autonomous` alone, requires a proof bound to `\0superagent.computer_use.autonomous` and screen control on; while on, `computer.use` steps proposed in reply to the owner's own live private message (typed or spoken) run without a per-step Confirm card through the same audited confirm/dispatch/outcome path, and every other risky operation still needs Confirm. Every change bumps the consent epoch. Broadcasts a `computer_use` `superagent_event`. A model, wake, remote client or Hub cannot change either switch. |
-| `superagent.control` | `{paused?,autopilot?,dot?,watch?,inbox_read?}` | `{ok:true,control?,autopilot?,autopilot_settings?,dot?,dots?,watch?,unread_count?}` — pauses/resumes the local Superagent, toggles local Autopilot, controls a child Dot (`pause`/`resume`/`retire`/`wake_now`), controls a World Watcher (`toggle`/`remove`/`check_now`), or marks Inbox items read (`id` or `'all'`). |
+| `superagent.control` | `{paused?,autopilot?,dot?,watch?,schedule?,inbox_read?}` | `{ok:true,control?,autopilot?,autopilot_settings?,dot?,dots?,watch?,schedule?,unread_count?}` — pauses/resumes the local Superagent, toggles local Autopilot, controls a child Dot (`pause`/`resume`/`retire`/`wake_now`), controls a World Watcher (`toggle`/`remove`/`check_now`), pauses, resumes or deletes one of the owner's Superagent schedules (`schedule:{id,action:'toggle'\|'remove',enabled?}`, answered with `schedule:{id,enabled}` or `schedule:{id,removed}`; resuming clears its failures and never raises its rights), or marks Inbox items read (`id` or `'all'`). |
+| `superagent.safety` | `{revision?,paused?,killed?,limits?}` | `{ok:true,control:{revision,paused,killed,limits,usage}}` — without a change it only reads. A change needs the `revision` last read; an old one is refused with `Stale control revision`. `limits` replaces the whole set of daily UTC limits (`actions`, `wakes`, `modelCalls`, `tokens`, `usd`). Token and dollar limits admit calls until the limit is reached, so the last call can go over; plan-paid and local models count as 0 dollars, and a call whose price is unknown is refused. The owner's chat gets one message a day for each limit that reaches 80%, and another if that limit is changed. Every change broadcasts a `control` `superagent_event`. |
+| `superagent.needs` | `{id?,action?:'snooze'\|'dismiss'\|'ask_again',minutes?}` | `{ok:true,needs:[{id,kind,title,detail?,since,can_dismiss,can_ask_again?,recommended?,workspace_id?,task_id?,card_id?,job_id?,schedule_id?,inbox_id?,dot_id?,request_id?}],hidden:[…]}` — the one list of what needs the owner, the same on every device, at most 50 items. `kind` is `question`, `approval`, `card`, `expired`, `failed`, `blocked`, `job`, `schedule` or `report`. What still waits for an answer comes first, longest wait on top. Each `id` names one occurrence, so hiding it never hides the next one. Without `id` and `action` it only reads. `snooze` hides an item for `minutes` (5 to 10080), and a `needs` event follows when it returns. `hidden` lists the snoozed and dismissed items that would otherwise still be in `needs`. `dismiss` hides it for good and is refused while `can_dismiss` is false; it marks an Inbox item read. `ask_again` proposes an `expired` card once more with fresh checks; the new card always waits for Confirm, even with Autopilot on Auto, and screen control and app updates cannot be asked again. The answer to a change also carries `applied`: it is false when the `id` was no longer on the list, so nothing changed. Expired cards, failures and blocked goals leave the list after three days. `recommended` appears only when the asker marked an option as recommended. |
 | `superagent.remotes.sync` | `{workspaces:[{id,label,host,project_dir,socket_path}]}` | `{ok:true,count}` — local-only RPC used by Desktop to federate currently connected SSH remote workspaces (via Desktop's live local forwarded Unix sockets) into the Mac's local Superagent so it can inspect and control remote sessions without running Superagent on the remote host. |
 
 `workspace.filePreview` accepts `{session_key,path,allow_global?}` for an active session and returns
@@ -2438,7 +2477,8 @@ the start of long active ACP turns even when the compact live tail has moved on.
 transcripts, executions and thinking. Counts, active-turn state, telemetry, goals,
 todos, agent state and a bounded first-user-message `preview` remain available.
 When the final message has a validated turn outcome, `last_stop_reason` carries
-its canonical reason without the message contents. An idle `provider_failed` or
+its canonical reason without the message contents, and `last_turn_id` names that
+turn. A retry can repeat a `turn_count`, but never a `last_turn_id`. An idle `provider_failed` or
 `turn_failed` is a failure; a waiting interaction or new live turn takes precedence.
 Metadata reads do not change a connection's session selection. Explicit export
 requests may still retrieve the full transcript.
@@ -3018,6 +3058,10 @@ may supply `eventJournal.directory`). `identity.json` preserves stream/runtime i
 and the sequence high watermark across ordinary restarts; startup also recovers
 complete records from segment tails. An incomplete final append is abandoned, and
 new processes always open a new segment. Directory/file modes are 0700/0600.
+Startup keeps the unbroken run of records that ends at the newest one. Records before
+an unreadable line or a skipped sequence are dropped, and older cursors get a
+`retention` gap. If the newest record itself is lost, the daemon keeps `runtime_id`
+but starts a new `stream_id`, so older cursors get `stream_replaced`.
 Defaults: 64 MiB total segments, 7 days, 1 MiB segments, 4 MiB pending ingestion.
 The embedding options `maxBytes`, `maxAgeMs`, `segmentBytes`, `maxPendingBytes`
 configure these quotas. Time-expired records are immediately unreadable; expired
@@ -3039,7 +3083,7 @@ project/session access checks.
 
 ### Hub identity, shared sessions and attributed steering (additive v35)
 
-A Xerxes Hub forwards actions from several authenticated people (and the XERXES
+A Xerxes Hub forwards actions from several authenticated people (and the Xerxes
 supervisor agent) to one daemon. Everything below is additive and capability-gated;
 a request without `hub_auth` behaves exactly as before. `initialize` and
 `runtime.status` advertise `principal_auth_v1_supported`,
@@ -3072,7 +3116,7 @@ account center does not update or restart them automatically.
 
 **Supervisor model access (`hub_models_v1`).** `runtime.status` and `initialize`
 advertise `hub_models_v1_supported: true`. Three session-less methods let the Hub's
-XERXES supervisor use this machine's provider profiles without ever holding a
+Xerxes supervisor use this machine's provider profiles without ever holding a
 credential. Each is callable by a local unsigned client, or by a hub-signed request
 whose claims carry the scope `supervisor.model` (an agent principal may hold it; it is
 inside the agent ceiling). They never return an API key, token or base URL, and error
@@ -3082,7 +3126,7 @@ messages are scrubbed of both.
 | -------------------- | ------ | ------ | ----- |
 | `hub.models.catalog` | `{}` | `{ ok:true, hostname, profiles:[{ name, label, provider, default_model, signs_in }] }` | One row per stored provider profile. |
 | `hub.models.options` | `{ profile, model? }` | `{ ok:true, profile, provider, models:[{ id, label? }], models_note?, model, efforts:[{ effort, description? }], default_effort: string \| null }` | `models` comes from the daemon's model discovery; when listing fails it falls back to the configured model (plus models cached on the profile) and sets `models_note`. `model` is the requested model or the profile's. `efforts` are the selectable reasoning levels, resolved as `reasoning_levels` does. Unknown profile: `{ ok:false, code:"unknown_profile", error }`. |
-| `hub.model.complete` | `{ profile, model, effort?, system, messages, tools, max_tokens? }` | `{ ok:true, text, tool_calls:[{ id, name, arguments }], usage:{ input_tokens, output_tokens } }` | One non-streaming completion through the profile's provider client. The two shared completion slots remain capped. An additional tool-free voice question slot is available only to the embedded local supervisor through its in-process stream callback. `messages` are chat messages (`system`/`user`/`assistant` with optional `tool_calls`/`tool` with `tool_call_id`), `tools` are `{ type:"function", function:{ name, description, parameters } }`; `arguments` in the result is a JSON string. Bounds: request JSON at most 1 MiB, `max_tokens` 1–8192 (default 2048), at most 2 concurrent completions, no time limit unless `XERXES_HUB_MODEL_TIMEOUT_MS` sets one (at least 15 s); the completion is aborted when it is cancelled or the connection closes. Failures: `{ ok:false, code, error }` with `code` one of `unknown_profile`, `invalid_request` (oversize, bad shape, unsupported `effort`, a model the profile cannot serve), `busy`, `provider_failed`, `timeout`. `effort` maps onto the same thinking request fields the turn loop uses (`off` sends none). |
+| `hub.model.complete` | `{ profile, model, effort?, system, messages, tools, max_tokens? }` | `{ ok:true, text, tool_calls:[{ id, name, arguments }], usage?:{ input_tokens, output_tokens, cache_read_tokens?, cache_write_tokens? }, finish_reason?, refusal?, answered_by? }` | One non-streaming completion through the profile's provider client. The two shared completion slots remain capped. An additional tool-free voice question slot is available only to the embedded local supervisor through its in-process stream callback. `messages` are chat messages (`system`/`user`/`assistant` with optional `tool_calls`/`tool` with `tool_call_id`), `tools` are `{ type:"function", function:{ name, description, parameters } }`; `arguments` in the result is a JSON string. `usage` is absent when the provider reported none; treat that as unknown, not zero. `finish_reason` is the provider's own stop reason (for example `stop`, `length`, `refusal`), absent when it gave none; `text` can be empty or partial, so callers must check it. `refusal` is the provider's explanation when it declined the request, and `answered_by` names the model that answered after the requested one declined. Bounds: request JSON at most 1 MiB, `max_tokens` 1–8192 (default 2048), at most 2 concurrent completions, no total time limit unless `XERXES_HUB_MODEL_TIMEOUT_MS` sets one (at least 15 s). A provider that sends nothing for 180 s is stopped and tried once more, then reported as `timeout`. The completion is aborted when it is cancelled or the connection closes. Failures: `{ ok:false, code, error }` with `code` one of `unknown_profile`, `invalid_request` (oversize, bad shape, unsupported `effort`, a model the profile cannot serve), `busy`, `provider_failed`, `timeout`. `effort` maps onto the same thinking request fields the turn loop uses (`off` sends none). |
 
 **Shared lessons (`lessons_sync_v1`).** `runtime.status` and `initialize` advertise
 `lessons_sync_v1_supported: true`. `lessons.shared.list` and `lessons.shared.apply`
@@ -3167,7 +3211,7 @@ the error `hub_auth refused: ...` (code `-32001`):
 `session.steer`; `turn.cancel`/`cancel`/`subagent.interrupt` → `session.cancel`;
 `acp.reconnect` → `session.submit` (reconnects/resumes only the session's existing saved external ACP binding; on Antigravity, Hub-owner human only);
 `permission_response` → `permission.respond`; `question_response` → `question.respond`;
-`plan_response` → `permission.delegated` for XERXES only;
+`plan_response` → `permission.delegated` for Xerxes only;
 `set_model` → `session.configure`; `session.goal` mutations → `goal.write` (a bare
 `/goal` or `milestone` read needs `session.read`); reads (`session.open`,
 `session.history`, `session.active_list`, `session.list`, `goal.inspect`,
@@ -3178,9 +3222,9 @@ Everything else (slash and shell routes, permission-mode changes, plugin/provide
 management, `goal.decision`, `learning.review`, enrollment) is refused for every hub
 principal. A principal of kind `agent` can never use a human-only route
 (`permission_response`, `learning.review`) and its claimed scopes are clamped to the
-agent ceiling. The one exception is XERXES Autopilot: an agent may call
+agent ceiling. The one exception is Xerxes Autopilot: an agent may call
 `question_response` only when its claims carry `question.delegated` (a non-human-only
-scope the Hub signs on a Hub owner's behalf, only for its XERXES supervisor and only
+scope the Hub signs on a Hub owner's behalf, only for its Xerxes supervisor and only
 from a per-dispatch grant; it can never be stored in a Hub grant); without it the route is human-only for
 agents. Humans still need `question.respond`. There is no delegated counterpart for
 `permission_response`: an agent is refused whatever it claims.

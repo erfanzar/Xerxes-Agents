@@ -69,7 +69,7 @@ test('an unconfigured Hub: save the app once, then Sign in with Slack and confir
   await s.client.ok('supervisor.slack.disconnect', account); await s.signIn(); expect(await s.client.ok('supervisor.slack.confirm_connection', account)).toMatchObject({ connection: account })
   const audits = JSON.stringify(s.identity.audits); expect(audits).not.toContain(app.client_secret); expect(audits).not.toContain(userToken)
 })
-test('automatic setup creates the XERXES app from one configuration token, stores only the app, then signs in', async () => {
+test('automatic setup creates the Xerxes app from one configuration token, stores only the app, then signs in', async () => {
   const s = await setup()
   for (const bad of ['xoxp-not-config', 'xoxe-refresh-token', '']) expect(await s.client.fails('supervisor.slack.app.create', { config_token: bad })).toBe('invalid_request')
   expect(s.calls).toEqual([])

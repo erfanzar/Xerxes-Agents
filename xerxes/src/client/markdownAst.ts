@@ -21,6 +21,7 @@ export type InlineNode =
   | { readonly kind: 'strong_em'; readonly children: readonly InlineNode[] }
   | { readonly kind: 'del'; readonly children: readonly InlineNode[] }
   | { readonly kind: 'math'; readonly tex: string }
+  | { readonly kind: 'break' }
 
 export interface ListLineItem { readonly indent: number; readonly ordered: boolean; readonly start: number; readonly checked: boolean | null; text: string }
 export interface ListTreeNode { readonly line: ListLineItem; readonly children: ListTreeNode[] }
@@ -54,12 +55,24 @@ const QUOTE_RE = /^\s*>\s?(.*)$/
 const TABLE_DIVIDER_RE = /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/
 const CAROUSEL_SLIDE_RE = /^\s*<!--\s*slide\s*-->\s*$/i
 const AUTOLINK_RE = /^https?:\/\/[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*/i
+/** A line holding only <br> tags. Models write these as spacing; no other HTML is interpreted. */
+const BREAK_LINE_RE = /^\s*(?:<br\s*\/?>\s*)+$/i
+const BREAK_TAG_RE = /^<br\s*\/?>/i
+const CODE_OR_BREAK_RE = /(`+)[^\n]*?\1|<br\s*\/?>/gi
 const WORD_CHAR = /\w/
 const ESCAPABLE = new Set(['\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '~', '|'])
 const MAX_INLINE_DEPTH = 8
 
 export const safeHref = (href: string): string | undefined => (/^(https?:\/\/|mailto:)/i.test(href) ? href : undefined)
 export const isFileHref = (href: string): boolean => /^file:\/\//i.test(href)
+/** For renderers that take Markdown text: turn <br> tags on one line outside a fence into line breaks. Inline code is kept. */
+export function replaceBreakTags(line: string): string {
+  if (!line.includes('<')) return line
+  if (BREAK_LINE_RE.test(line)) return ''
+  // A table row has to stay on one line.
+  const separator = /^\s*\|/.test(line) ? ' ' : '\n'
+  return line.replace(CODE_OR_BREAK_RE, (match, ticks: string | undefined) => ticks ? match : separator)
+}
 export const isTableHeaderPair = (line: string, next: string | undefined): boolean =>
   next !== undefined && line.includes('|') && next.includes('|') && TABLE_DIVIDER_RE.test(next)
 
@@ -228,6 +241,8 @@ export function parseInlineMarkdown(text: string, options: InlineParseOptions = 
       }
     }
     if (ch === '<') {
+      const tag = BREAK_TAG_RE.exec(text.slice(i, i + 16))
+      if (tag) { flush(); out.push({ kind: 'break' }); i += tag[0].length; continue }
       const close = text.indexOf('>', i + 1)
       if (close > i + 1) {
         const inner = text.slice(i + 1, close), href = !/\s/.test(inner) ? safeHref(inner) : undefined
@@ -296,7 +311,7 @@ export function parseMarkdownBlocks(markdown: string, options: BlockParseOptions
   const out: BlockNode[] = []
   for (let i = 0; i < lines.length;) {
     const line = lines[i]!
-    if (!line.trim()) { i += 1; continue }
+    if (!line.trim() || BREAK_LINE_RE.test(line)) { i += 1; continue }
     const fence = fenceOpen(line)
     if (fence) {
       const body: string[] = []
@@ -376,7 +391,8 @@ export function parseMarkdownBlocks(markdown: string, options: BlockParseOptions
     const paragraph: { readonly text: string; readonly hardBreak: boolean }[] = []
     let j = i
     while (j < lines.length && lines[j]!.trim() && (j === i || !startsBlock(lines[j]!, lines[j + 1]))) {
-      const raw = lines[j]!
+      const raw = lines[j]!, last = paragraph.at(-1)
+      if (last && BREAK_LINE_RE.test(raw)) { paragraph[paragraph.length - 1] = { text: last.text, hardBreak: true }; j += 1; continue }
       paragraph.push({ text: raw, hardBreak: /  +$/.test(raw) || /\\$/.test(raw.trimEnd()) })
       j += 1
     }

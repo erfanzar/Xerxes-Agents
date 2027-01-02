@@ -18,6 +18,7 @@ agent:
     - GlobTool
     - GrepTool
     - ListDir
+    - ViewImage
   exclude_tools:
     - AgentTool
     - SpawnAgents

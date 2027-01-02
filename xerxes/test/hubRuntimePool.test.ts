@@ -298,6 +298,16 @@ test('SSH operator failure during initialize remains needs_operator rather than 
   await Bun.sleep(35); expect(attempts).toBe(1); expect(pool.health('remote')?.state).toBe('needs_operator')
 })
 
+test('a client given an operator retry delay keeps trying and comes back by itself once the host is fixed', async () => {
+  const daemon = await fakeDaemon(); let attempts = 0
+  const client = new HubDaemonClient({
+    projectDir: '/a', ...retry, operatorRetryMs: 10,
+    resolveSocketPath: async () => { if (++attempts < 3) throw new HubOperatorError('The remote daemon socket is missing'); return daemon.socketPath },
+  })
+  registerCleanup(() => client.close()); await expect(client.connect()).rejects.toThrow('missing'); expect(client.state).toBe('needs_operator')
+  await until(() => client.online); expect(attempts).toBe(3)
+})
+
 test('client correlates out-of-order responses, handles split UTF-8 and refuses oversized inbound frames', async () => {
   const daemon = await fakeDaemon(), events: string[] = [], states: string[] = []
   const client = new HubDaemonClient({ socketPath: daemon.socketPath, projectDir: '/a', ...retry, maxFrameBytes: 512 })

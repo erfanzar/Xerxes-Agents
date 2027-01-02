@@ -13,7 +13,7 @@ function fakeTimers() {
   return { timers, advance, pending }
 }
 
-describe('XERXES turn idle watchdog', () => {
+describe('Xerxes turn idle watchdog', () => {
   test('a turn with steady activity runs far past the idle window', () => {
     const clock = fakeTimers(), controller = new AbortController(), watchdog = startIdleWatchdog(controller, 1000, clock.timers)
     for (let i = 0; i < 100; i += 1) { clock.advance(900); watchdog.touch() }

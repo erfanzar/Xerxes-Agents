@@ -10,6 +10,7 @@ import { tierDownloadBytes } from '../../client/voiceModelManifest.js'
 import { isPlainObject } from '../../client/wireSchema.js'
 import { browserCallModels, browserCallOutput } from '../../mobile/voice/call/browser.js'
 import { CallEngine, STREAM_NOTICES } from '../../mobile/voice/call/engine.js'
+import { CallLanguageError } from '../../mobile/voice/call/protocol.js'
 import { browserLiveCaptureDeps } from '../../mobile/voice/liveCapture.js'
 import { voiceViewOf, type VoiceView } from '../voiceView.js'
 import { handsFreeCommand, screenScope, voiceControl, type WakeName, type WakeWord } from '../wake.js'
@@ -48,7 +49,7 @@ export function VoiceSurface({ children }: { children?: ReactNode }): ReactEleme
 }
 
 /** The shell stays mounted across page and thread changes. Keep the call's
- * local XERXES subscription independent of the page's selected Satrap. */
+ * local Xerxes subscription independent of the page's selected Satrap. */
 export function LiveVoiceHost({ children, requests }: { children: ReactNode; requests?: ReactNode }): ReactElement {
   const [destination, setDestination] = useState<Destination>()
   const [mirror, setMirror] = useState<VoiceView | 'hands-free' | null>(null)
@@ -361,12 +362,12 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
       poll = setInterval(() => {
         void voice('call-progress').then(p => {
           if (!closed && poll && isPlainObject(p) && typeof p.loaded === 'number') {
-            setNotice(`Downloading and verifying local English models… ${mb(p.loaded)} of ${mb(typeof p.total === 'number' ? p.total : tierDownloadBytes('standard'))} MB`)
+            setNotice(`Downloading and verifying local voice files… ${mb(p.loaded)} of ${mb(typeof p.total === 'number' ? p.total : tierDownloadBytes('standard'))} MB`)
           }
         }).catch(() => { /* The preparation request reports the terminal error. */ })
       }, 250)
       let native = false, phonon = false, recognitionOnly = false
-      let voiceEngine = 'fallback', voiceReason: string | undefined
+      let voiceEngine = 'fallback', voiceReason: string | undefined, noSpeech: string | undefined
       try {
         const ready = await voice('call-prepare', { speaker: speaker() })
         native = isPlainObject(ready) && ready.native === true
@@ -374,10 +375,12 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
         recognitionOnly = isPlainObject(ready) && ready.recognitionOnly === true
         if (isPlainObject(ready) && typeof ready.engine === 'string') voiceEngine = ready.engine
         if (isPlainObject(ready) && typeof ready.reason === 'string') voiceReason = ready.reason
+        if (isPlainObject(ready) && typeof ready.error === 'string') noSpeech = ready.error
       }
       catch { throw new Error('Local voice models are missing or could not be verified. Check your connection and free space, then try again.') }
       finally { clearInterval(poll); poll = undefined }
       if (closed) return
+      if (noSpeech !== undefined) throw new Error(noSpeech)
       // Never hide a degraded voice: say which engine speaks and why.
       if (voiceEngine !== 'phonon') console.warn(`Live voice is using the ${voiceEngine} voice. ${voiceReason ?? ''}`.trim())
       setNotice(voiceEngine === 'phonon'
@@ -398,7 +401,15 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
           } }
         } }, output: browserCallOutput,
         models() {
-          const local = browserCallModels(location.href, recognitionOnly)
+          // The same Built-In ASR as dictation. When it fails, the call says so and stops.
+          const transcribe = async (samples: Float32Array, signal: AbortSignal): Promise<string> => {
+            signal.throwIfAborted()
+            const heard = await voice('call-transcribe', { bytes: speechPcm(samples) })
+            signal.throwIfAborted()
+            if (typeof heard === 'string') return heard
+            throw isPlainObject(heard) && typeof heard.otherLanguage === 'string' ? new CallLanguageError(heard.otherLanguage) : new Error('Built-In ASR did not answer.')
+          }
+          const local = browserCallModels({ transcribe }, location.href, recognitionOnly)
           const synthesize = async (text: string, signal: AbortSignal) => {
             if (native) {
               signal.throwIfAborted()

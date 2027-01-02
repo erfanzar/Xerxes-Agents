@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { isImportSource, LOCAL_PROFILE_SOURCES, PROFILE_CATEGORIES, PROFILE_IMPORT_LIMIT, PROFILE_TEXT_LIMIT, type LocalProfilePreview, type ProfileMutation, type ProfileNote, type ProfileSnapshot, type ProfileSuggestion } from '../../client/personalization.js'
+import { isImportSource, LOCAL_PROFILE_SOURCES, PROFILE_CATEGORIES, PROFILE_IMPORT_LIMIT, PROFILE_TEXT_LIMIT, type LocalProfilePreview, type ProfileMutation, type ProfileNote, type ProfileSnapshot } from '../../client/personalization.js'
 import { profileTextProblem } from '../../client/personalizationRecall.js'
 import { isPlainObject } from '../../client/wireSchema.js'
 import { isVscodeHost } from './host.js'
@@ -33,21 +33,12 @@ function validNote(row: unknown): row is ProfileNote {
     PROFILE_CATEGORIES.some(c => c === row.category) && (row.scope === 'project' || row.scope === 'global') &&
     (row.source === 'manual' || row.source === 'chat' || isImportSource(row.source)) && validNumber(row.createdAt) && validNumber(row.updatedAt)
 }
-function validSuggestion(row: unknown): row is ProfileSuggestion {
-  return validNote(row) && (!('replacesId' in row) || validId(row.replacesId))
-}
 function validSnapshot(data: unknown, snap: Snapshot): data is ProfileSnapshot {
   if (!isPlainObject(data) || !validNumber(data.revision) || typeof data.enabled !== 'boolean' || typeof data.learning !== 'boolean' ||
-    typeof data.chatOff !== 'boolean' || !Array.isArray(data.notes) || !data.notes.every(validNote) || !Array.isArray(data.suggestions) ||
-    !data.suggestions.every(validSuggestion) || !Array.isArray(data.used)) return false
-  if (!profileAvailable(snap) && (data.chatOff || data.used.length || [...data.notes, ...data.suggestions].some(n => n.scope !== 'global'))) return false
+    typeof data.chatOff !== 'boolean' || !Array.isArray(data.notes) || !data.notes.every(validNote) || !Array.isArray(data.used)) return false
+  if (!profileAvailable(snap) && (data.chatOff || data.used.length || data.notes.some(n => n.scope !== 'global'))) return false
   const ids = new Set(data.notes.map(n => n.id))
-  if (ids.size !== data.notes.length || !data.used.every((r: unknown) => isPlainObject(r) && validId(r.id) && ids.has(r.id) && typeof r.reason === 'string')) return false
-  for (const suggestion of data.suggestions) {
-    if (ids.has(suggestion.id)) return false
-    ids.add(suggestion.id)
-  }
-  return true
+  return ids.size === data.notes.length && data.used.every((r: unknown) => isPlainObject(r) && validId(r.id) && ids.has(r.id) && typeof r.reason === 'string')
 }
 
 function validSource(row: unknown, index: number): row is LocalProfilePreview {

@@ -15,7 +15,7 @@ const DEFAULT_MAX_SNAPSHOT_FILE_BYTES = 16 * 1024 * 1024
 const MAX_CHECKPOINT_FILES = 4096
 
 export const READ_ONLY_INSPECTION_TOOL_NAMES: ReadonlySet<string> = new Set([
-  'FileOutlineTool', 'GlobTool', 'GrepTool', 'ListDir', 'ReadFile', 'XlsxReader',
+  'FileOutlineTool', 'GlobTool', 'GrepTool', 'ListDir', 'ReadFile', 'ViewImage', 'XlsxReader',
   'file_outline', 'file_outline_tool', 'glob_tool', 'grep_tool', 'list_dir', 'read_file',
 ])
 const PATCH_MUTATING_TOOL_NAMES = new Set(['ApplyPatchTool', 'apply_patch', 'apply_patch_tool', 'git_apply_patch'])

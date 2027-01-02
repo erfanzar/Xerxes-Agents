@@ -129,7 +129,7 @@ export function notificationFor(rawEvent: NotifyEvent): NotifyDecision | null {
         const body = truncate(text(data.text).replace(/\s+/g, ' '))
         if (!body) return null
         if (data.role === 'xerxes') return { title: 'Xerxes replied', body, kind: 'finished', target }
-        if (data.role === 'system' && /^XERXES (?:stopped|failed):/i.test(body)) return { title: 'Xerxes stopped', body, kind: 'failed', urgent: true, target }
+        if (data.role === 'system' && /^Xerxes (?:stopped|failed):/i.test(body)) return { title: 'Xerxes stopped', body, kind: 'failed', urgent: true, target }
         if (data.role === 'system' && /^Needs attention\b/.test(body)) return { title: 'Xerxes needs you', body, kind: 'attention', urgent: true, target }
         return null
       }

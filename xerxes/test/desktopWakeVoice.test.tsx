@@ -16,7 +16,7 @@ test('the heard wake word is reported only when that name is listened for', () =
   expect(wakeWordIn('Hey Artemis')).toBe('Artemis')
   expect(wakeWordIn('hey, art miss!', 'both')).toBe('Artemis')
   expect(wakeWordIn('Xerxes.', 'both')).toBe('Xerxes')
-  expect(wakeWordIn('Hey, XERXES!', 'Xerxes')).toBe('Xerxes')
+  expect(wakeWordIn('Hey, Xerxes!', 'Xerxes')).toBe('Xerxes')
   expect(wakeWordIn('Hey Xerxes', 'Artemis')).toBeUndefined()
   expect(wakeWordIn('Hey Artemis', 'Xerxes')).toBeUndefined()
   for (const words of ['hey Artemis approve', 'Ask Xerxes', '']) expect(wakeWordIn(words, 'both')).toBeUndefined()

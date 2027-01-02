@@ -25,6 +25,7 @@ function renderInline(nodes: readonly InlineNode[]): ReactElement[] {
       case 'em': return <em key={key}>{renderInline(node.children)}</em>
       case 'image': return <Fragment key={key}>{node.alt}</Fragment>
       case 'math': return <code key={key}>{node.tex}</code>
+      case 'break': return <br key={key} />
     }
   })
 }

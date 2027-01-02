@@ -120,9 +120,11 @@ export class DigestService {
   cacheKeys(): string[] { return [...this.cache.keys()] }
 
   async digest(workspaceId: string, taskId: string, options: { readonly maxAgeSeconds?: number; readonly signal?: AbortSignal } = {}): Promise<TaskDigest> {
-    const row = this.options.workspaces.projection(workspaceId)?.sessions[taskId]
+    const row = this.options.workspaces.projection(workspaceId)?.sessions[taskId], health = this.options.workspaces.health(workspaceId)
+    // The task list of a computer that is not answering may be old or empty, so it cannot prove a task is gone.
+    if (!row && health !== undefined && (health.stale === true || health.state !== 'online')) throw new HubProtocolError('unavailable', 'the computer with this task cannot be reached right now')
     if (!row) throw new HubProtocolError('not_found', 'no such task')
-    const health = this.options.workspaces.health(workspaceId), facts = factsFrom(row, health?.state)
+    const facts = factsFrom(row, health?.state)
     const key = [health?.instanceId ?? 'unknown', workspaceId, taskId, this.summarizerVersion].join('\u0000')
     const cached = this.cache.get(key)
     if (cached && this.clock() - cached.checkedAt <= (options.maxAgeSeconds ?? 30) * 1000) return this.render(workspaceId, taskId, facts, row, cached, 'hit')

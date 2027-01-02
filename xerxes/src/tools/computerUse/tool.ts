@@ -17,7 +17,7 @@ const TEXT_PAGE_SIZE = 4_096
 
 const CLICK_FIELDS = ['action', 'element', 'x', 'y', 'capture_after'] as const
 const ACTION_FIELDS = {
-  capture: ['action', 'mode', 'app', 'max_elements', 'element', 'text_offset'],
+  capture: ['action', 'mode', 'app', 'window', 'max_elements', 'element', 'text_offset'],
   click: CLICK_FIELDS, double_click: CLICK_FIELDS, triple_click: CLICK_FIELDS, right_click: CLICK_FIELDS, middle_click: CLICK_FIELDS,
   mouse_move: ['action', 'x', 'y', 'capture_after'],
   cursor_position: ['action'],
@@ -28,7 +28,7 @@ const ACTION_FIELDS = {
   set_value: ['action', 'element', 'value', 'capture_after'],
   wait: ['action', 'ms'],
   list_apps: ['action'],
-  focus_app: ['action', 'app'],
+  focus_app: ['action', 'app', 'window'],
 } as const
 
 type ComputerUseAction = keyof typeof ACTION_FIELDS
@@ -117,11 +117,13 @@ export async function computerUse(
 
 async function dispatch(action: ComputerUseAction, session: ComputerUseSession, inputs: JsonObject, context: ToolExecutionContext, signal?: AbortSignal, binding?: InputBinding, consentEpoch?: number): Promise<ComputerUseResult> {
   const after = optionalBoolean(inputs, 'capture_after', false)
+  const window = inputs.window === undefined ? undefined : reqNonBlank(inputs, 'window')
 
   switch (action) {
     case 'capture': {
       const maxElements = boundedInt(inputs, 'max_elements', DEFAULT_MAX_ELEMENTS, 1, MAX_ELEMENTS)
       const app = inputs.app === undefined ? undefined : reqNonBlank(inputs, 'app')
+      if (window !== undefined && app === undefined) throw new ValidationError('window', 'needs app, the app the window belongs to')
       const mode = inputs.mode ?? DEFAULT_CAPTURE_MODE
       if (mode !== 'som' && mode !== 'vision' && mode !== 'ax') throw new ValidationError('mode', 'must be som, vision, or ax', mode)
       const namedAX = app !== undefined && mode !== 'vision'
@@ -130,7 +132,7 @@ async function dispatch(action: ComputerUseAction, session: ComputerUseSession, 
         throw new ValidationError('text_offset', 'use element and text_offset together on a named app capture in ax or som mode')
       }
       const offset = boundedInt(inputs, 'text_offset', 0, 0, Number.MAX_SAFE_INTEGER)
-      const capture = await session.capture({ mode, ...(app === undefined ? {} : { app }) }, signal, consentEpoch)
+      const capture = await session.capture({ mode, ...(app === undefined ? {} : { app }), ...(window === undefined ? {} : { window }) }, signal, consentEpoch)
       return formatCaptureResult(capture, maxElements, namedAX ? { element, offset } : undefined)
     }
     case 'click': return formatActionResult(await session.click({ button: 'left', clickCount: 1, captureAfter: after, ...targetReq(inputs, '', true) }, signal, binding), after)
@@ -163,7 +165,7 @@ async function dispatch(action: ComputerUseAction, session: ComputerUseSession, 
     case 'set_value': return formatActionResult(await session.setValue({ value: reqStr(inputs, 'value'), captureAfter: after, ...optEl(inputs, 'element') }, signal, binding), after)
     case 'wait': return formatActionResult(await wakeableWait(session, boundedInt(inputs, 'ms', DEFAULT_WAIT_MS, 0, MAX_WAIT_MS), signal, context.wakeSignal))
     case 'list_apps': return formatActionResult(await session.listApps(signal))
-    case 'focus_app': return formatActionResult(await session.focusApp(reqNonBlank(inputs, 'app'), signal, consentEpoch))
+    case 'focus_app': return formatActionResult(await session.focusApp(reqNonBlank(inputs, 'app'), signal, consentEpoch, window))
   }
 }
 
@@ -190,6 +192,7 @@ export function formatCaptureResult(capture: CaptureResult, maxElements = DEFAUL
   if (capture.backend) lines.push(`Backend: ${capture.backend}`)
   if (capture.app) lines.push(`App: ${capture.app}`)
   if (capture.windowTitle) lines.push(`Window: ${capture.windowTitle}`)
+  if (capture.otherWindows) lines.push(`Other windows of this app (capture one by setting window to its ID): ${capture.otherWindows}`)
   let selected: { index: number; text: string } | undefined
   if (shown.length) {
     lines.push('', `Elements (${shown.length} shown${truncated ? '+' : ''}):`)

@@ -110,12 +110,12 @@ describe('machine entries discover their projects', () => {
   })
 })
 
-describe('XERXES model chosen at runtime', () => {
+describe('Xerxes model chosen at runtime', () => {
   test('unconfigured: thread opens, submit is refused with code unconfigured, settings are owner only', async () => {
     const t = await machineFixture({ legacy: true }), alice = await t.connect('alice'), owner = await t.connect('owner')
     expect(await alice.ok('supervisor.thread.open')).toMatchObject({ config_status: 'unconfigured' })
     expect(await alice.fails('supervisor.message.submit', { message_id: 'm1', text: 'hello', source: 'text' })).toBe('unconfigured')
-    expect(await alice.ok('supervisor.config.get')).toMatchObject({ status: 'unconfigured', can_edit: false, message: "Choose XERXES's model in XERXES settings" })
+    expect(await alice.ok('supervisor.config.get')).toMatchObject({ status: 'unconfigured', can_edit: false, message: "Choose Xerxes's model in Xerxes settings" })
     expect(await owner.ok('supervisor.config.get')).toMatchObject({ status: 'unconfigured', can_edit: true })
     expect(await alice.fails('supervisor.config.options', { machine_id: MACHINE })).toBe('forbidden')
     expect(await alice.fails('supervisor.config.set', { machine_id: MACHINE, profile: 'p1', model: 'm-a', effort: null })).toBe('forbidden')

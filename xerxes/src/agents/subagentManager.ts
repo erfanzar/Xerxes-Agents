@@ -28,9 +28,11 @@ export const SUBAGENT_BLOCKED_TOOLS = Object.freeze(new Set([
   'TaskOutputTool', 'TaskStopTool', 'TaskUpdateTool', 'Workflow',
   // Children never ask the end user; open questions go in the final summary for the parent.
   'AskUserQuestionTool', 'ask_user', 'clarify',
+  // Only the chat the user typed in may save facts about them.
+  'RememberAboutUser',
 ]))
 
-const READ_FILE_TOOLS = new Set(['ReadFile', 'read_file', 'analyze_code_structure', 'FileOutlineTool', 'XlsxReader'])
+const READ_FILE_TOOLS = new Set(['ReadFile', 'read_file', 'analyze_code_structure', 'FileOutlineTool', 'ViewImage', 'XlsxReader'])
 const WRITE_FILE_TOOLS = new Set([
   'AppendFile', 'ApplyPatchTool', 'FileEditTool', 'NotebookEditTool', 'WriteFile', 'XlsxConvert', 'XlsxWriter',
   'delete_file', 'find_and_replace', 'copy_file', 'move_file', 'generate_image', 'replace_in_file', 'write_file',
@@ -834,6 +836,7 @@ export class SubAgentManager {
     if (!READ_FILE_TOOLS.has(toolName) && !WRITE_FILE_TOOLS.has(toolName)) return []
     const paths = new Set<string>()
     const sources: unknown[] = toolName === 'ApplyPatchTool' ? (typeof inputs.patch === 'string' && inputs.patch ? [...inspectPatchTargets(inputs.patch).writePaths] : [])
+      : toolName === 'ViewImage' ? (Array.isArray(inputs.images) ? inputs.images.map((i: unknown) => typeof i === 'object' && i !== null && 'path' in i ? i.path : undefined) : [])
       : toolName === 'XlsxConvert' || toolName === 'generate_image' ? [inputs.output_path]
         : toolName === 'copy_file' ? [inputs.destination] : toolName === 'move_file' ? [inputs.source, inputs.destination] : FILE_PATH_KEYS.map(k => inputs[k])
     for (const value of sources) {

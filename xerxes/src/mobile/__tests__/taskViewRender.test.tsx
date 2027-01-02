@@ -10,18 +10,18 @@ import { AgentsPanel, TodoCard, agentsButtonLabel } from '../components/Agents.j
 import { BlockList } from '../components/BlockList.js'
 import { remainingAfterSend, withTranscript } from '../components/Composer.js'
 import { diffCounts, diffLines, diffRows } from '../components/diffLines.js'
-import { rememberInboxFilter, rememberedInboxFilter } from '../components/Inbox.js'
-import { InlineInteractions } from '../components/Interactions.js'
 import { keyboardInset, trackKeyboardInset } from '../components/keyboardInset.js'
 import { Markdown } from '../components/Markdown.js'
 import { ModelChooser } from '../components/ModelChooser.js'
+import { RequestCard } from '../components/RequestCard.js'
+import { rememberInboxFilter, rememberedInboxFilter } from '../components/Tasks.js'
 import { JumpToLatest } from '../components/TaskTranscript.js'
 import { ToolRow } from '../components/ToolRow.js'
 import { agentStatus, formatDuration, optionLabel, outputPreview, toolTarget } from '../components/toolView.js'
 import { ConfirmationCard, supervisorAuthor } from '../components/XerxesTab.js'
 import { ServicesProvider } from '../context.js'
-import { reconnectOf } from '../MobileApp.js'
 import { createTranscriptScroll } from '../transcriptScroll.js'
+import { reconnectOf } from '../viewModel.js'
 import { liveState, stubController, summary, withSupervisorConfig } from './helpers.js'
 import { makeServices, plainHtml as plain, render, renderEl } from './renderHelpers.js'
 
@@ -102,31 +102,29 @@ describe('agents panel', () => {
 describe('inline questions and permissions', () => {
   const permission: PendingInteraction = { id: 'p1', kind: 'permission', toolName: 'exec_command', title: 'Run this command?', description: 'Deletes the build', command: 'rm -rf build', inputs: [['cwd', '/proj']], detailsHidden: false, questions: [] }
   const question: PendingInteraction = { id: 'q1', kind: 'question', toolName: 'question', title: 'Xerxes has a question', description: '', inputs: [], detailsHidden: false, questions: [{ id: 'a', question: 'Which approach?', options: ['Patch the script, then the tests (Recommended)', 'Rewrite it'], allowFreeForm: true }, { id: 'b', question: 'Ship today?', options: ['Yes', 'No'], allowFreeForm: false }] }
-  const props = { decisions: {}, onDecide: noop, onAnswer: noop, onDetails: noop }
-  const renderIn = (p: Partial<Parameters<typeof InlineInteractions>[0]> & { items: readonly PendingInteraction[] }) => renderEl(<InlineInteractions {...props} canRespond {...p} />)
+  const card = (item: PendingInteraction, p: Partial<Parameters<typeof RequestCard>[0]> = {}) => renderEl(<RequestCard item={item} canRespond inTask onDecide={noop} onAnswer={noop} onRevise={noop} {...p} />)
 
-  it('puts the command and Allow / Allow for session / Deny on the card itself', () => {
-    const html = renderIn({ items: [permission] })
-    has(html, ['aria-label="Command">rm -rf build</pre>', 'Deletes the build'])
-    const allow = html.indexOf('>Allow<'); expect(allow).toBeGreaterThan(-1); expect(html.indexOf('>Allow for session<')).toBeGreaterThan(allow); expect(html.indexOf('>Deny<')).toBeGreaterThan(allow)
-    expect(html).not.toMatch(/<button[^>]*disabled[^>]*>Allow</)
+  it('puts the command, Allow once and Deny on the card, and keeps the session-wide choice behind More choices', () => {
+    const html = card(permission)
+    has(html, ['aria-label="Command">rm -rf build</pre>', 'Deletes the build', '>Allow once<', '>Deny<', 'aria-label="More choices"']); lacks(html, ['Allow for session'])
+    expect(html).not.toMatch(/<button[^>]*disabled[^>]*>Allow once</)
   })
   it('offers only Deny when the details are missing (no blind Allow)', () => {
-    const html = renderIn({ items: [{ ...permission, command: undefined as unknown as string, inputs: [], detailsHidden: true }] })
-    lacks(html, ['>Allow<', '>Allow for session<']); has(html, ['>Deny<', 'cannot be approved blind'])
+    const html = card({ ...permission, command: undefined as unknown as string, inputs: [], detailsHidden: true })
+    lacks(html, ['Allow once', 'aria-label="More choices"']); has(html, ['>Deny<', 'you can’t approve it here'])
   })
   it('shows every question with tappable options, the recommended one tagged, free text and one Send', () => {
-    const html = renderIn({ items: [question] })
-    has(html, ['Which approach?', 'Ship today?', 'Patch the script, then the tests<span class="option-tag">Recommended</span>', '2 of 2 still need an answer.'])
+    const html = card(question)
+    has(html, ['Which approach?', 'Ship today?', 'Patch the script, then the tests<span class="option-note">Recommended</span>', '2 of 2 still need an answer'])
     expect(html).not.toContain('(Recommended)'); expect(html.match(/<input type="text"/g)).toHaveLength(1)
     expect(html).toMatch(/<button type="submit" class="btn btn-primary" disabled="">Send answers/); expect(optionLabel('Plain')).toEqual({ label: 'Plain', recommended: false })
   })
   it('disables answering with a reason when the person cannot respond, and says when a decision failed', () => {
-    const html = renderIn({ items: [permission], canRespond: false, disabledReason: 'Decisions need a live connection to this workspace.', decisions: { p1: { phase: 'failed', decision: 'once', message: 'busy' } } })
-    has(html, ['Decisions need a live connection to this workspace.', 'Not applied: busy']); expect(html).toMatch(/<button[^>]*disabled[^>]*>Allow</)
+    const html = card(permission, { canRespond: false, disabledReason: 'Decisions need a live connection to this workspace.', decision: { phase: 'failed', decision: 'once', message: 'busy' } })
+    has(html, ['Decisions need a live connection to this workspace.', 'Not applied: busy']); expect(html).toMatch(/<button[^>]*disabled[^>]*>Allow once</)
   })
   it('says a question without its text cannot be answered here instead of showing nothing', () => {
-    expect(renderIn({ items: [{ ...question, questions: [] }] })).toContain('was not sent to this device')
+    expect(card({ ...question, questions: [] })).toContain('was not sent to this phone')
   })
 })
 
@@ -157,6 +155,16 @@ describe('keyboard inset', () => {
     expect([props.get('--keyboard-inset'), props.get('--visual-height'), attrs.get('data-keyboard')]).toEqual(['340px', '460px', 'open'])
     detach(); expect([ls.size, props.has('--keyboard-inset'), props.has('--visual-height'), attrs.has('data-keyboard')]).toEqual([0, false, false, false])
   })
+  it('notices a keyboard that shrinks the page together with the visible area, but not a rotation', () => {
+    const ls = new Map<string, () => void>(), props = new Map<string, string>(), attrs = new Map<string, string>()
+    const vp = { height: 800, offsetTop: 0, addEventListener: (t: string, fn: () => void) => { ls.set(t, fn) }, removeEventListener: (t: string) => { ls.delete(t) } }
+    const root = { style: { setProperty: (k: string, v: string) => { props.set(k, v) }, removeProperty: (k: string) => { props.delete(k); return '' } }, setAttribute: (k: string, v: string) => { attrs.set(k, v) }, removeAttribute: (k: string) => { attrs.delete(k) } }
+    const host = { innerWidth: 390, innerHeight: 800, visualViewport: vp as never }
+    const resize = (width: number, height: number) => { host.innerWidth = width; host.innerHeight = vp.height = height; ls.get('resize')!(); return [props.get('--keyboard-inset'), attrs.get('data-keyboard')] }
+    const detach = trackKeyboardInset(host, root as never)
+    expect([resize(390, 460), resize(390, 800), resize(800, 390), resize(390, 800)]).toEqual([['0px', 'open'], ['0px', undefined], ['0px', undefined], ['0px', undefined]])
+    detach()
+  })
 })
 
 describe('composer send and voice helpers', () => {
@@ -179,16 +187,19 @@ describe('markdown fixes', () => {
   })
 })
 
-describe('XERXES tab rows and cards', () => {
+describe('Xerxes tab rows and cards', () => {
   it('labels Hub notices as Autopilot / Watch / Notice, never "You" (XT-4)', () => {
     expect([supervisorAuthor({ role: 'system', text: 'Autopilot did: steer' }), supervisorAuthor({ role: 'system', text: 'Watch: woke for loop' }), supervisorAuthor({ role: 'system', text: 'Approved a permission request' }), supervisorAuthor({ role: 'user', text: 'hi' }), supervisorAuthor({ role: 'user', text: 'hi', author: 'Ann' })]).toEqual(['Autopilot', 'Watch', 'Notice', 'You', 'Ann'])
   })
   it('says an auto card is still running instead of "Done automatically" (XT-9)', () => {
     const running = renderEl(<ConfirmationCard item={{ id: 'a', tool: 'task.stop', summary: 'Stop it', targets: [], state: 'confirming', auto: true, confirmedBy: 'Ann' }} canAct onRespond={noop} />)
-    has(running, ['XERXES is doing: task.stop', 'Working…']); expect(running).not.toContain('Done automatically')
+    has(running, ['Xerxes is doing: task.stop', 'Working…']); expect(running).not.toContain('Done automatically')
   })
-  it('keeps a Try again button on a failed card (XT-7 UI half)', () => {
-    has(renderEl(<ConfirmationCard item={{ id: 'c', tool: 'task.stop', summary: 'Stop it', targets: [], state: 'failed', message: 'Hub busy' }} canAct onRespond={noop} />), ['Hub busy', '>Try again<'])
+  it('keeps a Try again button only on a card whose answer failed to send (XT-7 UI half)', () => {
+    const failed = { id: 'c', tool: 'task.stop', summary: 'Stop it', targets: [], state: 'failed' as const, message: 'Hub busy' }
+    has(renderEl(<ConfirmationCard item={{ ...failed, failedDecision: 'confirm' }} canAct onRespond={noop} />), ['Hub busy', '>Try again<'])
+    const settled = renderEl(<ConfirmationCard item={failed} canAct onRespond={noop} />)
+    has(settled, ['Hub busy']); expect(settled).not.toContain('>Try again<')
   })
 })
 

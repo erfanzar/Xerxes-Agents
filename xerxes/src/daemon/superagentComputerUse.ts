@@ -10,7 +10,7 @@ import { appKey, InputRefused, protectedField, targetRefusal, uniqueElement } fr
 import { withActiveScreenConsent } from '../tools/computerUse/tool.js'
 
 /**
- * XERXES Superagent access to the existing native computer-use session.
+ * Xerxes Superagent access to the existing native computer-use session.
  * - Off by default; only the local owner turns it on or off from Desktop (consent file + epoch).
  * - Every step is one `risk.execute` card with a fresh exact owner Confirm (never Autopilot or wakes), unless the
  *   owner also turned on Autonomous computer control from Desktop. Then a step proposed in reply to the owner's own
@@ -74,7 +74,7 @@ export function parseComputerUseTarget(target: string): string {
   if (!target.startsWith(COMPUTER_USE_TARGET_PREFIX)) throw new RiskActionRefused(`computer.use needs a ${COMPUTER_USE_TARGET_PREFIX}<App name> target`)
   const app = target.slice(COMPUTER_USE_TARGET_PREFIX.length).trim()
   if (!APP_RE.test(app)) throw new RiskActionRefused('computer.use target must be a plain app name')
-  if (BLOCKED_APPS.has(app.toLowerCase().replace(/\.app$/, '').replace(/ +/g, ' '))) throw new RiskActionRefused(`XERXES cannot control ${app}: it hosts approvals, security settings, credentials, shells or app installs`)
+  if (BLOCKED_APPS.has(app.toLowerCase().replace(/\.app$/, '').replace(/ +/g, ' '))) throw new RiskActionRefused(`Xerxes cannot control ${app}: it hosts approvals, security settings, credentials, shells or app installs`)
   return app
 }
 
@@ -111,7 +111,7 @@ const clip = (s: string | undefined, n: number) => (s ?? '').replace(/[\0-\x1f\x
 
 export interface SuperagentComputerUsePorts {
   readonly consent: Pick<ComputerUseConsentStore, 'read'>
-  /** The runtime's native computer-use session for XERXES, or undefined when the host has none. */
+  /** The runtime's native computer-use session for Xerxes, or undefined when the host has none. */
   session(): ComputerUseSession | undefined | Promise<ComputerUseSession | undefined>
   now(): number
 }
@@ -151,7 +151,7 @@ export class SuperagentComputerUseTarget implements TypedRiskTarget {
 
   private async bind(target: string, args: Readonly<Record<string, unknown>>) {
     const consent = this.ports.consent.read()
-    if (!consent.enabled) throw new RiskActionRefused('Screen control for XERXES is off. In Desktop, open Superagent › Controls › Safety to turn it on. XERXES cannot turn it on.')
+    if (!consent.enabled) throw new RiskActionRefused('Screen control for Xerxes is off. In Desktop, open Superagent › Controls › Safety to turn it on. Xerxes cannot turn it on.')
     let session: ComputerUseSession | undefined
     try { session = await this.ports.session() } catch { session = undefined }
     if (session === undefined) throw new RiskActionRefused('Native computer use is not available in this runtime (macOS with Screen Recording and Accessibility granted by you).')

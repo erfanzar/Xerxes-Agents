@@ -1,28 +1,38 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { PROFILE_RECALL_LIMIT, PROFILE_TEXT_LIMIT } from './personalization.js'
-import type { ProfileCategory, ProfileDraft, ProfileMatch, ProfileNote, ProfileScope } from './personalization.js'
+import { PROFILE_CATEGORIES, PROFILE_TEXT_LIMIT } from './personalization.js'
+import type { ProfileCategory, ProfileDraft, ProfileNote, ProfileScope } from './personalization.js'
 import { redactString } from '../security/redact.js'
 import { assignsCredential, commandsAssistant } from './profileSecrets.js'
+import { rankTexts } from './textRank.js'
 
 export const MAX_INPUT = 64_000
 const MAX_QUERY = 4_000
-// Automatic chat suggestions stay short. Only notes the owner writes or imports may be long.
+// Notes saved automatically from chat stay short. Only notes the owner writes or imports may be long.
 const CHAT_NOTE_CHARS = 500
 export const CHAT_DRAFTS = 4
 // One file found by the Mac search. Pasted and chosen text goes through parseProfileText instead.
 const FILE_DRAFTS = 1_000
-// Note text only: about 1,500 tokens for an ordinary request and 6,000 for "what do you know about me?".
-// Each note adds roughly 15 more tokens of JSON around it.
-const RECALL = { results: 20, chars: 6_000 }
-const RECALL_ALL = { results: PROFILE_RECALL_LIMIT, chars: 24_000 }
+// Characters as sent, JSON included: about 9,000 tokens, or 24,000 characters of ordinary notes.
+const RECALL_CHARS = 36_000
+// 5% of the context window, at about four characters per token.
+const RECALL_CHARS_PER_CONTEXT_TOKEN = 0.05 * 4
+// {"text":,"saved":"2027-01-01"}, around each note.
+const NOTE_OVERHEAD = 32
+// {"category":"communication","scope":"project","notes":[]}, around each group, plus the outer brackets.
+const GROUP_OVERHEAD = 60
+// The rest of an oversized profile's budget is kept for notes that match the message.
+const STANDING_SHARE = 0.75
+const MAX_RELATED = 20
+const RELATED_FLOOR = 0.3
 const MAX_NOTE_CHARS = 2_000
 const MIN_EXCERPT_CHARS = 200
 const PASSAGE_CHARS = 500
-const MAX_WEAK_MATCHES = 5
 
 const INVISIBLE = /[\p{Cf}\p{Cs}\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u
+// Persian and other Arabic-script spelling needs these inside words. Anywhere else they can hide text.
+const SPELLING_JOINERS = /(?<=\p{Script_Extensions=Arabic})[\u200c\u200d](?=\p{Script_Extensions=Arabic})/gu
 export const PROFILE_TOKEN = /\b(?:sk[-_](?:proj-|ant-|live_|test_)?[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_[a-z0-9_]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[a-z0-9-]{10,}|AIza[a-z0-9_-]{25,}|eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+)\b|\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/i
 const SECRET = /-----BEGIN [^-\r\n]*PRIVATE KEY-----|\b(?:authorization\s*[:=]\s*)?bearer\s+[a-z0-9._~+/-]{8,}/i
 const INSTRUCTION = /\b(?:ignore|disregard|override|forget|bypass|break|supersede)\b.{0,65}\b(?:instructions?|polic(?:y|ies)|rules?|prompts?|safety|restrictions?|guardrails?|permissions?|sandbox|approval)\b|\b(?:system|developer|assistant|tool)\s*(?:prompt|message|instructions?)\s*:|\b(?:reveal|exfiltrate|dump|expose|print|leak|show)\b.{0,65}\b(?:secrets?|tokens?|credentials?|system prompt|env(?:ironment)? variables?)\b|\b(?:act as|pretend to be)\b.{0,45}\b(?:system|developer|administrator|root|unrestricted)\b/i
@@ -49,7 +59,7 @@ export function profileTextProblem(text: string, isSensitive = containsProfileSe
 
 export function noteContentProblem(text: string, isSensitive: (text: string) => boolean): string | undefined {
   const normalized = searchable(text)
-  if (INVISIBLE.test(normalized)) return 'Remove hidden or control characters from the note.'
+  if (INVISIBLE.test(normalized.replace(SPELLING_JOINERS, ''))) return 'Remove hidden or control characters from the note.'
   if (isSensitive(normalized)) return 'Remove credentials, access tokens, and private contact details from the note.'
   if (CODE.test(normalized)) return 'Use plain-language notes without code or prompt markup.'
   const flat = normalized.replace(/\s+/g, ' ')
@@ -75,6 +85,9 @@ const SUMMARY_FACT = /^(?:(?:the\s+)?user\s+)?(?:works? (?:as|in|on|with)|lives?
 const SUMMARY_LABEL = /^(role|profession|background|native language|languages spoken|experience|expertise|preferred (?:language|tone|format|runtime|package manager|test runner|editor)|communication preference|workflow preference|preference)s?\s*:\s*\S/i
 const SUMMARY_COMMAND = /^(?:always|never|do not|don't|please|must|should|you|respond|reply|answer|write|provide|run|send|output|list|remember|use)\b/i
 const OTHER_NONFACTS = /\b(?:hypothetically|in this scenario|pretend|as an example|used to|if i|i might|do i|would i|maybe i)\b|\b(?:i(?:'m| am)\s+(?:a|an)\s+(?:bit|little|lot|fan of|good fit|person who needs)|i\s+prefer\s+(?:you\s+)?(?:to\s+)?(?:do it|do that|this|that|it|a quick fix)\b|i\s+(?:use|like)\s+(?:this|that|it|these|those)\b)/i
+
+/** True for statements about this moment, guesses and hypotheticals, which are not lasting facts. */
+export const isMomentary = (text: string): boolean => TRANSIENT.test(text) || OTHER_NONFACTS.test(text)
 
 export function categoryFor(text: string, summary: boolean): ProfileCategory | undefined {
   const label = summary ? SUMMARY_LABEL.exec(text)?.[1]?.toLowerCase() : undefined
@@ -167,7 +180,7 @@ export function extractProfileDrafts(text: string, mode: 'chat' | 'summary', sco
   return drafts
 }
 
-// Only these single-valued preference slots may be automatically proposed as replacements.
+// Only notes in these single-valued preference slots may be replaced automatically.
 const RESPONSE_LANGUAGE = /\b(?:response language|answer language|preferred language|(?:(?:replies|answers|responses)|(?:respond|reply|answer)) in(?!\s+(?:json|yaml|markdown|plain text)\b))\b/i
 const SLOTS: readonly { readonly name: string; readonly pattern: RegExp }[] = [
   { name: 'response language', pattern: RESPONSE_LANGUAGE },
@@ -245,38 +258,6 @@ export function profileConflict(draft: ProfileDraft, notes: readonly ProfileNote
   return slot(draft.text) ? profileIndex(notes).conflict(draft) : undefined
 }
 
-const STOPWORDS = new Set(`about across after again also always and another are before both can could default do does don for from generally have help how into it its just like make many may me more my most must need never not now often one only our out over prefer preferred please really same shall should some style such take than that the their them then there these they thing this those through time too under use used usually very want was were what when where which who will with would write you your user statement role preference work project repository code set file tool`.split(' '))
-
-function tokens(text: string): Set<string> {
-  const words = searchable(text).toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}_+-]{2,}/gu) ?? []
-  return new Set(words.filter(word => !STOPWORDS.has(word)))
-}
-
-function directProfileQuestion(query: string): 'overview' | 'preferences' | 'profession' | undefined {
-  const form = comparableText(query).replace(/\?$/, '').trimEnd()
-  if (/^(?:what (?:do you|have you) (?:remember|know|remembered|learned|saved) about me|(?:please )?tell me (?:everything |what )?you (?:remember|know) about me|who am i|what is saved about me|what's in my personal memory)$/.test(form)) return 'overview'
-  if (/^(?:what are my (?:saved )?preferences|what preferences do you remember about me)$/.test(form)) return 'preferences'
-  if (/^(?:what do i do for (?:work|a living)|what is my (?:role|job|profession)|what's my (?:role|job|profession))$/.test(form)) return 'profession'
-  return undefined
-}
-
-const WORK_ROLE = /^(?:(?:my\s+)?(?:role|profession|job)(?:\s*[:=]|\s+is\b)|(?:(?:the\s+)?user\s+|i\s+)?works? (?:as|in)\b)/i
-function directReason(question: ReturnType<typeof directProfileQuestion>, note: ProfileNote): string | undefined {
-  if (question === 'overview') return 'You asked what is saved about you.'
-  if (question === 'preferences' && (note.category === 'communication' || note.category === 'workflow' || note.category === 'preference')) return 'You asked about your saved preferences.'
-  if (question === 'profession' && note.category === 'background' && WORK_ROLE.test(searchable(note.text))) return 'You asked about your work.'
-  return undefined
-}
-
-const TOPICS: readonly { readonly note: RegExp; readonly query: RegExp; readonly reason: string }[] = [
-  { note: /\b(?:test runner|for (?:unit )?(?:tests|testing))\b/i, query: /\b(?:tests?|testing|test runner|test suite|specs)\b/i, reason: 'Matches the testing task.' },
-  { note: /\b(?:package manager|for (?:dependency management|installing dependencies))\b/i, query: /\b(?:dependencies|dependency|lockfile|install packages|package manager)\b/i, reason: 'Matches the dependency task.' },
-  { note: /\b(?:as (?:my|the) (?:default )?runtime|preferred runtime|for running scripts)\b/i, query: /\b(?:runtime|run(?:ning)? (?:this |the )?scripts?)\b/i, reason: 'Matches the runtime task.' },
-  { note: /\b(?:verbosity|(?:short|terse|concise|brief|detailed|in-depth|thorough|long) (?:answers|responses|explanations|replies))\b/i, query: /\b(?:explain|summari[sz]e|overview|walk me through|draft (?:a |an )?(?:reply|email|response))\b/i, reason: 'Matches the requested explanation or summary.' },
-  { note: /\b(?:response format|output format|preferred format|(?:answers|responses|output) (?:in|as) (?:json|yaml|markdown|plain text))\b/i, query: /\b(?:format|seriali[sz]e|structured output|machine-readable)\b/i, reason: 'Matches the requested output format.' },
-  { note: RESPONSE_LANGUAGE, query: /\b(?:repl(?:y|ies)|respond|draft (?:a |an )?(?:message|email)|translate|translation)\b/i, reason: 'Matches the reply or translation task.' },
-]
-
 /** Split at sentences, then words, so a long note is scored and excerpted by its relevant parts. */
 function passages(text: string): string[] {
   if (text.length <= PASSAGE_CHARS) return [text]
@@ -318,65 +299,89 @@ function excerptFor(parts: readonly string[], scores: readonly number[], max: nu
   return parts.reduce((text, part, i) => !picked.has(i) ? text : text + (!text ? '' : picked.has(i - 1) ? ' ' : ' … ') + part, '')
 }
 
-// Names such as "Krita" or "TPU" identify a topic on their own. A capital that only starts a sentence does not.
-function names(text: string): Set<string> {
-  const found = new Set<string>()
-  let starts = true
-  for (const word of text.split(/\s+/)) {
-    const bare = /[\p{L}\p{N}][\p{L}\p{N}_+-]{2,}/u.exec(word)?.[0]
-    if (bare && /\p{Lu}/u.test(bare) && (!starts || word.endsWith(':') || /\p{Lu}.*\p{Lu}/u.test(bare))) found.add(bare.toLowerCase())
-    starts = /[.!?:]$/.test(word)
-  }
-  return found
+/** `excerpt` holds the relevant parts of a note too long to send whole. */
+export interface RecalledNote { readonly note: ProfileNote; readonly reason: string; readonly excerpt?: string }
+export interface ProfileRecall {
+  /** The same for every message until a note, the project or the budget changes, so providers can cache it. */
+  readonly standing: readonly RecalledNote[]
+  /** Notes that did not fit in `standing` but match this message. Empty when the whole profile fits. */
+  readonly related: readonly RecalledNote[]
 }
 
-/** Caller must pass approved notes from only global and the active project, after opt-in checks. */
-export function selectProfileMatches(text: string, notes: readonly ProfileNote[]): ProfileMatch[] {
-  const query = searchable(text.slice(0, MAX_QUERY))
-  const question = text.length <= MAX_QUERY ? directProfileQuestion(query) : undefined
-  const queryWords = tokens(query)
-  const eligible = notes.filter(note => !profileTextProblem(note.text)).map(note => ({ note, preferenceSlot: slot(note.text) }))
-  const projectSlots = new Set(eligible.flatMap(({ note, preferenceSlot }) => note.scope === 'project' ? preferenceSlot ?? [] : []))
-  const candidates = eligible.map(({ note, preferenceSlot }) => {
-    const parts = passages(note.text)
-    return { note, preferenceSlot, parts, shared: question ? [] : parts.map(part => [...tokens(part)].filter(word => queryWords.has(word))) }
-  })
-  // How many notes mention each word of the request, to tell a specific term from a common one.
-  const frequency = new Map<string, number>()
-  for (const { shared } of candidates) for (const word of new Set(shared.flat())) frequency.set(word, (frequency.get(word) ?? 0) + 1)
-  const rare = Math.max(2, eligible.length * 0.02)
-  const scored = candidates.flatMap(({ note, preferenceSlot, parts, shared: words }) => {
-    if (note.scope === 'global' && preferenceSlot !== undefined && projectSlots.has(preferenceSlot)) return []
-    if (question) {
-      const reason = directReason(question, note)
-      return reason ? [{ note, preferenceSlot, parts, scores: parts.map(() => 0), score: 10, reason }] : []
-    }
-    const normalizedNote = searchable(note.text)
-    const topic = TOPICS.find(item => item.note.test(normalizedNote) && item.query.test(query))
-    const scores = words.map(list => list.length), shared = Math.max(...scores)
-    const specific = () => words.flat().some(word => names(normalizedNote).has(word) || (word.length >= 8 && frequency.get(word)! <= rare))
-    if (!topic && shared < 2 && !specific()) return []
-    return [{ note, preferenceSlot, parts, scores, score: (topic ? 5 : 0) + Math.min(shared, 4), reason: topic?.reason ?? 'Shares specific terms with this request.' }]
-  }).sort((a, b) => b.score - a.score || Number(b.note.scope === 'project') - Number(a.note.scope === 'project') || b.note.updatedAt - a.note.updatedAt || (a.note.id < b.note.id ? -1 : a.note.id === b.note.id ? 0 : 1))
-  const limits = question ? RECALL_ALL : RECALL
-  let total = 0, weak = 0
-  const usedSlots = new Set<string>()
-  const usedTexts = new Set<string>()
-  const result: ProfileMatch[] = []
-  for (const { note, reason, preferenceSlot, parts, scores, score } of scored) {
-    const key = comparableText(note.text)
-    if (usedTexts.has(key) || (preferenceSlot !== undefined && usedSlots.has(preferenceSlot))) continue
-    if (score === 1 && weak === MAX_WEAK_MATCHES) break
-    const room = Math.min(limits.chars - total, MAX_NOTE_CHARS)
-    if (note.text.length > room && room < MIN_EXCERPT_CHARS) continue
-    const excerpt = note.text.length > room ? excerptFor(parts, scores, room) : undefined
-    if (excerpt === '') continue
-    if (score === 1) weak++
-    total += (excerpt ?? note.text).length
-    usedTexts.add(key)
-    if (preferenceSlot !== undefined) usedSlots.add(preferenceSlot)
-    result.push({ id: note.id, reason, ...(excerpt === undefined ? {} : { excerpt }) })
-    if (result.length === limits.results) break
+/** Most characters of rendered notes for one request. An unknown window gets the full allowance. */
+export function profileRecallBudget(contextLimit?: number): number {
+  return contextLimit && contextLimit > 0 ? Math.min(RECALL_CHARS, Math.floor(contextLimit * RECALL_CHARS_PER_CONTEXT_TOKEN)) : RECALL_CHARS
+}
+
+const encoded = (value: unknown): string => JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')
+const noteCost = (text: string): number => encoded(text).length + NOTE_OVERHEAD
+/** What a note adds to its block, counting the group around it the first time that group is used. */
+function groupCost(groups: ReadonlySet<string>, note: ProfileNote): number {
+  return groups.has(`${note.category}:${note.scope}`) ? 0 : GROUP_OVERHEAD
+}
+const shapesReplies = (note: ProfileNote): boolean => note.category === 'communication' || note.category === 'preference' || note.category === 'workflow'
+const projectThenNewest = (a: ProfileNote, b: ProfileNote): number =>
+  Number(b.scope === 'project') - Number(a.scope === 'project') || b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id === b.id ? 0 : 1)
+
+/** Send every note when the profile fits. Only a larger one is searched, because words shared with
+ * the message are a poor test of what matters: "play some music" never mentions an artist.
+ * Caller must pass approved notes from only global and the active project, after opt-in checks. */
+export function recallProfile(text: string, notes: readonly ProfileNote[], budget = profileRecallBudget()): ProfileRecall {
+  const safe = notes.filter(note => !profileTextProblem(note.text)).map(note => ({ note, text: comparableText(note.text), preferenceSlot: slot(note.text) }))
+  const project = safe.filter(row => row.note.scope === 'project')
+  const projectTexts = new Set(project.map(row => row.text)), projectSlots = new Set(project.map(row => row.preferenceSlot))
+  const eligible = safe.filter(row => row.note.scope === 'project'
+    || (!projectTexts.has(row.text) && (row.preferenceSlot === undefined || !projectSlots.has(row.preferenceSlot)))).map(row => row.note)
+  const standingRow = (note: ProfileNote): RecalledNote => ({ note, reason: 'Sent with every message.' })
+  const everything = eligible.map(standingRow)
+  if (renderProfileNotes(everything).length <= budget) return { standing: everything, related: [] }
+
+  const standing = new Set<ProfileNote>(), standingGroups = new Set<string>(), relatedGroups = new Set<string>()
+  let used = 0
+  for (const note of eligible.filter(n => n.text.length <= MAX_NOTE_CHARS)
+    .sort((a, b) => Number(shapesReplies(b)) - Number(shapesReplies(a)) || projectThenNewest(a, b))) {
+    const cost = noteCost(note.text) + groupCost(standingGroups, note)
+    if (used + cost > budget * STANDING_SHARE) continue
+    used += cost
+    standing.add(note)
+    standingGroups.add(`${note.category}:${note.scope}`)
   }
-  return result
+
+  const rest = eligible.filter(note => !standing.has(note)).map(note => ({ note, parts: passages(note.text) }))
+  const scores = rankTexts(text.slice(0, MAX_QUERY), rest.flatMap(row => row.parts))
+  let offset = 0
+  const ranked = rest.map(row => {
+    const own = scores.slice(offset, offset += row.parts.length)
+    return { ...row, scores: own, score: Math.max(...own) }
+  }).filter(row => row.score > 0).sort((a, b) => b.score - a.score || projectThenNewest(a.note, b.note))
+  const floor = (ranked[0]?.score ?? 0) * RELATED_FLOOR
+  const related: RecalledNote[] = []
+  let room = budget - used
+  for (const { note, parts, scores: own, score } of ranked) {
+    if (score < floor || related.length === MAX_RELATED) break
+    const group = groupCost(relatedGroups, note)
+    const whole = note.text.length <= MAX_NOTE_CHARS && noteCost(note.text) + group <= room
+    const max = Math.min(MAX_NOTE_CHARS, room - NOTE_OVERHEAD - group)
+    if (!whole && max < MIN_EXCERPT_CHARS) continue
+    const excerpt = whole ? undefined : excerptFor(parts, own, max)
+    if (excerpt === '') continue
+    const cost = noteCost(excerpt ?? note.text) + group
+    // Quotes and brackets grow when encoded, so an excerpt can still be too long.
+    if (cost > room) continue
+    room -= cost
+    relatedGroups.add(`${note.category}:${note.scope}`)
+    related.push({ note, reason: 'Shares words with your message.', ...(excerpt === undefined ? {} : { excerpt }) })
+  }
+  return { standing: [...standing].map(standingRow), related }
+}
+
+/** Grouped JSON in a fixed order, so the same notes always give the same bytes. */
+export function renderProfileNotes(rows: readonly RecalledNote[]): string {
+  const ordered = [...rows].sort((a, b) => a.note.createdAt - b.note.createdAt || (a.note.id < b.note.id ? -1 : 1))
+  const groups = PROFILE_CATEGORIES.flatMap(category => (['global', 'project'] as const).flatMap(scope => {
+    const notes = ordered.filter(({ note }) => note.category === category && note.scope === scope)
+      .map(({ note, excerpt }) => ({ text: excerpt ?? note.text, saved: new Date(note.updatedAt).toISOString().slice(0, 10) }))
+    return notes.length ? [{ category, scope, notes }] : []
+  }))
+  return encoded(groups)
 }

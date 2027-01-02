@@ -7,7 +7,9 @@ import type { MediaTurn } from '../hub/supervisor/abilities/localMedia.js'
 import { JPEG_PREFIX, MEDIA_FRAMES, MEDIA_IMAGE_BYTES, MEDIA_TURN_BYTES } from '../hub/supervisor/abilities/mediaImage.js'
 import type { CompletionRequest, LlmClient, ThinkingRequest } from '../llms/client.js'
 import type { ReasoningLevelSet } from '../llms/reasoningLevels.js'
+import { ModelSilenceError } from '../llms/silenceLimit.js'
 import type { JsonRpcPayload } from '../protocol/jsonRpc.js'
+import { recordModelCall, recordModelUsage } from '../runtime/modelUsageLedger.js'
 import type { ChatMessage, MessageContent } from '../types/messages.js'
 import { isJsonObject, parseToolArguments, type JsonObject, type ToolCall, type ToolDefinition } from '../types/toolCalls.js'
 import { profileDiscoveryApiKey, sanitizeModelDiscoveryError } from './modelDiscovery.js'
@@ -19,6 +21,8 @@ export const HUB_MODEL_MAX_TOKENS = 8192
 export const HUB_MODEL_MAX_CONCURRENT = 2
 export const HUB_MODEL_TIMEOUT_MS = Number.POSITIVE_INFINITY
 export const HUB_MODEL_MIN_TIMEOUT_MS = 15_000
+/** A call may take as long as it needs while the provider keeps sending; this much silence ends it. */
+export const HUB_MODEL_SILENT_MS = 180_000
 
 const MAX_MESSAGES = 500, MAX_TOOLS = 128, MAX_LISTED_MODELS = 500, MAX_ERROR_CHARS = 240
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/, PNG_PREFIX = 'data:image/png;base64,'
@@ -240,13 +244,49 @@ export class HubModelService {
         ctrl.signal.throwIfAborted()
       }
       client = (this.settings.clientFactory ?? ((m, p) => this.host.createClient(m, p)))(r.model, profile)
-      const c = await llm.completeLlm(client, completionReq, ctrl.signal, { timeoutMs: this.timeoutMs, ...(onText ? { onText } : {}) })
+      const { completeLlm, CompletionDeadlineError } = llm, activeClient = client
+      let spoke = false
+      const attempt = async () => {
+        const at = Date.now(), base = { at, model: r.model, profile: profile.name }
+        try {
+          const done = await completeLlm(activeClient, completionReq, ctrl.signal, {
+            timeoutMs: this.timeoutMs, ...(onText ? { onText: (delta: string) => { spoke = true; onText(delta) } } : {}),
+          })
+          recordModelCall({ ...base, durationMs: Date.now() - at, outcome: `${done.finishReason ?? 'unreported'}${done.answeredBy === undefined ? '' : ` after refusal, by ${done.answeredBy}`}`, textChars: done.content.length, toolCalls: done.toolCalls.length })
+          if (done.usage) recordModelUsage({
+            ...base, inputTokens: done.usage.inputTokens, outputTokens: done.usage.outputTokens,
+            cacheReadTokens: done.usage.cacheReadTokens, cacheWriteTokens: done.usage.cacheCreationTokens,
+          })
+          return done
+        } catch (e) {
+          const outcome = ctrl.signal.aborted ? 'cancelled' : e instanceof ModelSilenceError ? 'silent' : e instanceof CompletionDeadlineError ? 'timeout' : 'failed'
+          recordModelCall({ ...base, durationMs: Date.now() - at, outcome })
+          throw e
+        }
+      }
+      let c: Awaited<ReturnType<typeof attempt>>
+      // No tool has run yet, so one more try is safe unless part of the reply was already spoken.
+      try { c = await attempt() } catch (e) {
+        if (!(e instanceof ModelSilenceError) || spoke || ctrl.signal.aborted) throw e
+        c = await attempt()
+      }
       return {
         ok: true, text: c.content ?? '',
         tool_calls: c.toolCalls.map(tc => ({ id: tc.id, name: tc.function.name, arguments: JSON.stringify(tc.function.arguments ?? {}) })),
-        usage: { input_tokens: c.usage?.inputTokens ?? 0, output_tokens: c.usage?.outputTokens ?? 0 },
+        // Left out when the provider reported nothing: unknown use must not look free.
+        ...(c.usage === undefined ? {} : { usage: {
+          input_tokens: c.usage.inputTokens, output_tokens: c.usage.outputTokens,
+          ...(c.usage.cacheReadTokens ? { cache_read_tokens: c.usage.cacheReadTokens } : {}),
+          ...(c.usage.cacheCreationTokens ? { cache_write_tokens: c.usage.cacheCreationTokens } : {}),
+        } }),
+        ...(c.finishReason === undefined ? {} : { finish_reason: c.finishReason }),
+        ...(c.declined?.explanation === undefined ? {} : { refusal: c.declined.explanation }),
+        ...(c.answeredBy === undefined ? {} : { answered_by: c.answeredBy }),
       }
     } catch (e) {
+      if (e instanceof ModelSilenceError && !ctrl.signal.aborted) {
+        return fail('timeout', `the model ${r.model} on profile ${profile.name} stopped responding (nothing for ${e.silentMs / 1000} s). Try again or choose another model`)
+      }
       if (llm && e instanceof llm.CompletionDeadlineError) {
         const limit = Number.isFinite(e.timeoutMs) && e.timeoutMs > 0 ? e.timeoutMs : null
         const duration = limit === null ? '' : limit < 1000 ? ` after ${limit} ms` : ` after ${limit / 1000} s`

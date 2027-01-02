@@ -4,6 +4,7 @@
 import type { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
 
+import { turnOutcomeReason } from '../../../types/turnOutcome.js'
 import type { NotebookScope } from './memory.js'
 import { assertScopeFields, CONTROL_CHAR_RE, parseJsonArray, parseStringArray, requireBoundedBytes, StmtCache } from './storeUtils.js'
 import { ensureWakeOrigin, type StoredOrigin, type WakeScope } from './wakes.js'
@@ -40,13 +41,18 @@ interface JobRow {
   id: string; owner: string; thread: string; workspace: string; objective: string; criteria: string; status: string
   attempt: number; max_attempts: number; strategy: string; task_id: string | null; verifier_task_id: string | null
   evidence: string; reviewed_marker: string | null; created_at: number; updated_at: number
-  depends_on?: string; artifacts?: string; runtime?: string | null; model?: string | null
+  depends_on?: string; artifacts?: string; runtime?: string | null; model?: string | null; reviews: number
 }
 
 const ACTIVE: ReadonlySet<string> = new Set(['open', 'running', 'verifying'])
 const STATUSES: ReadonlySet<string> = new Set(['open', 'running', 'verifying', 'done', 'escalated', 'cancelled'])
 const RUNTIMES: ReadonlySet<string> = new Set(JOB_RUNTIMES)
 const MAX_ARTIFACTS = 16
+/** A review can steer its task into another turn, which is reviewed again. After this many in one attempt the owner decides. */
+export const MAX_JOB_REVIEWS = 6
+
+export type JobTaskNews = 'ended' | 'failed' | 'blocked'
+interface JobTaskProgress { running: boolean; goal?: string; ended?: 'ended' | 'failed' }
 
 function toJob(r: JobRow): Job {
   const artifacts: JobArtifact[] = parseJsonArray(r.artifacts).flatMap(item => {
@@ -101,6 +107,7 @@ function normalizeDependsOn(dependsOn: readonly string[] | undefined): readonly 
 
 export class SupervisorJobs {
   private readonly s: StmtCache
+  private readonly progress = new Map<string, JobTaskProgress>()
   constructor(db: Database, private readonly clock: () => number = Date.now) {
     this.s = new StmtCache(db)
     db.exec(`CREATE TABLE IF NOT EXISTS hub_superagent_jobs (
@@ -108,13 +115,13 @@ export class SupervisorJobs {
       objective TEXT NOT NULL, criteria TEXT NOT NULL, status TEXT NOT NULL, attempt INTEGER NOT NULL, max_attempts INTEGER NOT NULL,
       strategy TEXT NOT NULL, task_id TEXT, verifier_task_id TEXT, evidence TEXT NOT NULL, reviewed_marker TEXT,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, depends_on TEXT NOT NULL DEFAULT '[]',
-      artifacts TEXT NOT NULL DEFAULT '[]', runtime TEXT, model TEXT);
+      artifacts TEXT NOT NULL DEFAULT '[]', runtime TEXT, model TEXT, reviews INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS hub_superagent_jobs_owner ON hub_superagent_jobs(owner, updated_at);
       CREATE INDEX IF NOT EXISTS hub_superagent_jobs_task ON hub_superagent_jobs(workspace, task_id);
       CREATE INDEX IF NOT EXISTS hub_superagent_jobs_verifier ON hub_superagent_jobs(workspace, verifier_task_id);`)
     ensureWakeOrigin(db, 'jobs')
     const cols = new Set(db.query<{ name: string }, []>('PRAGMA table_info(hub_superagent_jobs)').all().map(c => c.name))
-    for (const [col, def] of [['depends_on', "TEXT NOT NULL DEFAULT '[]'"], ['artifacts', "TEXT NOT NULL DEFAULT '[]'"], ['runtime', 'TEXT'], ['model', 'TEXT']] as const) {
+    for (const [col, def] of [['depends_on', "TEXT NOT NULL DEFAULT '[]'"], ['artifacts', "TEXT NOT NULL DEFAULT '[]'"], ['runtime', 'TEXT'], ['model', 'TEXT'], ['reviews', 'INTEGER NOT NULL DEFAULT 0']] as const) {
       if (!cols.has(col)) db.exec(`ALTER TABLE hub_superagent_jobs ADD COLUMN ${col} ${def}`)
     }
   }
@@ -233,8 +240,8 @@ export class SupervisorJobs {
     }
     this.s.q(`UPDATE hub_superagent_jobs SET status=?, attempt=?, strategy=?, evidence=?, artifacts=?,
       task_id=CASE WHEN ?='open' THEN NULL ELSE task_id END, verifier_task_id=CASE WHEN ?='open' THEN NULL ELSE verifier_task_id END,
-      updated_at=?, origin=CASE WHEN ?='owner' THEN origin ELSE 'untrusted' END WHERE id=?`)
-      .run(status, attempt, strategy, JSON.stringify(evidence), JSON.stringify(artifacts), status, status, now, scope.origin ?? 'untrusted', id)
+      reviews=CASE WHEN ?='open' THEN 0 ELSE reviews END, updated_at=?, origin=CASE WHEN ?='owner' THEN origin ELSE 'untrusted' END WHERE id=?`)
+      .run(status, attempt, strategy, JSON.stringify(evidence), JSON.stringify(artifacts), status, status, status, now, scope.origin ?? 'untrusted', id)
     return this.require(scope, id)
   }
 
@@ -245,22 +252,64 @@ export class SupervisorJobs {
     return this.require(scope, id)
   }
 
-  observe(event: { workspace: string; taskId: string; kind: 'ended' | 'failed' | 'blocked' }, enqueue?: (review: JobReview) => void): readonly JobReview[] {
+  /** What an event means for a task that works on a job, or undefined while there is nothing to review. A new turn allows a new review. */
+  follow(event: { readonly workspace_id: string; readonly session_id?: string; readonly type: string; readonly payload: Readonly<Record<string, unknown>> }): JobTaskNews | undefined {
+    const { workspace_id: ws, session_id: taskId, payload: p, type } = event
+    if (!taskId || (type !== 'turn_begin' && type !== 'turn_end' && !(type === 'status_update' && 'goal_phase' in p))) return undefined
+    const key = JSON.stringify([ws, taskId])
+    if (this.s.q<unknown, [string, string, string]>("SELECT 1 FROM hub_superagent_jobs WHERE workspace=? AND (task_id=? OR verifier_task_id=?) AND status IN ('running','verifying') LIMIT 1").get(ws, taskId, taskId) === null) {
+      this.progress.delete(key)
+      return undefined
+    }
+    if (type === 'turn_begin') {
+      this.progress.set(key, { running: true })
+      const mark = `:${taskId}`
+      this.s.q(`UPDATE hub_superagent_jobs SET reviewed_marker=NULL WHERE workspace=? AND (task_id=? OR verifier_task_id=?)
+        AND status IN ('running','verifying') AND substr(reviewed_marker, -length(?))=?`).run(ws, taskId, taskId, mark, mark)
+      return undefined
+    }
+    const state: JobTaskProgress = this.progress.get(key) ?? { running: false }
+    this.progress.set(key, state)
+    if (type === 'status_update') {
+      if (typeof p.goal_phase === 'string') state.goal = p.goal_phase
+      else delete state.goal
+    } else {
+      // Turned away, for example because another turn is already running in this task.
+      if (p.cancelled === true && p.unstarted === true) return undefined
+      state.running = false; state.ended = turnFailed(p) ? 'failed' : 'ended'
+    }
+    if (state.running) return undefined
+    if (state.goal === 'blocked') return 'blocked'
+    // A goal ends a turn after every round, and its phase can arrive before or after the turn's end.
+    return state.goal === 'active' || state.goal === 'paused' ? undefined : state.ended
+  }
+
+  /** `handOver` gets a job whose reviews did not settle it. It is escalated, so this happens once. */
+  observe(event: { workspace: string; taskId: string; kind: JobTaskNews }, enqueue?: (review: JobReview) => void, handOver?: (job: Job) => void): readonly JobReview[] {
     if (!event.taskId || !event.workspace) return []
     const rows = this.s.q<JobRow, [string, string, string]>("SELECT * FROM hub_superagent_jobs WHERE workspace=? AND (task_id=? OR verifier_task_id=?) AND status IN ('running','verifying')")
       .all(event.workspace, event.taskId, event.taskId)
-    const what = event.kind === 'ended' ? 'finished its turn' : event.kind === 'failed' ? 'stopped with an error' : 'has a blocked goal'
+    const what = event.kind === 'ended' ? 'finished its turn' : event.kind === 'failed' ? 'stopped with an error or a limit' : 'has a blocked goal'
     const reviews: JobReview[] = []
     for (const row of rows) {
       const role: JobTaskRole = row.verifier_task_id === event.taskId ? 'verifier' : 'worker', marker = `${row.attempt}:${role}:${event.taskId}`
       if (row.reviewed_marker === marker) continue
+      if (row.reviews >= MAX_JOB_REVIEWS) {
+        const now = this.clock(), summary = `Reviewed ${row.reviews} times in this attempt without a verdict.`
+        const evidence = [...toJob(row).evidence, { attempt: row.attempt, verdict: 'escalate', summary, at: now }].slice(-20)
+        this.s.tx(() => {
+          this.s.q("UPDATE hub_superagent_jobs SET status='escalated', evidence=?, updated_at=? WHERE id=?").run(JSON.stringify(evidence), now, row.id)
+          handOver?.(toJob({ ...row, status: 'escalated', evidence: JSON.stringify(evidence), updated_at: now }))
+        })
+        continue
+      }
       const job = toJob({ ...row, reviewed_marker: marker })
       const review: JobReview = {
         job,
         reason: `job_review: job ${job.id} attempt ${job.attempt}/${job.maxAttempts}: its ${role} task ${JSON.stringify(event.taskId)} ${what}. Read the task result, check every acceptance criterion with job_list, then record job_judge (done, retry or escalate) with the evidence you checked.`,
       }
       if (this.s.tx(() => {
-        const ok = this.s.q('UPDATE hub_superagent_jobs SET reviewed_marker=? WHERE id=? AND (reviewed_marker IS NULL OR reviewed_marker<>?)').run(marker, row.id, marker).changes === 1
+        const ok = this.s.q('UPDATE hub_superagent_jobs SET reviewed_marker=?, reviews=reviews+1 WHERE id=? AND (reviewed_marker IS NULL OR reviewed_marker<>?)').run(marker, row.id, marker).changes === 1
         if (ok) enqueue?.(review)
         return ok
       })) reviews.push(review)
@@ -330,10 +379,13 @@ export const verifierPrompt = (job: Pick<Job, 'objective' | 'criteria'>): string
 
 export const VERIFIER_PRESET = 'reviewer'
 
-export function jobTaskFact(event: { readonly workspace_id: string; readonly session_id?: string; readonly type: string; readonly payload: Readonly<Record<string, unknown>> }):
-  { workspace: string; taskId: string; kind: 'ended' | 'failed' | 'blocked' } | undefined {
-  if (!event.session_id) return undefined
-  if (event.type === 'turn_end') return { workspace: event.workspace_id, taskId: event.session_id, kind: event.payload.error !== undefined || event.payload.failed === true ? 'failed' : 'ended' }
-  if (event.type === 'status_update' && event.payload.goal_phase === 'blocked') return { workspace: event.workspace_id, taskId: event.session_id, kind: 'blocked' }
-  return undefined
+const FINE_REASONS: ReadonlySet<string> = new Set(['completed', 'objective_verified', 'aborted'])
+/** How Claude Code, Codex and other ACP agents say that they stopped early. */
+const ACP_EARLY_STOPS: ReadonlySet<unknown> = new Set(['refusal', 'max_tokens', 'max_turn_requests'])
+
+/** The built-in runtime names a failure only in `stop_reason`; external agents use `failed` and `error`. */
+export function turnFailed(payload: Readonly<Record<string, unknown>>): boolean {
+  const reason = turnOutcomeReason(payload.stop_reason)
+  return payload.error !== undefined || payload.failed === true || (payload.unstarted === true && payload.cancelled !== true)
+    || (reason !== undefined && !FINE_REASONS.has(reason)) || ACP_EARLY_STOPS.has(payload.stop_reason)
 }

@@ -101,13 +101,17 @@ export class FakeCallWorker {
   lastId(): number { return this.messages.at(-1)!.id }
 }
 
-export async function loadFakeCallModels(tier: VoiceModelTier = 'standard') {
+export const fakeRecognizer = () => ({ transcribe: vi.fn(async (_samples: Float32Array, _signal: AbortSignal) => 'Hello Xerxes.') })
+
+/** Standard tier, loaded: the pause detector first, then the voice worker that speaks replies. */
+export async function loadFakeCallModels() {
   FakeCallWorker.instances = []; vi.stubGlobal('Worker', FakeCallWorker)
-  const model = browserCallModels(), [vad, speech] = FakeCallWorker.instances as [FakeCallWorker, FakeCallWorker]
-  const loading = model.load(tier, () => undefined, new AbortController().signal)
-  vad.reply({ id: vad.lastId(), type: 'loaded', tier }); await drainMicrotasks(8)
-  speech.reply({ id: speech.lastId(), type: 'loaded', tier }); await loading
-  return { model, vad, speech }
+  const recognizer = fakeRecognizer(), model = browserCallModels(recognizer), vad = FakeCallWorker.current
+  const loading = model.load('standard', () => undefined, new AbortController().signal)
+  await drainMicrotasks(8); vad.reply({ id: vad.lastId(), type: 'loaded', tier: 'standard' }); await drainMicrotasks(8)
+  const voice = FakeCallWorker.current
+  voice.reply({ id: voice.lastId(), type: 'loaded', tier: 'standard' }); await loading
+  return { model, vad, voice, recognizer }
 }
 
 export function makeMemoryStorage() {

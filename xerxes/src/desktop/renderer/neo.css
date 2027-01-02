@@ -76,6 +76,9 @@
 :root[data-style='neo']:not(#neo) .atelier .composer__send{background:var(--x-accent);color:var(--x-on-accent)}
 :root[data-style='neo']:not(#neo) .atelier .composer__send:disabled{background:var(--x-selected);color:var(--x-meta);opacity:1}
 :root[data-style='neo']:not(#neo) .atelier .composer__send--stop{background:transparent;color:var(--x-title);box-shadow:inset 0 0 0 1px var(--x-separator)}
+:root[data-style='neo']:not(#neo) .atelier .railcard--status{--x-stop-bg:#b82937;--x-stop-hover:#c93342;--x-stop-fg:#fff5f6}
+:root[data-style='neo'][data-theme='light']:not(#neo) .atelier .railcard--status{--x-stop-bg:#c42838;--x-stop-hover:#ae2230;--x-stop-fg:#ffffff}
+:root[data-style='neo']:not(#neo) .atelier :is(.railcard--status .railstatus__stop,.context-inspector .context-foot__compact){border-radius:var(--r-sm)}
 :root[data-style='neo'][data-host='vscode']:not(#neo) .atelier.xv .stream{scrollbar-gutter:stable;padding-left:20px;padding-right:10px}
 :root[data-style='neo'][data-host='vscode']:not(#neo) .atelier.xv .stream--welcome{padding-left:20px;padding-right:20px}
 :root[data-style='neo'][data-host='vscode']:not(#neo) .atelier.xv .composer-wrap{gap:8px;padding:8px 20px 12px}

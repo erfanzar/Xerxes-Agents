@@ -19,7 +19,7 @@ const TONE_ICON = { info: 'info', autopilot: 'spark', attention: 'warning', erro
 const STEP_ICON = { running: 'clock', done: 'check', error: 'error' } as const
 
 export const noticeTone = (t: string): NoticeTone =>
-  /^XERXES (stopped|failed)\b|\bcould not\b|^error\b/i.test(t) ? 'error' : /^Needs attention\b|^I need your input\b|\bneeds you\b|^Watch:/i.test(t) ? 'attention' : /^Autopilot\b|^XERXES did\b/i.test(t) ? 'autopilot' : 'info'
+  /^Xerxes (stopped|failed)\b|\bcould not\b|^error\b/i.test(t) ? 'error' : /^Needs attention\b|^I need your input\b|\bneeds you\b|^Watch:/i.test(t) ? 'attention' : /^Autopilot\b|^Xerxes did\b/i.test(t) ? 'autopilot' : 'info'
 
 export interface EventLine {
   readonly id: string; readonly text: string; readonly at: string; readonly count: number; readonly tone: NoticeTone
@@ -72,12 +72,12 @@ function issueFor(line: EventLine): { title: string; reason: string } | undefine
     if (reason) return { title: `${label} blocked`, reason }
     return { title: `${label} failed`, reason: record.message || record.targets.join(' · ') }
   }
-  if (/^XERXES stopped: it could not reach its model/.test(text)) {
+  if (/^xerxes stopped: it could not reach its model/i.test(text)) {
     return /timed out|did not answer within/.test(text)
       ? { title: 'Model timed out', reason: 'Send your message again or choose another model' }
       : { title: 'Model unavailable', reason: 'Check the connection or choose another model' }
   }
-  if (text.startsWith('XERXES stopped: ')) return { title: 'Superagent stopped', reason: text.slice('XERXES stopped: '.length) }
+  if (/^xerxes stopped: /i.test(text)) return { title: 'Superagent stopped', reason: text.slice('Xerxes stopped: '.length) }
   // Old receipts can outlive the corresponding record in a bounded thread snapshot.
   const receipt = text.match(/^(?:Autopilot needs you: this was not done|Not done): Run workspace (script|command):/)
   if (receipt) {

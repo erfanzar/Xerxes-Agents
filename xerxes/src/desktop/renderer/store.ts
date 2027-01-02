@@ -2770,7 +2770,7 @@ export class Store {
     let accepted = false
     try {
       const result = await this.bridge.call('superagent.send', { plan_request_id: requestId, session_id: this.frame.currentId, session_key: this.sessionKey })
-      if (result.ok !== true) throw new Error(str(result.error) || 'XERXES could not review this plan.')
+      if (result.ok !== true) throw new Error(str(result.error) || 'Xerxes could not review this plan.')
       accepted = result.accepted === true
       return accepted
     } finally {
@@ -4700,8 +4700,10 @@ export class Store {
           (applied.startsWith('<attached_files>\n') && applied.endsWith(`</attached_files>\n\n${raw}`)) ||
           (applied.startsWith('[Immortals Coordinator ACTIVE') && applied.endsWith(`\n\n${raw}`)))
         let queue = this.queue, shownOther = false
-        for (const content of contents) {
-          const clean = content.trim()
+        const attachments = Array.isArray(payload.attachments) ? payload.attachments.map(recOf) : []
+        for (const [position, content] of contents.entries()) {
+          const clean = content.trim(), attached = attachments.find(a => a?.index === position) ?? (contents.length === 1 ? payload : {})
+          const appliedImages = safeDataImageUrls(attached.images)
           if (clean) this.recentSteerTexts.add(clean)
           let ours = false, index = queue.findIndex(i => i.text === clean)
           if (index < 0) index = queue.findIndex(i => isExpanded(i.text, clean))
@@ -4713,11 +4715,11 @@ export class Store {
             if (!s.shown && clean) { s.blockId = this.builder.pushFollowUp(s.text, s.images); s.shown = true; shownOther = true }
             if (s.rpcSettled && (s.echoed || s.turnEnded) && s.applied) this.pendingSteers.delete(id)
           }
-          if (!ours && clean) {
+          if (!ours && (clean || appliedImages.length)) {
             const tail = this.getSnapshot().blocks.at(-1)
             if (!(tail?.kind === 'user' && tail.text.trim() === clean)) {
-              const appliedImages = safeDataImageUrls(payload.images), blockId = this.builder.pushFollowUp(clean, appliedImages); shownOther = true
-              if (typeof payload.image_count === 'number' && payload.image_count > appliedImages.length) void this.hydrateRemoteUserImages(blockId, clean)
+              const blockId = this.builder.pushFollowUp(clean, appliedImages); shownOther = true
+              if (typeof attached.image_count === 'number' && attached.image_count > appliedImages.length) void this.hydrateRemoteUserImages(blockId, clean)
             }
           }
         }

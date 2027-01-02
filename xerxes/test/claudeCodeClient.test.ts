@@ -34,7 +34,7 @@ import {
   discoverClaudeCodeModels,
   parseClaudeCodeModels,
 } from '../src/llms/claudeCodeCatalog.js'
-import { createLlmClient, type LlmDelta } from '../src/llms/client.js'
+import { collectLlmCompletion, createLlmClient, type LlmDelta } from '../src/llms/client.js'
 import { selectableEfforts } from '../src/llms/reasoningLevels.js'
 import { classifyError, ErrorKind, isRecoverableNetworkError } from '../src/runtime/errorClassifier.js'
 import { resolveTurnThinking } from '../src/runtime/thinkingLevels.js'
@@ -452,6 +452,31 @@ test('Claude Code preserves a refusal instead of turning it into an empty succes
   const fake = fakeLauncher([streamEvent({ type: 'message_delta', delta: { stop_reason: 'refusal' } }), result()])
   const { deltas } = await collect(mkClient(fake.launch).stream({ model: 'claude-code/opus', messages: [{ role: 'user', content: 'go' }] }))
   expect(deltas.at(-1)?.finishReason).toBe('refusal')
+})
+
+const why = { type: 'refusal', category: 'frontier_llm', explanation: 'Blocked by the safety classifiers.' }
+const reply = (model: string, stop_reason: string, text = '', stop_details?: typeof why) => [
+  streamEvent({ type: 'message_start', message: { model, usage: { input_tokens: 3, output_tokens: 1 } } }), ...(text ? [textDelta(text)] : []),
+  streamEvent({ type: 'message_delta', delta: { stop_reason, ...(stop_details ? { stop_details } : {}) } }), streamEvent({ type: 'message_stop' }),
+]
+
+test('after a refusal, Claude Code may finish its own fallback, and nothing from the declined attempts is kept', async () => {
+  const fake = fakeLauncher([...reply('opus-new', 'refusal', 'Half an answ', why), ...reply('opus-new', 'refusal'), ...reply('opus-old', 'end_turn', 'The task is idle.'), result()])
+  const done = await collectLlmCompletion(mkClient(fake.launch).stream({ model: 'claude-code/opus', messages: [{ role: 'user', content: 'go' }] }))
+  expect(done).toMatchObject({ content: 'The task is idle.', finishReason: 'stop', answeredBy: 'opus-old', declined: { category: why.category, explanation: why.explanation } })
+})
+
+test('when the fallback declines too, the refusal stands and keeps its reason', async () => {
+  const fake = fakeLauncher([...reply('opus-new', 'refusal', '', why), ...reply('opus-old', 'refusal', 'Half'), result()])
+  const done = await collectLlmCompletion(mkClient(fake.launch).stream({ model: 'claude-code/opus', messages: [{ role: 'user', content: 'go' }] }))
+  expect(done).toMatchObject({ content: '', toolCalls: [], finishReason: 'refusal', declined: { explanation: why.explanation } })
+  expect(done.answeredBy).toBeUndefined()
+})
+
+test('a second response after an ordinary reply is still not read', async () => {
+  const fake = fakeLauncher([...reply('opus-new', 'end_turn', 'Done.'), ...reply('opus-new', 'end_turn', ' Unwanted.'), result()])
+  const done = await collectLlmCompletion(mkClient(fake.launch).stream({ model: 'claude-code/opus', messages: [{ role: 'user', content: 'go' }] }))
+  expect(done.content).toBe('Done.'); expect(done.declined).toBeUndefined()
 })
 
 test('a call cut off by the output limit is not run; the round reports length so the loop regenerates it', async () => {

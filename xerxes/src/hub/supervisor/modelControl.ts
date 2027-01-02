@@ -14,9 +14,9 @@ import type { HubSigner } from '../signer.js'
 import { openHubDatabase } from '../sqlite.js'
 import { SUPERVISOR_DISPLAY_NAME, SUPERVISOR_PRINCIPAL_ID, clipText, exactKeys, requireSignedInUser, sha256Hex } from './audit.js'
 import { ModelUnavailableError } from './modelAvailability.js'
-import type { SupervisorModelPort, SupervisorModelRequest, SupervisorModelResponse } from './runner.js'
+import { estimateRequestTokens, type SupervisorModelPort, type SupervisorModelRequest, type SupervisorModelResponse } from './runner.js'
 
-export const UNCONFIGURED_MESSAGE = "Choose XERXES's model in XERXES settings"
+export const UNCONFIGURED_MESSAGE = "Choose Xerxes's model in Xerxes settings"
 const MAX_REQUEST_BYTES = 1024 * 1024, MAX_LIST = 500
 const FAILOVER_SKIP_CODES = new Set(['unknown_profile', 'not_found', 'invalid_request', 'unsupported', 'unavailable'])
 const REFUSAL_MAP: Readonly<Record<string, 'unsupported' | 'not_found' | 'invalid_request'>> = { unsupported: 'unsupported', unknown_profile: 'not_found', invalid_request: 'invalid_request' }
@@ -97,6 +97,8 @@ export class SupervisorModelControl {
         const cap = options.fallback?.captures, sel = self.current
         return sel !== undefined && (cap?.destination.machine !== sel.machineId || cap.destination.profile !== sel.profile || cap.destination.model !== sel.model) ? undefined : cap
       },
+      // Another machine holds the provider profile, so the price stays unknown here and a dollar limit refuses the call.
+      quote: request => ({ tokens: estimateRequestTokens(request, self.port.id), estimated: true }),
       reportsCost: false, complete: request => self.complete(request),
     }
     this.handlers = {
@@ -113,17 +115,17 @@ export class SupervisorModelControl {
     const stored = this.current
     if (stored === undefined) {
       return this.options.fallback === undefined ? { status: 'unconfigured', message: UNCONFIGURED_MESSAGE }
-        : { status: 'configured', message: "XERXES runs on the model named in this Hub's environment (XERXES_HUB_SUPERVISOR_*). Choose one in XERXES settings to replace it." }
+        : { status: 'configured', message: "Xerxes runs on the model named in this Hub's environment (XERXES_HUB_SUPERVISOR_*). Choose one in Xerxes settings to replace it." }
     }
     const machines = this.options.machines.machines(), m = machines.find(r => r.id === stored.machineId)
     const config = { machineId: stored.machineId, machineLabel: m?.label ?? stored.machineId, profile: stored.profile, model: stored.model, effort: stored.effort }
     if (m === undefined || m.health !== 'online') {
       const fb = this.failover
-      if (fb !== undefined && machines.some(r => r.id === fb.machineId && r.health === 'online')) return { status: 'configured', config, fallback: fb, message: `${config.machineLabel} is offline; XERXES is answering on ${fb.label} with the same model.` }
-      if (machines.some(r => r.id !== stored.machineId && r.health === 'online' && r.modelsSupported)) return { status: 'machine_offline', config, message: `${config.machineLabel} is offline; XERXES will try the same model on another online machine.` }
-      return m === undefined ? { status: 'invalid', config, message: 'The machine XERXES was set to run on is no longer linked to this Hub. Choose another.' } : { status: 'machine_offline', config, message: `${m.label} is offline; XERXES cannot answer until it is back.` }
+      if (fb !== undefined && machines.some(r => r.id === fb.machineId && r.health === 'online')) return { status: 'configured', config, fallback: fb, message: `${config.machineLabel} is offline; Xerxes is answering on ${fb.label} with the same model.` }
+      if (machines.some(r => r.id !== stored.machineId && r.health === 'online' && r.modelsSupported)) return { status: 'machine_offline', config, message: `${config.machineLabel} is offline; Xerxes will try the same model on another online machine.` }
+      return m === undefined ? { status: 'invalid', config, message: 'The machine Xerxes was set to run on is no longer linked to this Hub. Choose another.' } : { status: 'machine_offline', config, message: `${m.label} is offline; Xerxes cannot answer until it is back.` }
     }
-    return !m.modelsSupported ? { status: 'invalid', config, message: `${m.label} runs a Xerxes version that cannot run XERXES's model calls. Update Xerxes there or choose another machine.` } : { status: 'configured', config }
+    return !m.modelsSupported ? { status: 'invalid', config, message: `${m.label} runs a Xerxes version that cannot run Xerxes's model calls. Update Xerxes there or choose another machine.` } : { status: 'configured', config }
   }
 
   view(canEdit: boolean): Record<string, unknown> {
@@ -200,7 +202,7 @@ export class SupervisorModelControl {
   private async optionsHandler(context: AuthenticatedContext, params: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
     requireSignedInUser(context, 'only a signed-in person can use the supervisor settings')
     exactKeys(params, ['machine_id', 'profile', 'model'])
-    if (!isOwner(context)) throw new HubProtocolError('forbidden', "only the Hub owner can choose XERXES's model")
+    if (!isOwner(context)) throw new HubProtocolError('forbidden', "only the Hub owner can choose Xerxes's model")
     const machineId = readId(params.machine_id, 'machine_id')
     const profile = params.profile === undefined ? undefined : field(params.profile, 'profile', 200)
     const model = params.model === undefined ? undefined : field(params.model, 'model', 200)
@@ -215,7 +217,7 @@ export class SupervisorModelControl {
     exactKeys(params, ['machine_id', 'profile', 'model', 'effort'])
     const hash = sha256Hex(canonicalJson({ machine_id: params.machine_id ?? null, profile: params.profile ?? null, model: params.model ?? null, effort: params.effort ?? null }))
     const record = (decision: 'allowed' | 'denied', outcome: HubAuditInput['outcome']): HubAuditInput => ({ actor: context.actor, action: 'supervisor.config.set', requestHash: hash, decision, outcome })
-    if (!isOwner(context)) { await this.options.audit(record('denied', 'rejected')).catch(e => this.options.onError?.(e, 'audit denial')); throw new HubProtocolError('forbidden', "only the Hub owner can choose XERXES's model") }
+    if (!isOwner(context)) { await this.options.audit(record('denied', 'rejected')).catch(e => this.options.onError?.(e, 'audit denial')); throw new HubProtocolError('forbidden', "only the Hub owner can choose Xerxes's model") }
     const choice: SupervisorModelChoice = { machineId: readId(params.machine_id, 'machine_id'), profile: field(params.profile, 'profile', 200), model: field(params.model, 'model', 200), effort: params.effort === undefined || params.effort === null ? null : field(params.effort, 'effort', 64) }
     this.machine(choice.machineId)
     const offered = await this.fetchOptions(choice.machineId, choice.profile, choice.model, context.principal.id)
@@ -247,5 +249,10 @@ function parseCompletion(result: Readonly<Record<string, unknown>>): SupervisorM
   }
   const u = isRecord(result.usage) ? result.usage : undefined
   const cnt = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0)
-  return { text, toolCalls, ...(u === undefined ? {} : { usage: { inputTokens: cnt(u.input_tokens), outputTokens: cnt(u.output_tokens) } }) }
+  return {
+    text, toolCalls, ...(u === undefined ? {} : { usage: { inputTokens: cnt(u.input_tokens), outputTokens: cnt(u.output_tokens) } }),
+    ...(typeof result.finish_reason === 'string' ? { finishReason: result.finish_reason } : {}),
+    ...(typeof result.refusal === 'string' ? { refusal: result.refusal } : {}),
+    ...(typeof result.answered_by === 'string' ? { answeredBy: result.answered_by } : {}),
+  }
 }

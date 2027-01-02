@@ -13,7 +13,8 @@ export function sessionMetrics(snap: Snapshot): [string, string][] {
   const livePhaseMs = snap.turnActive && snap.metricPhaseStartedAt != null ? Math.max(0, Date.now() - snap.metricPhaseStartedAt) : 0
   const metrics: [string, string][] = [
     ['Turns', String(snap.turnCount)],
-    ['Steps', String(snap.llmSteps + snap.toolSteps)],
+    // Model and tool calls. "Steps" means the run's planned steps, shown just above.
+    ['Calls', String(snap.llmSteps + snap.toolSteps)],
     ['Model time', durationOf(snap.llmDurationMs + (snap.metricPhase === 'llm' ? livePhaseMs : 0))],
     ['Tool time', durationOf(snap.toolDurationMs + (snap.metricPhase === 'tool' ? livePhaseMs : 0))],
   ]
@@ -33,11 +34,11 @@ export function sessionMetrics(snap: Snapshot): [string, string][] {
 }
 
 export function SessionDiagnostics({ snap }: { snap: Snapshot }): ReactElement {
-  const metrics = sessionMetrics(snap), metricMap = new Map(metrics), totalSteps = snap.llmSteps + snap.toolSteps
+  const metrics = sessionMetrics(snap), metricMap = new Map(metrics), totalCalls = snap.llmSteps + snap.toolSteps
   const modelTime = metricMap.get('Model time'), cacheHit = metricMap.get('Cache hit')
   const parts = [
     snap.turnCount > 0 ? `Turns ${snap.turnCount.toLocaleString()}` : '',
-    totalSteps > 0 ? `Steps ${totalSteps.toLocaleString()}` : '',
+    totalCalls > 0 ? `Calls ${totalCalls.toLocaleString()}` : '',
     snap.llmDurationMs > 0 && modelTime && modelTime !== '0s' ? modelTime : '',
     cacheHit !== undefined ? `Cache ${cacheHit}` : '',
   ].filter(Boolean)

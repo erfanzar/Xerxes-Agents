@@ -8,20 +8,18 @@ import { reduceHub } from '../../client/hubStore.js'
 import { userInputOf } from '../../client/sessionFold.js'
 import { AgentsSheet } from '../components/Agents.js'
 import { DiffSheet } from '../components/DiffSheet.js'
-import { HubStatusSheet } from '../components/HubStatusSheet.js'
-import { EffortSheet, ManageTaskSheet, ModeSheet, ModelSheet } from '../components/TaskSheets.js'
-import { ServicesProvider } from '../context.js'
+import { EffortSheet, GoalSheet, ManageTaskSheet, ModeSheet, ModelSheet } from '../components/TaskSheets.js'
 import { hubEvent, liveState, summary, workspace } from './helpers.js'
-import { makeServices, plainHtml as plain, render, renderEl } from './renderHelpers.js'
+import { plainHtml as plain, render, renderEl } from './renderHelpers.js'
 
 const noop = () => {}
 
 describe('redesigned Mobile Hub & capabilities', () => {
-  it('offers New task, Refresh, and live task search on Inbox', () => {
-    const html = plain(render(liveState([summary({ id: 's1', title: 'Audit auth', status: 'working' })], [workspace('w1', 'Mac · app')]), '/'))
-    for (const s of ['>New task<', '>Refresh<', 'aria-label="Search tasks"', 'aria-label="Hub and paired devices"']) expect(html).toContain(s)
+  it('offers New task and live task search on Tasks', () => {
+    const html = plain(render(liveState([summary({ id: 's1', title: 'Audit auth', status: 'working' })], [workspace('w1', 'Mac · app')]), '/tasks'))
+    for (const s of ['aria-label="New task"', 'aria-label="Search tasks"']) expect(html).toContain(s)
   })
-  it('offers quick prompt chips when XERXES thread is empty and Stop while working', () => {
+  it('offers quick prompt chips when Xerxes thread is empty and Stop while working', () => {
     const emptyHtml = plain(render({ ...liveState(), supervisor: { phase: 'ready' as const, messages: [], confirmations: [], busy: false } }, '/xerxes'))
     expect(emptyHtml).toContain('What needs me right now?'); expect(emptyHtml).toContain('Summarize active tasks'); expect(emptyHtml).not.toContain('>Stop<')
     const workingHtml = plain(render({ ...liveState(), supervisor: { phase: 'ready' as const, messages: [], confirmations: [], busy: false, working: true } }, '/xerxes'))
@@ -36,7 +34,7 @@ describe('redesigned Mobile Hub & capabilities', () => {
     expect(html).toMatch(/<details class="thread-progress">.*Earlier progress.*Any news\?/s)
     expect(html.match(/Earlier progress/g)).toHaveLength(1)
   })
-  it('renders HubStatusSheet with workspaces and paired devices with Revoke only for other devices', () => {
+  it('renders Machines and devices, with Sign out only for other devices', () => {
     const state = {
       ...liveState([], [workspace('w1', 'Mac · app', 'online'), workspace('w2', 'GPU Box', 'offline')]),
       devices: {
@@ -47,10 +45,11 @@ describe('redesigned Mobile Hub & capabilities', () => {
         ],
       },
     }
-    const html = renderEl(<ServicesProvider services={makeServices(state, '/')}><HubStatusSheet onClose={noop} /></ServicesProvider>)
-    for (const s of ['1 of 2 workspaces reachable', 'Mac · app', 'GPU Box', 'This iPhone', 'This device', 'Old iPad', '>Revoke<']) expect(html).toContain(s)
+    const html = plain(render(state, '/devices'))
+    expect(html.match(/>Sign out</g)).toHaveLength(1)
+    for (const s of ['1 of 2 workspaces online', 'Mac · app', 'GPU Box', '>Offline<', 'This iPhone', 'This device', 'Old iPad']) expect(html).toContain(s)
   })
-  it('renders the responsive desktop sidebar rail with offline safety and task back-to-Inbox navigation', () => {
+  it('renders the responsive desktop sidebar rail with offline safety, and a task screen with Back', () => {
     const state = liveState(
       [summary({ id: 's1', workspaceId: 'w1', title: 'Local task', status: 'working' }), summary({ id: 's2', workspaceId: 'w2', title: 'Offline remote task', status: 'idle' })],
       [workspace('w1', 'Mac · app', 'online'), workspace('w2', 'TPU Box', 'offline')],
@@ -60,15 +59,16 @@ describe('redesigned Mobile Hub & capabilities', () => {
     expect(inboxHtml).not.toContain('href="/w/w2/s/s2"')
     const opened = reduceHub(reduceHub(state, { type: 'select', workspaceId: 'w1', sessionId: 's1' }), { type: 'sessionReady', workspaceId: 'w1', sessionId: 's1' })
     const taskHtml = plain(render(opened, '/w/w1/s/s1'))
-    for (const s of ['aria-label="Back to Inbox"', 'class="task-page"', 'data-thread="open"', 'class="task-capsule"', 'aria-label="Task controls"', 'aria-label="Hub and workspaces"', 'class="composer-bar"', 'aria-label="Attach photo"', 'class="live-working"', 'xerxes-dot-grid']) expect(taskHtml).toContain(s)
+    for (const s of ['aria-label="Back"', 'class="task-page"', 'data-view="detail"', 'aria-label="Task details"', 'class="composer-bar"', 'aria-label="Attach photo"', 'class="live-working"', 'xerxes-dot-grid']) expect(taskHtml).toContain(s)
   })
-  it('folds idle tasks under a Settled accordion only when active tasks are also present', () => {
+  it('lists active tasks first, then finished ones by day', () => {
     const w = [workspace('w1', 'Mac · app', 'online')]
     const s2 = summary({ id: 's2', workspaceId: 'w1', title: 'Finished chat', status: 'idle' }), s3 = summary({ id: 's3', workspaceId: 'w1', title: 'Older chat', status: 'idle' })
-    const mixedHtml = plain(render(liveState([summary({ id: 's1', workspaceId: 'w1', title: 'Active task', status: 'working' }), s2, s3], w), '/'))
-    for (const s of ['Settled (2)', 'Active task', 'Finished chat']) expect(mixedHtml).toContain(s)
-    const idleHtml = plain(render(liveState([s2, s3], w), '/'))
-    expect(idleHtml).not.toContain('Settled ('); expect(idleHtml).toContain('Finished chat')
+    const mixedHtml = plain(render(liveState([summary({ id: 's1', workspaceId: 'w1', title: 'Active task', status: 'working' }), s2, s3], w), '/tasks'))
+    expect(mixedHtml.indexOf('Active task')).toBeGreaterThan(-1); expect(mixedHtml.indexOf('>Active task<')).toBeLessThan(mixedHtml.indexOf('>Finished chat<'))
+    expect(mixedHtml).toMatch(/aria-label="(Today|Yesterday)"/)
+    const idleHtml = plain(render(liveState([s2, s3], w), '/tasks'))
+    expect(idleHtml).not.toContain('aria-label="Active tasks"'); expect(idleHtml).toContain('Finished chat')
   })
   it('renders published ACP/native models, reasoning efforts, modes, diff sheet, task management, and active subagent controls', () => {
     const taskOptions = {
@@ -95,6 +95,17 @@ describe('redesigned Mobile Hub & capabilities', () => {
     const agent = { id: 'a1', name: 'research', title: 'Audit', status: 'running' as const }
     const runningAgentHtml = renderEl(<AgentsSheet agents={{ phase: 'ready', rows: [agent] }} detail={{ phase: 'ready', agentId: 'a1', agent, steps: [], truncated: false }} now={Date.parse('2026-10-21T12:00:00Z')} canMutate onOpen={noop} onBack={noop} onRetryList={noop} onRetryDetail={noop} onSteerAgent={async () => ({ ok: true })} onInterruptAgent={async () => ({ ok: true })} onClose={noop} />)
     expect(runningAgentHtml).toContain('Message this agent'); expect(runningAgentHtml).toContain('Stop agent')
+  })
+  it('treats a folder without git as normal, and a git failure as an error', () => {
+    const sheet = (message: string) => renderEl(<DiffSheet diff={{ phase: 'ready', result: { kind: 'error', message } }} onRefresh={noop} onClose={noop} />)
+    const plainFolder = sheet('not a git repository — the diff viewer needs a git worktree')
+    expect(plainFolder).toContain('No change history here'); expect(plainFolder).not.toContain('role="alert"'); expect(plainFolder).not.toContain('worktree')
+    const failed = sheet('could not run git: spawn failed')
+    expect(failed).toContain('role="alert"'); expect(failed).toContain('could not run git: spawn failed')
+  })
+  it('says None when a task has no goal', () => {
+    const html = renderEl(<GoalSheet field={{ phase: 'idle' }} canChange onSave={noop} onClose={noop} />)
+    expect(html).toContain('Current goal: <strong>None</strong>'); expect(html).not.toContain('not reported')
   })
   it('counts omitted image placeholders cleanly and deduplicates multi-image user bubbles across live and history', () => {
     const content = [{ type: 'text', text: 'Check all 3 screenshots' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }, { type: 'text', text: '[image omitted: 146 KB]' }, { type: 'text', text: '[image omitted: 132 KB]' }]

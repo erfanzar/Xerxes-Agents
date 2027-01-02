@@ -3,6 +3,7 @@
 
 // JSX-free: runtime tsconfig includes src/**/*.ts without --jsx. Render helpers live in renderHelpers.tsx.
 import type { HubController } from '../../client/hubController.js'
+import { createNeedsClient } from '../../client/needs.js'
 import { createSuperagentControlClient } from '../../client/superagentControl.js'
 import { initialHubState, initialSupervisorConfig, type HubState, type SupervisorConfigState } from '../../client/hubStore.js'
 import type { MachineView, SupervisorOptions, TaskSummary, WorkspaceView } from '../../client/hubTypes.js'
@@ -17,9 +18,10 @@ export function stubController(overrides: Partial<HubController> = {}): HubContr
   return {
     imagesSupported: false,
     superagentControl: createSuperagentControlClient({ allowed: () => false, request: async () => { throw new Error('Control RPC is not supplied by this fixture') } }),
+    needs: createNeedsClient({ allowed: () => false, request: async () => { throw new Error('The needs list is not supplied by this fixture') } }),
     start() {}, dispose() {}, refreshInbox: noop, openSession() {}, closeSession() {}, loadOlder: noop,
     loadAgents: noop, inspectAgent: noop, closeAgent() {}, resync: noop, reconnectNow() {},
-    submit: ok, steer: ok, stopTurn: ok, decide: noop, answerQuestion: noop,
+    submit: ok, steer: ok, stopTurn: ok, loadRequests: noop, decideFor: noop, answerFor: noop, revisePlanFor: noop,
     setModel: noop, setEffort: noop, setMode: noop, setGoal: noop, loadTaskOptions: noop, loadWorkspaceDiff: noop,
     steerAgent: okObj, interruptAgent: okObj, renameTask: okObj, deleteTask: okObj,
     createTask: async workspaceId => ({ ok: true, workspaceId, sessionId: 'new-session' }),

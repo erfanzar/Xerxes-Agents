@@ -24,7 +24,7 @@ function openPane(pane: Pane, after?: () => unknown): void {
 export const superagentCommands: SlashCommand[] = [
   {
     name: 'superagent', aliases: ['sa', 'god'], group: 'session',
-    help: 'open XERXES superagent cockpit [agents|dots|inbox|watches|briefing|jobs|memory|fleet|model|effort|local|hub|message]',
+    help: 'open Xerxes superagent cockpit [agents|dots|inbox|watches|briefing|jobs|memory|fleet|model|effort|local|hub|message]',
     usage: '/superagent [agents|dots|agent <name|main>|inbox|watches|briefing|jobs|memory|fleet|model|effort|local|hub|message]',
     run: arg => {
       const trimmed = arg.trim(), space = trimmed.search(/\s/)

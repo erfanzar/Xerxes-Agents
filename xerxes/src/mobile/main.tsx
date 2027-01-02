@@ -16,7 +16,9 @@ import { createPushService } from './pwa/push.js'
 import { createResumeGate } from './pwa/resumeGate.js'
 import { PUSH_CHANGED_MESSAGE } from './pwa/swCore.js'
 import { createBrowserRouter, parseRoute } from './routes.js'
+import { createHubTranscriber } from './voice/hubTranscriber.js'
 import { createVoiceControl } from './voice/index.js'
+import { browserPhoneDictation } from './voice/phoneDictation.js'
 
 const HEARTBEAT_MS = 25_000, UPDATE_CHECK_MS = 30 * 60_000
 const isVisible = (): boolean => document.visibilityState !== 'hidden'
@@ -77,10 +79,15 @@ function boot(): void {
         .then(voice => { if (voice !== undefined) { services = { ...services, voice }; render() } }).catch(() => undefined)
     })
   }
+  // The Hub's Mac recognizes speech. The relay never carries audio, so voice needs a direct connection.
+  // A Hub voice service the owner configured replaces this for the task microphone.
+  const speech = relay === undefined ? createHubTranscriber(http, (input, init) => fetch(input, init)) : undefined
+  const dictation = speech === undefined ? undefined : browserPhoneDictation(speech)
   const syncPushWhenLive = (): void => onceLive(() => { void push.resync().catch(() => undefined) })
 
   services = {
     store, controller, router, drafts, scroll: createScrollMemory(), now: () => Date.now(), push,
+    ...(speech === undefined ? {} : { speech }), ...(dictation === undefined ? {} : { voice: dictation }),
     pair: {
       read, http, deviceLabel: deviceLabelFromUserAgent(navigator.userAgent),
       onPaired: () => { router.navigate({ name: 'inbox' }, { replace: true }); controller.start(); startVoiceProbe(); syncPushWhenLive() },

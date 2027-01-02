@@ -3,6 +3,7 @@
 
 import type { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
+import type { UserPrincipal } from '../threads.js'
 import type { NotebookScope } from './memory.js'
 import { assertScopeFields, ScheduledTimer, StmtCache } from './storeUtils.js'
 
@@ -12,6 +13,27 @@ export interface WakeScope extends NotebookScope { readonly origin?: StoredOrigi
 export type WakeSource =
   | { readonly origin: StoredOrigin | 'retry'; readonly workspaceId: string }
   | { readonly origin: 'task' | 'world' | 'satrap' }
+
+export interface OriginChecks {
+  readonly isRemoteOwner?: (principal: UserPrincipal) => boolean
+  readonly remoteSinceAuto?: (workspace: string, owner: string) => number | undefined
+}
+
+/**
+ * Only a verified private owner message, or a first delivery descended from one, can seed more trusted work,
+ * and a wake cannot switch workspaces. The caller checks that the requester is the live Hub owner.
+ */
+export function requestOrigin(
+  turn: { readonly trigger?: unknown; readonly othersInContext?: boolean | undefined; readonly privateOwnerMessage?: boolean | undefined; readonly wake?: WakeSource | undefined },
+  target: { readonly threadId: string; readonly workspaceId: string; readonly requester: UserPrincipal }, checks: OriginChecks,
+): StoredOrigin {
+  if (turn.othersInContext !== false || !target.threadId.startsWith('private-')) return 'untrusted'
+  // Only a message names its device. A wake's requester is whoever spoke last, so its stored origin decides.
+  const trusted = turn.trigger === undefined ? turn.privateOwnerMessage === true && checks.isRemoteOwner?.(target.requester) !== true
+    // A wake may have read something from another device, so it must not turn that into trusted later work.
+    : turn.wake?.origin === 'owner' && turn.wake.workspaceId === target.workspaceId && checks.remoteSinceAuto?.(target.workspaceId, target.requester.id) === undefined
+  return trusted ? 'owner' : 'untrusted'
+}
 
 export function ensureWakeOrigin(db: Database, table: 'wakes' | 'subscriptions' | 'schedules' | 'jobs'): void {
   const name = `hub_superagent_${table}`
@@ -29,6 +51,13 @@ interface WakeOptions {
   readonly deliver: (wake: Wake) => Promise<void>; readonly onError?: (error: unknown) => void
   readonly claimTtlMs?: number; readonly replayWindowMs?: number
 }
+
+/** A delivery failed for a reason that can pass, such as a model that cannot be reached. The wake is tried again later. */
+export class WakeDelayedError extends Error {
+  constructor(message: string, readonly notBefore = 0) { super(message) }
+}
+/** How long to wait after each failed delivery. After the last one the wake is given up. */
+const RETRY_DELAYS_MS = [60_000, 10 * 60_000, 60 * 60_000] as const
 
 export const DEFAULT_CLAIM_TTL_MS = 15 * 60_000
 export const DEFAULT_REPLAY_WINDOW_MS = 10 * 60_000
@@ -156,7 +185,10 @@ export class SupervisorWakes {
           if (this.disposed) return
           this.s.q("UPDATE hub_superagent_wakes SET state='delivered' WHERE id=?").run(row.id)
         } catch (error) {
-          if (!this.disposed) this.s.q("UPDATE hub_superagent_wakes SET state='failed' WHERE id=?").run(row.id)
+          const delay = error instanceof WakeDelayedError ? RETRY_DELAYS_MS[attempts - 1] : undefined
+          if (this.disposed) { /* The claim stays, so the next start recovers it. */ }
+          else if (error instanceof WakeDelayedError && delay !== undefined) this.s.q("UPDATE hub_superagent_wakes SET state='pending', at=? WHERE id=?").run(Math.max(this.options.clock() + delay, error.notBefore), row.id)
+          else this.s.q("UPDATE hub_superagent_wakes SET state='failed' WHERE id=?").run(row.id)
           this.options.onError?.(error)
         }
       }
@@ -168,8 +200,11 @@ export class SupervisorWakes {
   refresh(): void {
     this.timer.clear()
     if (this.disposed || this.options.paused()) return
-    const next = this.s.q<{ at: number }, []>("SELECT at FROM hub_superagent_wakes WHERE state='pending' ORDER BY at LIMIT 1").get()
-    if (next) this.timer.arm(next.at - this.options.clock(), () => { void this.drain().catch(err => this.options.onError?.(err)) })
+    const next = this.s.q<{ at: number }, []>("SELECT at FROM hub_superagent_wakes WHERE state='pending' ORDER BY at LIMIT 1").get()?.at
+    // A delivery that Xerxes was closed during still holds its claim. It is recovered once the claim runs out.
+    const claimed = this.s.q<{ at: number | null }, []>("SELECT MIN(COALESCE(c.claimed_at, w.at)) AS at FROM hub_superagent_wakes w LEFT JOIN hub_superagent_wake_claims c ON c.id = w.id WHERE w.state='claimed'").get()?.at ?? undefined
+    const due = Math.min(next ?? Infinity, claimed === undefined ? Infinity : claimed + (this.options.claimTtlMs ?? DEFAULT_CLAIM_TTL_MS) + 1)
+    if (due !== Infinity) this.timer.arm(due - this.options.clock(), () => { void this.drain().catch(err => this.options.onError?.(err)) })
   }
 
   recoverClaims(): number {

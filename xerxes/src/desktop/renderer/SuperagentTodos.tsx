@@ -25,7 +25,7 @@ function useCompactWindow(): boolean {
 }
 
 /**
- * XERXES's live checklist, drawn with the native composer task-summary markup.
+ * Xerxes's live checklist, drawn with the native composer task-summary markup.
  * Open while work remains, compact once everything is completed, absent when empty.
  */
 export function SuperagentTodos({ list, working }: { readonly list: SuperagentTodoList; readonly working: boolean }): ReactElement | null {

@@ -24,6 +24,7 @@ import { fmtDuration, subagentElapsedSeconds } from '../lib/subagentElapsed.js'
 import { groupToolRun, type ToolRunGroup } from '../lib/toolRun.js'
 import { formatSwarmMarkdownHint, SWARM_BOARD_TUI_HINT } from '../lib/swarmFormat.js'
 import { compactPreview, estimateTokensRough, fmtK, parseToolTrailResultLine, toolTrailParts } from '../lib/text.js'
+import { replaceBreakTags } from '../../client/markdownAst.js'
 import { splitStreamingRender, STREAMING_CHUNKS_EMPTY, type StreamingChunks } from '../lib/streamingMarkdown.js'
 import { stringWidth } from '../lib/terminalRuntime.opentui.js'
 import type { Theme } from '../theme.js'
@@ -110,7 +111,7 @@ export function formatMarkdownForDisplay(content: string): string {
       else if (marker[0] === fence.char && marker.length >= fence.len) fence = null
       return line
     }
-    return fence || /^\s*(?:[-*_]\s*){3,}$/.test(line) ? line : line.replace(/^(\s*)[-*+]\s+(?!\[[ xX]\])/, `$1${GLYPH.bullet} `)
+    return fence || /^\s*(?:[-*_]\s*){3,}$/.test(line) ? line : replaceBreakTags(line).replace(/^(\s*)[-*+]\s+(?!\[[ xX]\])/, `$1${GLYPH.bullet} `)
   }).join('\n')
 }
 

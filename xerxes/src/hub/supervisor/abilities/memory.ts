@@ -37,7 +37,7 @@ export class SupervisorNotebook {
         throw new Error('Notebook scope budget exceeded')
       }
       const entry: NotebookEntry = { key, kind, text, updated_at: this.clock() }
-      this.s.q(`INSERT INTO hub_superagent_notebook VALUES (?,?,?,?,?,?,?)
+      this.s.q(`INSERT INTO hub_superagent_notebook (owner,thread,workspace,key,kind,text,updated_at) VALUES (?,?,?,?,?,?,?)
         ON CONFLICT(owner,thread,workspace,key) DO UPDATE SET kind=excluded.kind, text=excluded.text, updated_at=excluded.updated_at`)
         .run(scope.owner, scope.thread, scope.workspace, key, kind, text, entry.updated_at)
       return entry

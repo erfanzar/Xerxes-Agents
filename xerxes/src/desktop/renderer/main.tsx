@@ -8,6 +8,7 @@ import { followAppearanceChanges } from './appearanceSync.js'
 import { applyBackdrop, loadBackdrop } from './backdrop.js'
 import { restoreDisplayPrefs } from './displayPrefs.js'
 import { ErrorBoundary } from './ErrorBoundary.js'
+import { installMotionBeat } from './motionBeat.js'
 import { installPerfPauseListeners, syncPerfPaused } from './pageVisibility.js'
 import { App } from './App.js'
 import { restoreUpdateDrafts, stashDraftsForUpdate } from './drafts.js'
@@ -28,6 +29,7 @@ const setAttr = (name: string, on: boolean): void => {
 }
 setAttr('data-window-unfocused', !document.hasFocus())
 installPerfPauseListeners(window, document)
+installMotionBeat()
 
 let pushed = false
 window.xerxes?.onOccluded?.(o => { pushed = true; setAttr('data-occluded', o) })

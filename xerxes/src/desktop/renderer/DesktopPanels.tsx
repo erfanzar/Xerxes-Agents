@@ -16,7 +16,8 @@ import { trustAllSkills } from './catalogBulk.js'
 import { completionItemsOf, type Completer } from './codeCompletion.js'
 import { CodeEditor } from './CodeEditor.js'
 import { CommandActivity } from './CommandActivity.js'
-import { ContextInspectorDisclosure } from './ContextInspector.js'
+import { commandGist } from './commandGist.js'
+import { ContextInspector } from './ContextInspector.js'
 import { Deliveries } from './Deliveries.js'
 import { cronInEnglish, desktopCall, desktopError, record, records, scheduleTime, specialistsOf, text, type RpcRecord, type Specialist } from './desktopRpc.js'
 import { handleDialogEscape, useDialogFocus } from './dialogFocus.js'
@@ -27,7 +28,7 @@ import { GitPanel } from './GitPanel.js'
 import { Icon, type IconName } from './Icon.js'
 import { LearnedBadge, LearnedPanel } from './LearnedPanel.js'
 import { Markdown } from './markdown.js'
-import { MonitorsDisclosure } from './Monitors.js'
+import { Monitors } from './Monitors.js'
 import { OutputsPanel } from './OutputsPanel.js'
 import { pageIsInactive, subscribePerfPaused } from './pageVisibility.js'
 import { PanelEmpty as Empty, PanelFeedback as Feedback, useDesktopRequest } from './panelPrimitives.js'
@@ -932,9 +933,11 @@ export function BackgroundActivity({ rows, renderRow }: { rows: readonly RpcReco
   const current = rows.filter(r => !finishedActivityStates.has(text(r.state)))
   const finished = rows.filter(r => finishedActivityStates.has(text(r.state)))
   const failures = finished.filter(r => r.state === 'failed').length
+  if (!rows.length) return <></>
   return (
     <>
-      {current.length > 0 && <details className="activity-group-fold" open><summary><Icon name="chevron" size={12} />Running <span>{current.length}</span></summary><div className="activity-group-fold__rows" role="region" aria-label="Running background tasks">{current.map(renderRow)}</div></details>}
+      <header className="activity-section__head"><h3>Background work</h3>{current.length > 0 && <span className="activity-section__count">{current.length} active</span>}</header>
+      {current.length > 0 && <div className="activity-group-fold__rows" role="region" aria-label="Running background tasks">{current.map(renderRow)}</div>}
       {finished.length > 0 && <details className="activity-group-fold" open={finished.length <= RECENT_ACTIVITY}><summary><Icon name="chevron" size={12} />Finished <span>{finished.length}{failures ? ` · ${failures} failed` : ''}</span></summary><div className="activity-group-fold__rows" role="region" aria-label="Finished background tasks" tabIndex={0}>{finished.map(renderRow)}</div></details>}
     </>
   )
@@ -1005,7 +1008,7 @@ export function ScheduleActivity({ row, online, busy, onCancel, readOnlyNotice }
   const sourceLabel = text(row.source) === 'antigravity' ? 'Antigravity' : text(row.scope) === 'workspace' ? 'Workspace' : 'Session'
   return (
     <details className="command-activity schedule-activity" data-state={activityTone(state)} open={open} onToggle={e => setOpen(e.currentTarget.open)}>
-      <summary title={`${text(row.title)}\n${text(row.detail)}`}><Icon name="chevron" size={12} /><span className="command-activity__preview">{text(row.title) || 'Scheduled task'}</span><span className="command-activity__state">{live ? badge : state}</span></summary>
+      <summary title={`${text(row.title)}\n${text(row.detail)}`}><Icon name="chevron" size={12} /><span className="command-activity__preview">{text(row.title) || 'Scheduled task'}</span><span className="command-activity__state">{live ? badge : state[0]!.toUpperCase() + state.slice(1)}</span></summary>
       {open && (
         <div className="command-activity__body">
           <div className="command-activity__command" tabIndex={0}>{text(row.title)}</div>
@@ -1074,38 +1077,25 @@ export function ActivityPanel({ snap, backgroundOnly = false }: { snap: Snapshot
         : loaded && <div className="activity-idle" role="status"><T3Icon name="timer" size={20} /><strong>No background work</strong><p>Shells, timers and watchers the agent starts in the background appear here with their live output.</p></div>}
     </div>
   )
-  const fmt = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+  // Monitors have their own section here, so they are not repeated among the background jobs.
+  const jobs = displayRows.filter(r => r.kind !== 'watcher')
+  const commands = new Map(rows.filter(r => r.kind === 'shell').map(r => [text(r.id), text(r.label).trim() || commandGist(text(r.title))]))
   return (
     <div className="studio-form activity-panel">
       <Feedback {...request} />
-      {displayRows.length > 0 && <section className="railcard activity-tasks" aria-label="Background tasks"><BackgroundActivity rows={displayRows} renderRow={renderRow} /></section>}
-      {loaded && !displayRows.length && !snap.fleet.length && !snap.changes.length && !snap.factory?.run && (
-        <div className="activity-idle" role="status"><T3Icon name="activity" size={20} /><strong>{snap.turnActive ? 'Working on your request' : 'No active work'}</strong><p>{snap.turnActive ? 'Tools and background jobs appear here as they start.' : 'Agents and background jobs appear here when they run.'}</p></div>
-      )}
-      <details className="railcard rail-drawer">
-        <summary><T3Icon name="chevronRight" size={13} /><span>Terminals, monitors and diagnostics</span></summary>
-        <div className="rail-drawer__body">
-          <div className="rail-drawer__actions">
-            <button type="button" className="activity-terminal" onClick={() => store.setTab('log')}><T3Icon name="fileText" size={14} /><span>Event log</span></button>
-            <button type="button" className="activity-terminal" disabled={!snap.currentId} onClick={() => void store.exportSessionTranscript(snap.sessionKey)}><T3Icon name="download" size={14} /><span>Export session log</span></button>
-            <button type="button" className="activity-terminal" onClick={() => { store.loadTerminals(); setTerminals(v => !v) }}><T3Icon name="terminalSquare" size={14} /><span>Open terminals</span></button>
+      {jobs.length > 0 && <section className="activity-section activity-tasks" aria-label="Background tasks"><BackgroundActivity rows={jobs} renderRow={renderRow} /></section>}
+      <Monitors key={`monitors:${snap.sessionKey}`} snap={snap} commands={commands} />
+      <ContextInspector key={`context:${snap.sessionKey}`} snap={snap} />
+      <section className="activity-section" aria-label="Logs and terminals">
+        <div className="activity-more">
+          <div className="activity-links">
+            <button type="button" className="activity-action" onClick={() => store.setTab('log')}><T3Icon name="fileText" size={14} />Event log</button>
+            <button type="button" className="activity-action" disabled={!snap.currentId} onClick={() => void store.exportSessionTranscript(snap.sessionKey)}><T3Icon name="download" size={14} />Export log</button>
+            <button type="button" className="activity-action" aria-expanded={terminals} onClick={() => { store.loadTerminals(); setTerminals(v => !v) }}><T3Icon name="terminalSquare" size={14} />Terminals</button>
           </div>
           {terminals && <TerminalsCard snap={snap} />}
-          <details className="activity-context">
-            <summary>Conversation usage</summary>
-            <div className="studio-item">
-              <div><strong>Context</strong><p>{snap.contextMax ? `${fmt.format(snap.contextTokens ?? 0)} of ${fmt.format(snap.contextMax)} tokens` : 'Usage unavailable'}</p></div>
-              <button type="button" disabled={snap.turnActive || !snap.contextTokens} onClick={() => void store.submit('/compact')}>Summarize</button>
-            </div>
-            <button type="button" className="context-breakdown-toggle" aria-expanded={snap.contextMenuOpen} onClick={() => store.toggleContextMenu()}>Estimated token breakdown</button>
-            {snap.contextMenuOpen && (snap.contextBreakdownLoading ? <p role="status">Estimating token usage…</p> : snap.contextBreakdown ? (
-              <dl className="context-breakdown"><dt>System prompt</dt><dd>{snap.contextBreakdown.systemPromptTokens.toLocaleString()}</dd><dt>Tools</dt><dd>{snap.contextBreakdown.toolsTokens.toLocaleString()}</dd><dt>Messages</dt><dd>{snap.contextBreakdown.messagesTokens.toLocaleString()}</dd></dl>
-            ) : <p role="status">Token breakdown unavailable.</p>)}
-          </details>
-          <ContextInspectorDisclosure snap={snap} />
-          <MonitorsDisclosure snap={snap} />
           {snap.skillSuggestions.length > 0 && (
-            <details className="activity-context"><summary>Skills this task used · {snap.skillSuggestions.length}</summary>
+            <details className="activity-fold"><summary><Icon name="chevron" size={12} />Skills this task used · {snap.skillSuggestions.length}</summary>
               <div className="rail__skills">
                 {snap.skillSuggestions.slice(-3).reverse().map(s => (
                   <div className="skillcard" key={s.skillName}>
@@ -1118,7 +1108,7 @@ export function ActivityPanel({ snap, backgroundOnly = false }: { snap: Snapshot
             </details>
           )}
           {snap.creatorTrace.length > 0 && (
-            <details className="activity-context"><summary>Template forge · legacy</summary>
+            <details className="activity-fold"><summary><Icon name="chevron" size={12} />Template forge · legacy</summary>
               <div className="rail__creator">
                 {snap.creatorTrace.slice(-4).reverse().map((t, i) => (
                   <div className="creatorrow" key={`${t.at}:${t.action}:${i}`}>
@@ -1130,7 +1120,7 @@ export function ActivityPanel({ snap, backgroundOnly = false }: { snap: Snapshot
             </details>
           )}
         </div>
-      </details>
+      </section>
     </div>
   )
 }

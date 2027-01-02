@@ -115,7 +115,7 @@ export class ComputerUseGate {
 }
 
 export const SAFE_TOOLS = new Set([
-  'ReadFile', 'FileOutlineTool', 'LSPTool', 'XlsxReader', 'GlobTool', 'GrepTool', 'ListDir', 'APIClient', 'RSSReader',
+  'ReadFile', 'FileOutlineTool', 'ViewImage', 'LSPTool', 'XlsxReader', 'GlobTool', 'GrepTool', 'ListDir', 'APIClient', 'RSSReader',
   'URLAnalyzer', 'DuckDuckGoSearch', 'GoogleSearch', 'SystemInfo', 'skills_list', 'skill_view', 'SkillTool',
   'TodoWriteTool', 'session_search', 'search_memory', 'get_memory_statistics', 'consolidate_agent_memories',
   'agent_memory_read', 'agent_memory_list', 'agent_memory_search', 'agent_memory_status', 'TaskListTool', 'TaskGetTool',
@@ -136,7 +136,7 @@ const WRITING_TOOLS = new Set([
 export const PLAN_ACCEPT_ALL_TOOLS = new Set([
   'LSPTool', 'SkillTool', 'TodoWriteTool', 'lesson_list', 'lesson_recall', 'lesson_record',
   'get_goal', 'create_goal', 'update_goal', 'session_search', 'list_available_models',
-  'agent_memory_write', 'agent_memory_append', 'agent_memory_journal',
+  'agent_memory_write', 'agent_memory_append', 'agent_memory_journal', 'RememberAboutUser',
   'WebScraper', 'RSSReader', 'check_command', 'list_commands', 'pty_list', 'read_terminal_output',
 ])
 

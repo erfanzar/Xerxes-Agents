@@ -4,17 +4,19 @@
 import type { HubController } from '../../../client/hubController.js'
 import type { HubStore } from '../../../client/hubStore.js'
 import type { VoiceControl } from '../../../client/voiceControl.js'
-import { tierDownloadBytes, type VoiceModelTier } from '../../../client/voiceModelManifest.js'
+import { tierDownloadBytes } from '../../../client/voiceModelManifest.js'
+import type { HubTranscriber } from '../hubTranscriber.js'
 import { browserLiveCaptureDeps } from '../liveCapture.js'
-import { CALL_SYNTH_STALLED, CALL_TRANSCRIBE_STALLED, STREAM_NOTICES, CallEngine, RecognitionStopped, type CallOutput } from './engine.js'
+import { CALL_SYNTH_STALLED, CallEngine, type CallOutput } from './engine.js'
 import { fetchCallModelsStatus, linkAbort, rmsLevel, waitForCallReply } from './logic.js'
 import { cachedTierBytes } from './phoneCache.js'
-import { CallStepError, type CallAudio, type CallModels, type CallProgress, type CallTranscriptionRecovery, type CallWorkerRequest, type CallWorkerResponse } from './protocol.js'
+import { CallStepError, type CallAudio, type CallModels, type CallProgress, type CallWorkerRequest, type CallWorkerResponse } from './protocol.js'
 import { VoiceCallService } from './service.js'
 
 export const CALL_WORKER_URL = '/voice-call-worker.js', CALL_VAD_WORKER_URL = '/voice-vad-worker.js'
-export const SPEECH_RESTART_WINDOW_MS = 60_000, SPEECH_RESTART_LIMIT = 3, SPEECH_RESTART_TIMEOUT_MS = 30_000
-export const TRANSCRIBE_JOB_TIMEOUT_MS = 30_000, SYNTHESIZE_JOB_TIMEOUT_MS = 45_000, AUDIO_RESUME_WAIT_MS = 1500
+export const VOICE_STALL_LIMIT = 3, VOICE_RESTART_TIMEOUT_MS = 30_000
+export const SYNTHESIZE_JOB_TIMEOUT_MS = 45_000, AUDIO_RESUME_WAIT_MS = 1500
+export const VOICE_RESTART_FAILED = 'Xerxes’s voice stopped and could not restart. Start a new call to try again.'
 export const LIGHT_NO_SYNTH = 'Light mode needs an installed English voice. This browser has no speech synthesis.'
 export const LIGHT_NO_VOICE = 'Light mode needs a local English voice installed in your phone’s speech settings. Network voices are not used.'
 export const CALL_AUDIO_BLOCKED = 'The phone paused call audio, so that reply was not spoken. It is in the thread.'
@@ -69,7 +71,6 @@ function callWorkerClient(url: string) {
   }
   return {
     request, terminate,
-    get unavailable() { return disposed || !!failure },
     dispose() {
       if (disposed) return
       disposed = true; rejectPending(new Error('Call ended.')); disposeId = ++id
@@ -79,66 +80,54 @@ function callWorkerClient(url: string) {
   }
 }
 
-export function browserCallModels(base?: string, recognitionOnly = false): CallModels {
-  const options = recognitionOnly ? { recognitionOnly: true } : {}
-  const notices = new Map<string, CallAudio>()
-  const url = (path: string) => base ? new URL(path.slice(1), base).href : path
-  const vad = callWorkerClient(url(CALL_VAD_WORKER_URL)), modelsLifetime = new AbortController(), restarts: number[] = []
-  let consecutiveRestarts = 0
-  let speech: ReturnType<typeof callWorkerClient>, activeTier: VoiceModelTier = 'standard', disposed = false, recovering = false
-  const checkActive = (signal: AbortSignal): void => { if (disposed || signal.aborted) throw new Error('Call cancelled.') }
-  try { speech = callWorkerClient(url(CALL_WORKER_URL)) } catch (error) { vad.dispose(); throw error }
+/** Turns one recording into text outside this page: on the Hub's Mac for the phone, in the app itself for Desktop. */
+export type CallRecognizer = Pick<HubTranscriber, 'transcribe'> & Partial<Pick<HubTranscriber, 'check'>>
 
-  const restartSpeech = async (signal: AbortSignal, recovery?: CallTranscriptionRecovery): Promise<void> => {
+/**
+ * The pause detector and, unless the host speaks replies itself, Kokoro. Recognition always goes to `recognizer`;
+ * nothing here can stand in for it, so its failures reach the person.
+ */
+export function browserCallModels(recognizer: CallRecognizer, base?: string, hostVoice = false): CallModels {
+  const url = (path: string) => base ? new URL(path.slice(1), base).href : path
+  const vad = callWorkerClient(url(CALL_VAD_WORKER_URL)), lifetime = new AbortController()
+  let voice: ReturnType<typeof callWorkerClient> | undefined, disposed = false, restarting = false, stalls = 0
+  const checkActive = (signal: AbortSignal): void => { if (disposed || signal.aborted) throw new Error('Call cancelled.') }
+  const loadVoice = async (signal: AbortSignal, progress?: (value: CallProgress) => void) => {
     checkActive(signal)
-    const now = Date.now()
-    while (restarts.length && restarts[0]! <= now - SPEECH_RESTART_WINDOW_MS) restarts.shift()
-    restarts.push(now)
-    // Desktop has local models and can afford one last clean worker. Keep
-    // the phone's existing threshold and Light-mode guidance unchanged.
-    // Slow loads can each consume half the window without a single result.
-    if (base && (++consecutiveRestarts > SPEECH_RESTART_LIMIT || restarts.length > SPEECH_RESTART_LIMIT)) {
-      speech.terminate(); throw new RecognitionStopped()
-    }
-    if (!base && restarts.length >= SPEECH_RESTART_LIMIT) { speech.terminate(); throw new Error('Speech recognition needed 3 restarts within 60 seconds. End this call and choose Light mode.') }
-    recovering = true; speech.terminate()
-    const restart = new AbortController(), unlink = linkAbort(signal, restart)
-    let timedOut = false, ready = false
-    const timer = setTimeout(() => { timedOut = true; restart.abort() }, SPEECH_RESTART_TIMEOUT_MS)
-    try {
-      speech = callWorkerClient(url(CALL_WORKER_URL))
-      recovery?.restarting(); checkActive(signal)
-      const loaded = await speech.request({ type: 'load', ...options, tier: activeTier, forceWasm: true }, restart.signal, p => recovery?.progress(p))
-      checkActive(signal)
-      if (loaded.type !== 'loaded') throw new Error('Speech recognition could not restart. Choose Light mode and start a new call.')
-      if (loaded.tier !== activeTier) throw new Error('Speech output could not reload. Choose Light mode and start a new call.')
-      ready = true
-    } catch (error) {
-      if (timedOut && !disposed && !signal.aborted) throw new Error('Speech recognition took too long to restart. Choose Light mode and start a new call.')
-      throw error
-    } finally { clearTimeout(timer); unlink(); if (!ready) speech.terminate(); recovering = false }
+    voice = callWorkerClient(url(CALL_WORKER_URL))
+    const loaded = await voice.request({ type: 'load', tier: 'standard' }, signal, progress)
+    if (loaded.type !== 'loaded') throw new Error('Invalid model load response.')
+    return loaded
+  }
+
+  const stopVoice = (): void => { voice?.terminate(); voice = undefined }
+
+  // A stuck voice is replaced, so the next reply can still be spoken.
+  const restartVoice = async (): Promise<void> => {
+    checkActive(lifetime.signal)
+    stopVoice()
+    if (++stalls >= VOICE_STALL_LIMIT) throw new Error(VOICE_RESTART_FAILED)
+    restarting = true
+    const restart = new AbortController(), unlink = linkAbort(lifetime.signal, restart)
+    const timer = setTimeout(() => restart.abort(), VOICE_RESTART_TIMEOUT_MS)
+    let ready = false
+    try { ready = (await loadVoice(restart.signal)).tier === 'standard' }
+    catch { /* Reported below. */ }
+    finally { clearTimeout(timer); unlink(); restarting = false }
+    if (ready && !disposed) return
+    stopVoice()
+    throw new Error(disposed ? 'Call ended.' : VOICE_RESTART_FAILED)
   }
 
   return {
     async load(tier, progress, signal) {
+      await recognizer.check?.(signal)
       const initialized = await vad.request({ type: 'load', tier }, signal, v => progress({ loaded: v.loaded, total: tierDownloadBytes(tier) }))
       if (initialized.type !== 'loaded') throw new Error('Invalid VAD load response.')
-      let res = await speech.request({ type: 'load', ...options, tier }, signal, progress)
-      if (res.type === 'retry-wasm') {
-        checkActive(signal); speech.dispose(); speech = callWorkerClient(url(CALL_WORKER_URL))
-        res = await speech.request({ type: 'load', ...options, tier, forceWasm: true }, signal, progress)
-      }
-      if (res.type !== 'loaded') throw new Error('Invalid model load response.')
-      activeTier = res.tier
-      // Only the desktop Kokoro fallback shares a worker with recognition.
-      // A stalled or restarting worker cannot synthesize its own warnings.
-      if (base && !recognitionOnly && activeTier === 'standard') {
-        for (const text of Object.values(STREAM_NOTICES)) {
-          checkActive(signal)
-          notices.set(text, await this.synthesize(text, signal))
-        }
-      }
-      return { tier: res.tier, ...(res.notice ? { notice: res.notice } : {}) }
+      if (hostVoice || tier === 'light') return { tier }
+      const loaded = await loadVoice(signal, progress)
+      if (loaded.tier === 'light') { voice?.dispose(); voice = undefined }
+      return { tier: loaded.tier, ...(loaded.notice ? { notice: loaded.notice } : {}) }
     },
     async vad(samples, signal) {
       const res = await vad.request({ type: 'vad', samples: samples.slice() }, signal)
@@ -146,43 +135,26 @@ export function browserCallModels(base?: string, recognitionOnly = false): CallM
       return res.probability
     },
     resetVad() { void vad.request({ type: 'reset-vad' }).catch(() => undefined) },
-    async transcribe(samples, signal, recovery) {
+    async transcribe(samples, signal) {
       checkActive(signal)
-      if (recovering) throw new CallStepError('Speech recognition is still restarting. Say that again in a moment.')
-      if (base && speech.unavailable) await restartSpeech(signal, recovery)
-      const timed = async (job: Promise<CallWorkerResponse>): Promise<CallWorkerResponse> => {
-        try { return await job } catch (error) {
-          if (!(error instanceof CallWorkerTimeout)) {
-            if (base && !signal.aborted && !recovering) speech.terminate()
-            throw error
-          }
-          await restartSpeech(signal, recovery); throw new CallStepError(CALL_TRANSCRIBE_STALLED)
-        }
-      }
-      let res = await timed(speech.request({ type: 'transcribe', samples: samples.slice() }, signal, undefined, TRANSCRIBE_JOB_TIMEOUT_MS))
+      const text = await recognizer.transcribe(samples, signal)
       checkActive(signal)
-      if (res.type === 'retry-wasm') {
-        await restartSpeech(signal, base ? recovery : undefined); checkActive(signal)
-        res = await timed(speech.request({ type: 'transcribe', samples }, signal, undefined, TRANSCRIBE_JOB_TIMEOUT_MS)); checkActive(signal)
-      }
-      if (res.type === 'restart-speech') { await restartSpeech(signal, recovery); checkActive(signal); return null }
-      if (res.type !== 'transcript') throw new Error('Transcription failed after the WASM retry.')
-      consecutiveRestarts = 0
-      return res.text
+      return text
     },
     async synthesize(text, signal) {
-      const notice = notices.get(text)
-      if (notice) { checkActive(signal); return notice }
+      checkActive(signal)
+      if (!voice || restarting) throw new CallStepError(CALL_SYNTH_STALLED)
       let res: CallWorkerResponse
-      try { res = await speech.request({ type: 'synthesize', text }, signal, undefined, SYNTHESIZE_JOB_TIMEOUT_MS) } catch (error) {
+      try { res = await voice.request({ type: 'synthesize', text }, signal, undefined, SYNTHESIZE_JOB_TIMEOUT_MS) } catch (error) {
         if (!(error instanceof CallWorkerTimeout)) throw error
-        if (!recovering) await restartSpeech(modelsLifetime.signal)
+        if (!restarting) await restartVoice()
         throw new CallStepError(CALL_SYNTH_STALLED)
       }
       if (res.type !== 'audio') throw new Error('Invalid speech response.')
+      stalls = 0
       return res.audio
     },
-    dispose() { if (disposed) return; disposed = true; modelsLifetime.abort(); vad.dispose(); if (recovering) speech.terminate(); else speech.dispose() },
+    dispose() { if (disposed) return; disposed = true; lifetime.abort(); vad.dispose(); if (restarting) voice?.terminate(); else voice?.dispose() },
   }
 }
 
@@ -303,11 +275,11 @@ export function browserCallOutput(context = new AudioContext()): CallOutput {
   }
 }
 
-export function browserCallEngine(controller: HubController, store: HubStore): CallEngine {
+export function browserCallEngine(controller: HubController, store: HubStore, speech: HubTranscriber): CallEngine {
   const capture = browserLiveCaptureDeps()
   if (!capture || typeof Worker === 'undefined') throw new Error('Call mode needs a secure HTTPS page, microphone access, AudioWorklet and Web Workers. This browser does not offer them.')
   return new CallEngine({
-    capture, models: browserCallModels, output: browserCallOutput,
+    capture, models: () => browserCallModels(speech), output: browserCallOutput,
     reply(text, signal, onTimeout, messageId) {
       const threadId = store.getSnapshot().supervisor.threadId
       return waitForCallReply({
@@ -322,12 +294,13 @@ export function browserCallEngine(controller: HubController, store: HubStore): C
 const readPref = (key: string, expected: string): boolean => { try { return localStorage.getItem(key) === expected } catch { return false } }
 const writePref = (key: string, value: string): void => { try { localStorage.setItem(key, value) } catch { /* optional */ } }
 
-export function browserVoiceCallService(controller: HubController, store: HubStore, voice?: VoiceControl): VoiceCallService {
+export function browserVoiceCallService(controller: HubController, store: HubStore, speech: HubTranscriber, voice?: VoiceControl): VoiceCallService {
   const memory = typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { deviceMemory?: number }).deviceMemory
   return new VoiceCallService({
-    engine: () => browserCallEngine(controller, store), modelsStatus: signal => fetchCallModelsStatus(fetch, signal),
+    engine: () => browserCallEngine(controller, store, speech),
+    modelsStatus: async signal => { await speech.check(signal); return fetchCallModelsStatus(fetch, signal) },
     canStart: () => { const s = store.getSnapshot(); return s.connection.state === 'live' && s.supervisor.phase === 'ready' && s.supervisorConfig.status !== 'unconfigured' },
-    beforeStart: () => { voice?.cancel(); voice?.live?.stop(); voice?.interrupt?.(); void voice?.armReply?.(false) },
+    beforeStart: () => { voice?.cancel(); voice?.release?.(); voice?.live?.stop(); voice?.interrupt?.(); void voice?.armReply?.(false) },
     ...(memory === undefined ? {} : { deviceMemory: memory }),
     noticeSeen: () => readPref('xerxes-call-download-notice', 'seen'), rememberNotice: () => writePref('xerxes-call-download-notice', 'seen'),
     debugEnabled: () => readPref('xerxes-call-debug-utterance', 'true'), rememberDebugEnabled: enabled => writePref('xerxes-call-debug-utterance', String(enabled)),

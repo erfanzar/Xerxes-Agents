@@ -37,6 +37,7 @@ agent:
     - GoogleSearch
     - WebScraper
     - web.*
+    - ViewImage
     - computer_use
     - agent_memory_status
     - agent_memory_read
@@ -45,6 +46,7 @@ agent:
     - agent_memory_list
     - agent_memory_search
     - agent_memory_journal
+    - RememberAboutUser
     - AgentTool
     - SpawnAgents
     - Workflow

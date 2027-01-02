@@ -42,6 +42,7 @@ import type { HookRunner } from '../extensions/hooks.js'
 import { skillPromptSection, type SkillRegistry } from '../extensions/skills.js'
 import type { RunHistory } from '../runtime/runHistory.js'
 import { runWithActiveSession } from '../runtime/sessionContext.js'
+import { withSavedImages } from '../runtime/sessionScratch.js'
 import { looksLikeSessionId, type DaemonTranscriptStore } from '../session/daemonTranscript.js'
 import { FILE_READS_METADATA_KEY, fileStateTracker } from '../tools/fileState.js'
 import { LSP_RUNTIME_TOOL_NAME } from '../tools/lspTools.js'
@@ -87,6 +88,8 @@ export interface NativeSubagentHostOptions {
   readonly contextLimit?: (model: string) => number | undefined
   readonly cwd: string
   readonly resolveSourceWorkspace?: (sourceId: string) => string
+  /** Private scratch folder of the chat that started the helper. */
+  readonly scratchFor?: (sourceId: string) => string | undefined
   readonly resolveSourceClient?: (sourceId: string, model: string, explicitProfile?: string) => SourceProviderClient | undefined
   readonly resolveSourceProvider?: (sourceId: string, model: string) => string | undefined
   readonly dataBoundaryFor?: (root: string) => DataBoundary | undefined
@@ -213,7 +216,7 @@ export function createNativeSubagentHost(options: NativeSubagentHostOptions): Na
       }) : undefined
       try {
         // Every child step (and any tool it reaches, even through a cached registry reference) runs as a delegate.
-        const output = await runAsDelegate('subagent', () => runWithActiveSession({ cwd: request.worktree?.path ?? workspace }, () =>
+        const output = await runAsDelegate('subagent', () => runWithActiveSession({ cwd: request.worktree?.path ?? workspace, ...(request.task.sourceId ? { scratchSessionId: request.task.sourceId } : {}) }, () =>
           runNativeSubagent(request, execConfig, conversations, historySessionIds.get(request.task.id), runningChildDepths)))
         request.cancelSignal.throwIfAborted()
         if (!output.content.trim()) throw new Error('Subagent completed without a final response')
@@ -1114,7 +1117,7 @@ async function runNativeSubagent(
       })
       const basePrompt = booted ? booted.systemPrompt
         : [buildLeanSystemPrompt({ cwd, model, toolNames: tools.map(t => t.function.name), loadableToolNames: leanSurface?.loadableNames ?? [], projectInstructions: await readLeanProjectInstructions(cwd) }), request.systemPrompt].filter(Boolean).join('\n\n')
-      firstText = withSessionStart(request.prompt, state.messages, localDay(new Date()), booted?.boundedGitInfo)
+      firstText = withSessionStart(request.prompt, state.messages, localDay(new Date()), booted?.boundedGitInfo, request.task.sourceId ? options.scratchFor?.(request.task.sourceId) : undefined)
       const maxTokens = options.maxTokens ?? options.maxOutputTokens?.(model)
       let leanRoundNames: readonly string[] = tools.map(t => t.function.name)
       const childSystemPrompt = lean
@@ -1141,6 +1144,7 @@ async function runNativeSubagent(
       }, {
         ...(options.hookRunnerFor ? { hookRunner: options.hookRunnerFor(cwd) } : {}),
         drainSteer: () => request.drainSteer(),
+        persistToolResult: (_name, content) => withSavedImages(content, request.task.sourceId ? options.scratchFor?.(request.task.sourceId) : undefined),
         ...childMidTurnCompaction(compactionInput, childSystemPrompt, tools),
         ...(lean ? {
           // Rebuilt each round from the child's policy-filtered tools so a searched tool arrives with its full schema.

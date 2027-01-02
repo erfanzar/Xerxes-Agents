@@ -74,7 +74,7 @@ export async function dispatchChannelMessage(port: ChannelDispatchPort, input: D
   input.signal?.throwIfAborted()
   let outcome: ChannelDispatchResult
   try { outcome = await port.send(ownerId, dest.id, redacted, key, input.signal) } catch {
-    throw new Error('Channel delivery outcome is uncertain. Check the channel panel before trying again; XERXES will not retry automatically.')
+    throw new Error('Channel delivery outcome is uncertain. Check the channel panel before trying again; Xerxes will not retry automatically.')
   }
   const deliveryId = typeof outcome.deliveryId === 'string'
     ? (redactString(outcome.deliveryId).replace(/[\0\r\n]/g, '').trim().slice(0, 200) || undefined)

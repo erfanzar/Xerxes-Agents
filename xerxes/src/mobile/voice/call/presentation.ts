@@ -13,7 +13,6 @@ export function voiceStateLine(state: VoiceCallSnapshot): string {
   switch (state.call.phase) {
     case 'idle': return state.checking ? 'Connecting' : state.call.endReason ? 'Voice ended' : 'Ready for voice'
     case 'loading': {
-      if (state.call.restoring === true) return 'Restoring speech'
       const cache = state.phoneCache
       const cached = cache ? Math.max(0, cache.cachedBytes) : 0
       const total = cache?.totalBytes ?? state.call.progress?.total ?? tierDownloadBytes(state.tier)

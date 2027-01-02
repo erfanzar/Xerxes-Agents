@@ -178,7 +178,7 @@ export class MistralClient implements LlmClient {
       Accept: stream ? 'text/event-stream' : 'application/json',
       Authorization: `Bearer ${this.apiKey}`,
       'Content-Type': 'application/json',
-      'User-Agent': 'xerxes-agents/1.0.0',
+      'User-Agent': 'xerxes-agents/1.1.0',
       ...(this.promptCaching && request.sessionId ? { 'x-affinity': request.sessionId } : {}),
     }
     const response = await this.fetchImplementation(`${this.baseUrl}/v1/chat/completions`, {

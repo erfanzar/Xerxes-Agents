@@ -52,6 +52,18 @@ check the document or tab. Two windows of the same app aren't separate workspace
 background typing, keys and untargeted scrolling require a single eligible window.
 For a specific scroll pane, use an element or window-local coordinates.
 
+When an app has several windows, `capture` and `focus_app` accept `window` with the
+ID or title of one of them, for example
+`{"action":"capture","app":"Preview","window":"home.png"}`. If the choice is unclear,
+the error lists the open windows. Capturing a window does not raise it, and later
+input stays tied to that window.
+
+**Looking at image files.** Agents use `ViewImage`, which opens no app or window. It
+reads PNG, JPEG, WebP and GIF files in the workspace or in the chat's private scratch
+folder, `~/.xerxes/scratch/<session>`. Commands can save temporary files there. A
+scratch folder is deleted after a week without use, unless its chat is open. Older
+images that leave the conversation can be reopened from their saved copies until then.
+
 Capture with `mode: som` (image + AX elements), `ax` (AX only), or `vision`
 (image only), optionally targeting an app name or bundle ID. Window captures use
 `computer_use_max_edge` / `XERXES_COMPUTER_USE_MAX_EDGE` (default 1568) and at most
@@ -198,7 +210,7 @@ cd relay && bunx wrangler deploy
   ```sh
   xerxes hub setup [--local]
   ```
-- **Desktop app (`Settings → Hub & phone`):** switch between **This computer** (runs `xerxes hub local-init` locally with optional E2EE Cloudflare Worker relay, Start/Stop controls, automatic local daemon enrollment, and loopback sign-in for the XERXES tab) and **Remote server (SSH)** (existing SSH Hub workflow plus in-app E2EE relay enable/disable/key rotation and a Tailscale / E2EE Relay pairing toggle in Dual mode).
+- **Desktop app (`Settings → Hub & phone`):** switch between **This computer** (runs `xerxes hub local-init` locally with optional E2EE Cloudflare Worker relay, Start/Stop controls, automatic local daemon enrollment, and loopback sign-in for the Xerxes tab) and **Remote server (SSH)** (existing SSH Hub workflow plus in-app E2EE relay enable/disable/key rotation and a Tailscale / E2EE Relay pairing toggle in Dual mode).
 - **Dual mode (BOTH Tailscale Serve AND E2EE Cloudflare Worker relay on the same multi-machine Hub):**
   ```sh
   xerxes hub setup --tailscale --relay https://xerxes-rc-relay.<you>.workers.dev
@@ -225,9 +237,9 @@ xerxes hub audit verify
 Pairing requires `XERXES_HUB_PUBLIC_ORIGINS`. Phones get httpOnly cookies, never SSH or
 provider credentials. Web push needs `XERXES_HUB_VAPID_SUBJECT` (`mailto:` or `https:`).
 
-### XERXES supervisor and voice
+### Xerxes supervisor and voice
 
-The Hub owner chooses XERXES's model in the apps (machine, provider profile, model,
+The Hub owner chooses Xerxes's model in the apps (machine, provider profile, model,
 thinking effort). The choice is stored in `hub.sqlite` and takes effect at once; every
 model call runs on the chosen machine's own daemon, so provider keys never reach the Hub.
 Until a model is chosen, `supervisor.message.submit` answers `unconfigured`.
@@ -237,7 +249,7 @@ and a person confirms each change; it can never approve permissions or reviews.
 
 **Autopilot.** The Hub owner can turn on Autopilot per workspace in the apps
 (`supervisor.autopilot.set`), with an optional standing instruction and an expiry of at
-most 30 days. While it is on, XERXES wakes on task events (a waiting question, a failed
+most 30 days. While it is on, Xerxes wakes on task events (a waiting question, a failed
 or blocked task, a blocked or finished goal) and on a periodic check-in. Wake-ups run in
 the owner's own Autopilot thread, which nobody else can open. In a wake-up it may steer,
 stop or message the agents of the task it woke for, and answer that task's pending
@@ -257,25 +269,26 @@ applies.
 **Watch.** The Hub owner can watch a task in the apps (`supervisor.watch.set`), with an
 optional periodic review (every 5 to 120 minutes) and an expiry of at most 30 days. The
 Hub follows every event of a watched task without using the model and shows a live card
-(edits, tests, agents, anomalies). XERXES wakes only when something looks wrong (a loop,
+(edits, tests, agents, anomalies). Xerxes wakes only when something looks wrong (a loop,
 a stall, the same tests failing, a burst of errors, a nearly full context, a blocked goal),
 or for the review, and sees everything since its last look (tool names and argument
 names only, never argument values; other task text is redacted). Wake-ups run in the
 owner's Autopilot thread; each task has its own budget of 6 anomaly and 12 review
-wake-ups per hour, each anomaly kind waits 30 minutes before it can wake XERXES again,
+wake-ups per hour, each anomaly kind waits 30 minutes before it can wake Xerxes again,
 only one watch turn per task runs at a time, and the whole Hub allows 60 watch wake-ups
-per hour. XERXES's model is limited to 2,000,000 tokens per 24 hours unless another
-token quota is configured. When Autopilot is on for the workspace, XERXES may steer or
+per hour. Xerxes's model is limited to 2,000,000 tokens per 24 hours unless another
+token quota is configured. When Autopilot is on for the workspace, Xerxes may steer or
 stop the watched task at once; otherwise every action is a Confirm card and the owner is
 pushed (lock-screen text never names the task). After a Hub restart, watches resume
 without waking for anything that happened before. At most 50 tasks are watched at once. `XERXES_HUB_WATCH_STALL_MS` sets how long a working task may go quiet
 before it counts as stalled (default 600000, 10 minutes; at least 60000). An invalid
 value is reported and the default applies.
 
-**Desktop live voice** opens from the XERXES page. On first use the app
-downloads and verifies the local English speech models. It transcribes the
-microphone locally and sends the finished text to your configured XERXES
-model. On macOS, the default local voice is Miles from Gradium Phonon 31M
+**Desktop live voice** opens from the Xerxes page. On first use the app
+downloads and verifies the local files for pause detection and the reply voice.
+Built-In ASR turns your speech into text on this Mac, and the finished text goes
+to your configured Xerxes model. If the build has no Built-In ASR, live voice
+does not start and says why. On macOS, the default local voice is Miles from Gradium Phonon 31M
 English. Audio plays as the model generates it. If the helper or verified
 model is unavailable, the app falls back to installed Apple speech or local
 Kokoro. No voice provider key is needed.
@@ -288,23 +301,24 @@ Its engine is an unmodified copy of Telegram's TinyASR source, checked against
 `SHA256SUMS` at build time. The first Mac build also downloads the English and
 Persian models and the language detector (75 MB) from Hugging Face, checks them
 against fixed checksums and keeps them in `node_modules/.cache/xerxes-asr-models`.
-They ship inside the app. A build without Cargo has no Built-In ASR option.
+They ship inside the app. A build without Cargo has no Built-In ASR option and
+cannot start live voice.
 To switch the speaker, change `PHONON_VOICE` in
 `xerxes/src/desktop/main/phononManifest.ts` and rebuild. Only the selected
 embedding downloads.
 
 In your private thread, Auto can start eligible actions you request by voice
-when it is active for that workspace. XERXES announces the action as it starts.
+when it is active for that workspace. Xerxes announces the action as it starts.
 With Auto off, use the confirmation card. Risky actions always need a card and
 permission requests always need a person. Saying “yes” cannot approve either.
 If a decision is waiting, a bare “yes” or “no” prompts a reminder. Press
-Escape to leave voice and review the card. Otherwise XERXES takes your answer
+Escape to leave voice and review the card. Otherwise Xerxes takes your answer
 as a normal message, even while busy. A new request such as “go ahead and run
 the tests” goes through the usual checks and leaves any pending card alone.
 
-During work, XERXES can answer questions from a read-only snapshot and queues
+During work, Xerxes can answer questions from a read-only snapshot and queues
 new work in order. Speaking over a reply stops the audio. Say “stop” or
-“cancel that” to request cancellation of the active XERXES turn. Completed
+“cancel that” to request cancellation of the active Xerxes turn. Completed
 changes and tasks already running independently are outside that command.
 
 Provider-backed voice is off unless `XERXES_HUB_VOICE_ENABLED=true` and the supervisor
@@ -312,8 +326,12 @@ is configured. Providers come from `XERXES_HUB_VOICE_STT_*`, `_TTS_*` and `_REAL
 with keys in `XERXES_VOICE_<STT|TTS|REALTIME>_API_KEY`. Audio is never stored. When
 provider-backed voice is unavailable, its WebSocket path is not served.
 
-**On-phone call models** are separate: the Hub serves Silero VAD, Moonshine STT and
-Kokoro TTS to signed-in phones, which run inference locally. This model cache does
+**Speech from the phone** is recognized by Built-In ASR on the Mac that runs the Hub. It needs a Hub
+started from the Xerxes app, the signed-in Hub owner and a direct connection. The relay never carries
+audio. Recordings of up to 30 seconds are kept in memory only while they are recognized.
+
+**On-phone call models** are separate: the Hub serves Silero VAD (pause detection) and
+Kokoro TTS to signed-in phones, which run them locally. This model cache does
 not require voice provider keys or `XERXES_HUB_VOICE_ENABLED`. `xerxes hub` downloads and
 verifies every model by itself in the background once it is serving: one file at a time, so a
 phone's own request is never queued behind it, retrying a failed pass after 30 s, 2 min, 10 min,
@@ -327,8 +345,8 @@ xerxes hub voice-models fetch --tier light --json
 xerxes hub voice-models status --json
 ```
 
-`standard` (the default) uses Moonshine Streaming small plus Kokoro (about 265 MB);
-`light` uses Moonshine tiny and the phone's browser voice (about 34 MB).
+`standard` (the default) is Silero VAD plus Kokoro (about 95 MB);
+`light` is Silero VAD with the phone's browser voice (about 2 MB).
 `--tier all` downloads both. JSON mode emits exactly one object on stdout;
 fetch progress goes to stderr. `status` only inspects disk and never downloads.
 Files live in `<XERXES_HOME>/hub/voice-models/` with private directories. Every
@@ -2026,6 +2044,8 @@ list from its tool count. `/tools list` uses the same inventory.
 Use `/mcp` or `/mcp status` to inspect configured native MCP servers, including
 failed initial connections and disabled entries. Each row reports connection
 state, discovered tool count and the last redacted lifecycle error when present.
+Agents can restart one enabled server themselves with `ReconnectMcpServerTool`, which
+also refreshes its tools in the same chat. It cannot add, change or enable servers.
 `/mcp reconnect <name>` retries one enabled server; `/reload-mcp` retries all
 enabled configurations, including those that failed at startup. It rereads
 the files for the current workspace and applies saved changes. A disabled user entry still reserves

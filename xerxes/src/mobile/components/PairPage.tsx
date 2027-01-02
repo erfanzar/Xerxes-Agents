@@ -6,6 +6,10 @@ import { useEffect, useReducer, useRef, useState, type ReactElement } from 'reac
 import type { PairEnv } from '../context.js'
 import { browserPairStorage, initialPairState, reducePair, startPairingSession, type PairState } from '../pairing.js'
 import { ErrorBanner } from './Sheet.js'
+import { PairScanner } from './SignedOut.js'
+
+/** States that only a new pairing code can fix. */
+const NEEDS_CODE: ReadonlySet<PairState['phase']> = new Set(['missing', 'invalid', 'rejected', 'timeout'])
 
 export function PairView({ state, onRetry }: { state: PairState; onRetry: () => void }): ReactElement {
   const comparison = 'comparison' in state ? state.comparison : undefined
@@ -13,10 +17,7 @@ export function PairView({ state, onRetry }: { state: PairState; onRetry: () => 
     <main className="pair" aria-labelledby="pair-title">
       <h1 id="pair-title" className="page-title">Pair this phone</h1>
       {state.phase === 'missing' ? (
-        <div>
-          <p>This page needs a pairing link. On the desktop, create a pairing code and scan its QR code with this phone.</p>
-          <p><a className="btn" href="/">Open Xerxes</a></p>
-        </div>
+        <p>This page needs a pairing link. On the desktop, open the Hub, choose Pair a phone and scan the code it shows.</p>
       ) : null}
       {state.phase === 'invalid' ? <p role="alert" className="field-error">That pairing link is incomplete. Create a new pairing code on the desktop and scan it again.</p> : null}
       {state.phase === 'rejected' ? <p role="alert" className="field-error">{state.message}</p> : null}
@@ -24,7 +25,9 @@ export function PairView({ state, onRetry }: { state: PairState; onRetry: () => 
       {state.phase === 'submitting' ? <p role="status" aria-busy="true">Contacting the Hub…</p> : null}
       {state.phase === 'waiting' ? <p role="status">Waiting for confirmation on the desktop. Check that the desktop shows the same code, then confirm it there.</p> : null}
       {state.phase === 'timeout' ? <p role="alert" className="field-error">The desktop did not confirm in time. Create a new pairing code and scan it again.</p> : null}
-      {state.phase === 'paired' ? <p role="status">Paired. Opening your inbox…</p> : null}
+      {state.phase === 'paired' ? <p role="status">Paired. Opening Xerxes…</p> : null}
+      {NEEDS_CODE.has(state.phase) ? <PairScanner /> : null}
+      {state.phase === 'missing' ? <p><a className="btn btn-quiet" href="/">Open Xerxes</a></p> : null}
       {comparison === undefined ? null : (
         <div className="comparison">
           <p>Comparison code</p>

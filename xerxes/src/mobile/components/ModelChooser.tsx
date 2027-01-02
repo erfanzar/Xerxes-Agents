@@ -5,18 +5,19 @@ import { useEffect, useState, type ReactElement } from 'react'
 
 import type { SupervisorChoice, SupervisorConfigStatus } from '../../client/hubTypes.js'
 import { useHubState, useServices } from '../context.js'
-import { ErrorBanner, SelectField, Sheet } from './Sheet.js'
+import { healthLabel } from '../viewModel.js'
+import { ErrorBanner, SelectField } from './Sheet.js'
 
-export const READ_ONLY_NOTE = "Only the Hub owner can change XERXES's model."
-export const NO_MACHINE_NOTE = "No linked machine can run XERXES's model yet. In the Xerxes desktop app, open Settings → Hub & phone and link a machine."
+export const READ_ONLY_NOTE = "Only the Hub owner can change Xerxes's model."
+export const NO_MACHINE_NOTE = "No linked machine can run Xerxes's model yet. In the Xerxes desktop app, open Settings → Hub & phone and link a machine."
 
 const STATUS_NOTE: Readonly<Partial<Record<SupervisorConfigStatus, string>>> = {
-  machine_offline: "The machine that runs XERXES's model is offline. Pick another machine or wait for it to come back.",
+  machine_offline: "The machine that runs Xerxes's model is offline. Pick another machine or wait for it to come back.",
   invalid: "The saved model choice no longer works. Choose again.",
 }
 
 function ReadOnlyChoice({ config, status, message }: { config: SupervisorChoice | undefined; status: string; message: string | undefined }): ReactElement {
-  if (config === undefined) return <p>XERXES has no model yet. The Hub owner chooses one from this screen.</p>
+  if (config === undefined) return <p>Xerxes has no model yet. The Hub owner chooses one from this screen.</p>
   const note = message ?? STATUS_NOTE[status as SupervisorConfigStatus]
   return (
     <>
@@ -80,12 +81,12 @@ function ModelEditor({ onSaved }: { onSaved: (() => void) | undefined }): ReactE
 
   const note = sc.message ?? STATUS_NOTE[sc.status as SupervisorConfigStatus]
   return (
-    <form className="model-form" aria-label="XERXES model" aria-busy={loading} onSubmit={e => { e.preventDefault(); void save() }}>
+    <form className="model-form" aria-label="Xerxes model" aria-busy={loading} onSubmit={e => { e.preventDefault(); void save() }}>
       {note === undefined || sc.status === 'unconfigured' ? null : <p role="status" className="block-meta">{note}</p>}
       <SelectField label="Machine" value={machineId} onChange={v => pick({ machine: v })}>
         {machineId === '' ? <option value="">Choose a machine</option> : null}
         {machineId !== '' && !candidates.some(m => m.id === machineId) ? <option value={machineId}>{current?.machineLabel ?? machineId}</option> : null}
-        {candidates.map(m => <option key={m.id} value={m.id}>{m.label}{m.health === 'online' ? '' : ` (${m.health})`}</option>)}
+        {candidates.map(m => <option key={m.id} value={m.id}>{m.label}{m.health === 'online' ? '' : ` (${healthLabel(m.health)})`}</option>)}
       </SelectField>
       <SelectField label="Provider profile" value={profileValue} disabled={offered === undefined} onChange={v => pick({ profile: v })}>
         {profileValue === '' ? <option value="">{loading ? 'Loading…' : 'Choose a provider profile'}</option> : null}
@@ -102,19 +103,16 @@ function ModelEditor({ onSaved }: { onSaved: (() => void) | undefined }): ReactE
       {sc.options.phase === 'error' ? <ErrorBanner message={`Could not load the choices: ${sc.options.error ?? 'unknown error'}`} onRetry={() => { if (machineId !== '') void controller.supervisorConfigOptions({ machineId }) }} /> : null}
       {sc.saveError === undefined ? null : <p role="alert" className="field-error">{sc.saveError}</p>}
       {live ? null : <p className="block-meta">Saving needs a live connection.</p>}
-      <div className="composer-row"><button type="submit" className="btn btn-primary" disabled={!canSave}>{sc.saving ? 'Saving…' : 'Save'}</button></div>
+      {live && !loading && sc.options.phase !== 'error' && (machineId === '' || profileValue === '' || modelValue === '') ? <p className="hint">Choose a machine, a provider and a model to save.</p> : null}
+      <div className="actions"><button type="submit" className="btn btn-primary" disabled={!canSave}>{sc.saving ? 'Saving…' : 'Save'}</button></div>
     </form>
   )
-}
-
-export function ModelSheet({ onClose }: { onClose: () => void }): ReactElement {
-  return <Sheet title="XERXES model" onClose={onClose}><ModelChooser onSaved={onClose} /></Sheet>
 }
 
 export function ModelChooser({ onSaved }: { onSaved?: () => void }): ReactElement {
   const { controller } = useServices()
   const { supervisorConfig: sc } = useHubState()
-  if (sc.phase === 'error' && sc.status === 'unknown') return <ErrorBanner message={`Could not read XERXES's model: ${sc.error ?? 'unknown error'}`} onRetry={() => { void controller.supervisorConfigGet() }} />
+  if (sc.phase === 'error' && sc.status === 'unknown') return <ErrorBanner message={`Could not read Xerxes's model: ${sc.error ?? 'unknown error'}`} onRetry={() => { void controller.supervisorConfigGet() }} />
   if (sc.status === 'unknown' && sc.phase !== 'ready') return <p role="status" aria-busy="true">Loading…</p>
   return sc.canEdit ? <ModelEditor onSaved={onSaved} /> : <ReadOnlyChoice config={sc.config} status={sc.status} message={sc.message} />
 }

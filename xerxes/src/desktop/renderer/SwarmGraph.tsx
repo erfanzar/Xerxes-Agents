@@ -137,7 +137,7 @@ export const SwarmGraph = memo(function SwarmGraph({
     if (!totalPosts || exportStatus === 'exporting') return
     setExportStatus('exporting'); setExportNote('')
     try {
-      const res = onExportGif ? await onExportGif() : exportSwarmGraphGif({ timeline, mode, pacing, speed, hideInactive, expandAll, title: status?.title || 'XERXES IMMORTALS' })
+      const res = onExportGif ? await onExportGif() : exportSwarmGraphGif({ timeline, mode, pacing, speed, hideInactive, expandAll, title: status?.title || 'Xerxes Immortals' })
       setExportStatus(res.ok ? 'saved' : 'error')
       setExportNote(res.ok ? `Saved ${res.filename}` : res.error || 'GIF export failed')
     } catch (err) {

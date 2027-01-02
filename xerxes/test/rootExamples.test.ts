@@ -13,7 +13,7 @@ const EXAMPLES = [
   ['examples/scenario_1_conversational_assistant.ts', [], 'CONVERSATIONAL ASSISTANT WITH MEMORY'],
   ['examples/scenario_2_code_analyzer.ts', [], 'INTELLIGENT CODE ANALYSIS AGENT'],
   ['examples/scenario_4_streaming_research_assistant.ts', [], 'STREAMING RESEARCH ASSISTANT'],
-  ['examples/textual_tui.ts', [], 'XERXES NATIVE TERMINAL UI'],
+  ['examples/textual_tui.ts', [], 'Xerxes native terminal UI'],
 ] as const
 
 async function exec(cmd: readonly string[]) {

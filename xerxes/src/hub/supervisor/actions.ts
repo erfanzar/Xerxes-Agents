@@ -7,12 +7,14 @@ import type { Database } from 'bun:sqlite'
 
 import { canonicalJson } from '../../security/hubAuthEnvelope.js'
 import { hasScope, type HubGrant, type HubPrincipal, type HubScope } from '../../security/principal.js'
+import { redactCredentials } from '../../security/promptScanner.js'
 import type { JsonObject } from '../../types/toolCalls.js'
 import type { AuthenticatedContext, HubIdentityPort } from '../identityPort.js'
 import { HubProtocolError, type HubCommandAction, type HubCommandResult } from '../protocol.js'
 import { validateAbilityInput } from './abilities/catalog.js'
+import { DailyLimitError } from './abilities/control.js'
 import { COMPUTER_USE_TARGET_PREFIX, OWNER_AUTONOMY_RISK_OPERATIONS } from './abilities/riskHost.js'
-import type { WakeSource } from './abilities/wakes.js'
+import { requestOrigin, type StoredOrigin, type WakeScope, type WakeSource } from './abilities/wakes.js'
 import { executeWorkspaceEdit, executeWorkspaceRun, executeWorkspaceWrite } from './abilities/workspaceActuators.js'
 import { SUPERVISOR_DISPLAY_NAME, SUPERVISOR_PRINCIPAL_ID, SupervisorAudit, exactKeys, flatClip, strArg, supervisorActor, supervisorRequestHash } from './audit.js'
 import { SHARED_THREAD_ID, delegatedScopes, isSupervisorThreadId, messageToWire, type ScopeReader, type SupervisorEventType, type SupervisorThreads, type UserPrincipal } from './threads.js'
@@ -30,7 +32,7 @@ export const ACTION_SCOPE: Readonly<Record<ActionTool, HubScope>> = Object.freez
   'workspace.run': 'session.submit', 'swarm.launch': 'session.submit', 'swarm.post': 'session.submit', 'risk.execute': 'session.submit',
 })
 
-export const UNKNOWN_OUTCOME_MESSAGE = 'Could not confirm whether this was applied. Check the task before trying again. XERXES will not retry it.'
+export const UNKNOWN_OUTCOME_MESSAGE = 'Could not confirm whether this was applied. Check the task before trying again. Xerxes will not retry it.'
 export const DEFAULT_ACTION_EXPIRY_MS = 10 * 60 * 1000
 const SELF_NAMES: ReadonlySet<string> = new Set(['xerxes-supervisor', 'supervisor', 'xerxes'])
 const STATES: ReadonlySet<string> = new Set(['pending', 'confirming', 'accepted', 'rejected', 'unknown', 'cancelled', 'expired'])
@@ -45,7 +47,7 @@ const CONCLUSION_TEXT: Readonly<Record<ActionVerification['conclusion'], string>
 export function unknownOutcomeMessage(verification: ActionVerification | undefined, reported?: string): string {
   if (verification === undefined) return UNKNOWN_OUTCOME_MESSAGE
   const cause = reported === undefined || reported.trim() === '' ? '' : ` What the dispatch reported: ${flatClip(reported, 200)}.`
-  return `Could not confirm whether this was applied. XERXES checked ${verification.checked}: ${verification.observed}. ${CONCLUSION_TEXT[verification.conclusion]} Check the task before trying again. XERXES will not retry it.${cause}`
+  return `Could not confirm whether this was applied. Xerxes checked ${verification.checked}: ${verification.observed}. ${CONCLUSION_TEXT[verification.conclusion]} Check the task before trying again. Xerxes will not retry it.${cause}`
 }
 
 export class SupervisorDenied extends Error { constructor(message: string) { super(message); this.name = 'SupervisorDenied' } }
@@ -119,11 +121,17 @@ export interface ActionServiceOptions {
   readonly execute: ActionExecutor; readonly overlay: SupervisorGrantOverlay; readonly access: (threadId: string, principal: UserPrincipal) => void
   readonly clock?: () => number; readonly expiryMs?: number; readonly maxPendingPerThread?: number; readonly steerCooldownMs?: number
   readonly modelSetSessionOnly?: boolean
+  /** The owner writing from another device. They cannot use what needs someone at this computer: the screen, app updates and Antigravity. */
+  readonly isRemoteOwner?: (principal: UserPrincipal) => boolean
+  /** Set when the owner has written from another device since Auto was last turned on for this workspace. The value names that turning on. */
+  readonly remoteSinceAuto?: (workspaceId: string, ownerId: string) => number | undefined
   readonly autopilot?: (input: { readonly workspaceId: string; readonly threadId: string; readonly requester: UserPrincipal; readonly trigger: boolean; readonly wake?: WakeSource; readonly othersInContext: boolean }) => AutopilotGrant | undefined
   readonly autopilotMode?: (workspaceId: string, ownerId: string) => 'auto' | 'observe' | undefined
   readonly autopilotBudget?: { take(workspaceId: string): AutopilotBudgetTake }
   readonly autopilotNotice?: (input: { readonly workspaceId: string; readonly sessionId?: string; readonly ownerId: string; readonly text: string; readonly causalMessageId?: string }) => void
   readonly push?: (userId: string, message: { readonly title: string; readonly body: string; readonly url: string }) => Promise<unknown>
+  /** Notes that a started task owes a report to the chat that asked for it. Returns an undo for a start that was refused. */
+  readonly expectTaskReport?: (scope: WakeScope, taskId: string) => () => void
   readonly onWatchCard?: (action: ActionRecord) => void; readonly onError?: (error: unknown, context: string) => void
 }
 
@@ -175,6 +183,10 @@ function prepareActionQueries(db: Database) {
     get: db.query<ActionRow, [string]>('SELECT * FROM hub_supervisor_actions WHERE id = ?'),
     cards: db.query<ActionRow, [string, number, number]>("SELECT * FROM hub_supervisor_actions WHERE thread_id = ? AND (state IN ('pending','confirming') OR updated_at > ?) ORDER BY created_at DESC LIMIT ?"),
     pendingCount: db.query<{ n: number }, [string, number]>("SELECT COUNT(*) AS n FROM hub_supervisor_actions WHERE thread_id = ? AND state = 'pending' AND expires_at > ?"),
+    // A later card for the same request replaces the earlier one.
+    unanswered: db.query<ActionRow, [string, number]>(`SELECT * FROM hub_supervisor_actions AS a WHERE requested_by = ? AND auto = 0 AND state IN ('pending','expired') AND expires_at > ?
+      AND NOT EXISTS (SELECT 1 FROM hub_supervisor_actions AS b WHERE b.thread_id = a.thread_id AND b.tool = a.tool AND b.args_hash = a.args_hash AND b.created_at > a.created_at)
+      ORDER BY created_at DESC LIMIT 50`),
     pendingExpired: db.query<ActionRow, [number]>("SELECT * FROM hub_supervisor_actions WHERE state = 'pending' AND expires_at <= ?"),
     transitionOne: db.query<unknown, [string, string | null, string | null, string | null, number, number, string, string]>('UPDATE hub_supervisor_actions SET state = ?, confirmed_by = COALESCE(?, confirmed_by), confirmed_by_name = COALESCE(?, confirmed_by_name), response_id = COALESCE(?, response_id), auto = MAX(auto, ?), updated_at = ? WHERE id = ? AND state = ?'),
     finish: db.query<unknown, [string, string | null, string | null, string | null, number, string]>('UPDATE hub_supervisor_actions SET state = ?, outcome = ?, error_code = ?, error_message = ?, updated_at = ? WHERE id = ?'),
@@ -193,6 +205,7 @@ export class ActionService {
   private readonly q: ReturnType<typeof prepareActionQueries>
   private disposed = false
   private readonly voiceHinted = new Set<string>()
+  private readonly remoteHinted = new Set<string>()
 
   dispose(): void { this.disposed = true }
   private currentHuman(h: UserPrincipal): UserPrincipal { return { ...h, hubOwner: this.options.isHubOwner?.(h.id) ?? this.options.risk?.isOwner(h.id) ?? false } }
@@ -220,6 +233,22 @@ export class ActionService {
   cardsFor(threadId: string): ActionRecord[] { return this.q.cards.all(threadId, this.clock() - 30 * 60 * 1000, 20).map(toRecord).reverse() }
   pendingCount(threadId: string): number { return this.q.pendingCount.get(threadId, this.clock())?.n ?? 0 }
 
+  /** Cards in any of this person's threads that they never answered, including those that expired after `since`. */
+  unanswered(ownerId: string, since: number): ActionRecord[] { return this.q.unanswered.all(ownerId, since).map(toRecord) }
+
+  /** Screen control and app updates are only allowed in reply to the owner's own live message, so an old card cannot bring them back. */
+  canAskAgain(a: ActionRecord): boolean { return !(a.tool === 'risk.execute' && LIVE_OWNER_OPERATIONS.has(strArg(a.args, 'operation') ?? '')) }
+
+  /** Proposes an expired request once more, with fresh checks. The new card always waits for a person. */
+  async askAgain(id: string, requester: UserPrincipal, readerFor: (threadId: string) => ScopeReader): Promise<ActionRecord> {
+    await this.sweep()
+    const a = this.load(id)
+    if (a.requestedBy !== requester.id) throw new HubProtocolError('not_found', 'no such confirmation')
+    if (a.state !== 'expired') throw new HubProtocolError('conflict', 'Only an expired request can be asked again.')
+    if (!this.canAskAgain(a)) throw new HubProtocolError('invalid_request', 'Ask Xerxes for this in the chat. It cannot be repeated from an old card.')
+    return this.createIntent({ threadId: a.threadId, tool: a.tool, args: a.args, requester, reader: readerFor(a.threadId), askOnly: true })
+  }
+
   private transition(id: string, from: readonly ActionState[], to: ActionState, patch: { confirmedBy?: string; confirmedByName?: string; responseId?: string; auto?: boolean } = {}): boolean {
     const auto = patch.auto === true ? 1 : 0
     if (from.length === 1) return this.q.transitionOne.run(to, patch.confirmedBy ?? null, patch.confirmedByName ?? null, patch.responseId ?? null, auto, this.clock(), id, from[0]!).changes === 1
@@ -234,7 +263,7 @@ export class ActionService {
 
   private announce(action: ActionRecord, notice?: string): void {
     if (notice !== undefined) {
-      const { message } = this.options.threads.append({ threadId: action.threadId, role: 'system', text: notice, causalMessageId: action.id })
+      const { message } = this.options.threads.append({ threadId: action.threadId, role: 'system', text: redactCredentials(notice), causalMessageId: action.id })
       this.options.threads.emit(action.threadId, 'supervisor.thread_event', { message: messageToWire(message) })
     }
     this.options.threads.emit(action.threadId, 'supervisor.confirmation', { confirmation: actionToWire(action) })
@@ -258,14 +287,14 @@ export class ActionService {
     return count
   }
 
-  async createIntent(input: { readonly threadId: string; readonly tool: ActionTool; readonly args: JsonObject; readonly requester: UserPrincipal; readonly reader: ScopeReader; readonly turn?: ActionTurnInfo }): Promise<ActionRecord> {
+  async createIntent(input: { readonly threadId: string; readonly tool: ActionTool; readonly args: JsonObject; readonly requester: UserPrincipal; readonly reader: ScopeReader; readonly turn?: ActionTurnInfo; /** Always leave a card for the owner, even where Auto would run it. */ readonly askOnly?: true }): Promise<ActionRecord> {
     if (this.disposed) throw new HubProtocolError('unavailable', 'Superagent actions are closed')
     const { tool, args, requester, reader } = input, { targets } = this.options
     const workspaceId = strArg(args, 'workspace_id')
     if (workspaceId === undefined) throw new Error('workspace_id is required')
     const sessionId = strArg(args, 'task_id'), label = targets.label(workspaceId)
     if (label === undefined) throw new Error(`unknown workspace ${JSON.stringify(workspaceId)}`)
-    if (tool === 'model.set' && this.options.modelSetSessionOnly !== true) throw new Error('unsupported: this runtime cannot guarantee a session-only model change, so XERXES cannot propose one')
+    if (tool === 'model.set' && this.options.modelSetSessionOnly !== true) throw new Error('unsupported: this runtime cannot guarantee a session-only model change, so Xerxes cannot propose one')
     for (const key of ['preset', 'agent_id'] as const) {
       const v = strArg(args, key); if (v !== undefined && SELF_NAMES.has(v.toLowerCase())) throw new Error('refused: the supervisor cannot target or start a supervisor')
     }
@@ -282,6 +311,7 @@ export class ActionService {
       if (!host.isOwner(requester.id) || thread?.kind !== 'private' || thread.ownerId !== requester.id) throw new SupervisorDenied('Risky actions require the current Hub owner in their private thread')
       const operation = strArg(args, 'operation') ?? ''
       if (LIVE_OWNER_OPERATIONS.has(operation)) {
+        if (this.options.isRemoteOwner?.(requester)) throw new SupervisorDenied(`${operation} can only be requested from Xerxes on this computer, not from another device`)
         const t = input.turn
         // The runner sets privateOwnerMessage only for the owner's own message in their private thread, typed or spoken.
         // A spoken one also carries `voice`; that counts as live for computer.use, never for app.update.
@@ -324,6 +354,8 @@ export class ActionService {
     }
 
     const targetsAntigravity = (tool === 'task.start' && strArg(canonicalArgs, 'runtime') === 'antigravity') || (sessionId !== undefined && targets.isAntigravity?.(workspaceId, sessionId) === true)
+    // A background wake has no device. It still only gets a card, which must be confirmed on this computer.
+    if (targetsAntigravity && input.turn?.trigger === undefined && this.options.isRemoteOwner?.(requester)) throw new SupervisorDenied('Antigravity can only be used from Xerxes on this computer, not from another device')
     const { turn } = input, wake = turn?.wake, voice = turn?.voice
     const thread = this.options.threads.get(input.threadId)
     const privateOwner = turn?.othersInContext === false && thread?.kind === 'private' && thread.ownerId === requester.id
@@ -331,12 +363,22 @@ export class ActionService {
     const wakeWorkspace = wake?.origin === 'owner' ? wake.workspaceId : turn?.target?.workspaceId
     const voiceMode = voice && this.options.autopilotMode?.(workspaceId, requester.id)
     const privateOnly = WORKSPACE_ACTUATOR_TOOLS.has(tool) || SWARM_ACTION_TOOLS.has(tool) || targetsAntigravity
+    // From another device these always get a card, even where the same message typed on this computer would just run.
+    const remoteOwner = this.options.isRemoteOwner?.(requester) === true
+    // Text that opens with this command turns on the swarm coordinator, so it counts as a swarm action.
+    const startsSwarm = (tool === 'task.start' || tool === 'task.steer' || tool === 'goal.set')
+      && /^\s*\/(?:immortals|swarm)\b/i.test(strArg(canonicalArgs, tool === 'goal.set' ? 'objective' : 'text') ?? '')
     // Task monitors keep their existing coordination tools. Durable owner wakes
     // have a narrower allow-list and a workspace, never an invented task id.
+    const wakeAllowed = waking && privateOwner && !targetsAntigravity && (wake?.origin === 'owner' ? WAKE_AUTO_TOOLS.has(tool) : wake?.origin === 'task' && !privateOnly)
+    // A wake can read phone text from messages, replies, jobs, notes and more, and cannot tell where it came from.
+    // So it is not traced: after any message from another device, these ask until Auto is turned on again here.
+    const remoteSince = wakeAllowed && (privateOnly || startsSwarm) ? this.options.remoteSinceAuto?.(workspaceId, requester.id) : undefined
+    const waitsForRemote = remoteSince !== undefined, remoteKey = JSON.stringify([requester.id, workspaceId, remoteSince ?? null])
     const allowedTurn = waking
-      ? privateOwner && !targetsAntigravity && (wake?.origin === 'owner' ? WAKE_AUTO_TOOLS.has(tool) : wake?.origin === 'task' && !privateOnly)
-      : (!privateOnly || privateOwner) && (!voice || (privateOwner && voiceMode === 'auto'))
-    const grant = !allowedTurn || tool === 'risk.execute' ? undefined
+      ? wakeAllowed && !waitsForRemote
+      : (!privateOnly || (privateOwner && !remoteOwner)) && !(remoteOwner && startsSwarm) && (!voice || (privateOwner && voiceMode === 'auto'))
+    const grant = input.askOnly === true || !allowedTurn || tool === 'risk.execute' ? undefined
       : this.options.autopilot?.({ workspaceId, threadId: input.threadId, requester, trigger: waking, ...(wake ? { wake } : {}), othersInContext: turn?.othersInContext ?? true })
     const ownerGrants = grant === undefined ? [] : this.options.identity.grantsFor(grant.owner.id)
     let held: { readonly text: string; readonly push: string } | undefined
@@ -354,6 +396,9 @@ export class ActionService {
       throw new Error('the audit log is unavailable; no action was proposed')
     }
     if (this.disposed) throw new HubProtocolError('unavailable', 'Superagent actions closed during admission')
+    // The same request can have arrived from another device while the audit was written.
+    const raced = this.q.existing.get(input.threadId, argsHash, tool, now)
+    if (raced) return toRecord(raced)
     let auto = false
     if (eligible && grant !== undefined) {
       const budget = this.options.autopilotBudget?.take(workspaceId) ?? { ok: true }
@@ -375,14 +420,18 @@ export class ActionService {
         voice.onNotice?.(hint)
       }
     }
+    if (waitsForRemote && !this.remoteHinted.has(remoteKey) && this.options.autopilotMode?.(workspaceId, requester.id) === 'auto') {
+      this.remoteHinted.add(remoteKey)
+      hint = `You wrote to Xerxes from another device, so scheduled work in ${label} now asks before it runs commands, changes files or uses swarms. To let it run by itself again, open Autopilot on this computer, switch ${label} to Watch only, save, then switch it back to Auto. Anything scheduled work sets up or changes before then keeps asking until you set it up again there.`
+    }
     this.announce(record, hint)
     if (grant === undefined && input.turn?.trigger === 'watch') { try { this.options.onWatchCard?.(record) } catch (e) { this.options.onError?.(e, 'watch card') } }
     if (held !== undefined && grant !== undefined) { this.autopilotNote(record, grant.owner.id, held.text); await this.pushOwner(grant.owner.id, held.push) }
     return record
   }
 
-  private autopilotNote(action: ActionRecord, ownerId: string, text: string): void {
-    const hook = this.options.autopilotNotice
+  private autopilotNote(action: ActionRecord, ownerId: string, notice: string): void {
+    const hook = this.options.autopilotNotice, text = redactCredentials(notice)
     if (action.threadId !== SHARED_THREAD_ID || hook === undefined) {
       const { message } = this.options.threads.append({ threadId: action.threadId, role: 'system', text, causalMessageId: action.id })
       this.options.threads.emit(action.threadId, 'supervisor.thread_event', { message: messageToWire(message) })
@@ -396,7 +445,7 @@ export class ActionService {
   }
 
   private async pushOwner(ownerId: string, body: string): Promise<void> {
-    if (this.options.push !== undefined) try { await this.options.push(ownerId, { title: 'XERXES', body, url: '/xerxes' }) } catch (e) { this.options.onError?.(e, 'autopilot action push') }
+    if (this.options.push !== undefined) try { await this.options.push(ownerId, { title: 'Xerxes', body, url: '/xerxes' }) } catch (e) { this.options.onError?.(e, 'autopilot action push') }
   }
 
   async respond(context: AuthenticatedContext, params: Readonly<Record<string, unknown>>): Promise<ActionRecord> {
@@ -417,6 +466,10 @@ export class ActionService {
     if (action.tool === 'risk.execute' && !this.options.risk?.isOwner(human.id)) throw new HubProtocolError('forbidden', 'Only the current Hub owner may respond to a risky action')
     this.options.access(action.threadId, human)
     if (typeof params.thread_id === 'string' && params.thread_id !== action.threadId) throw new HubProtocolError('not_found', 'no such confirmation')
+    if (decision === 'confirm' && this.options.isRemoteOwner?.(human) && this.needsThisComputer(action)) {
+      await this.audit.recordBestEffort(this.auditEntry(action, 'denied', 'denied', 'rejected', human.id))
+      throw new HubProtocolError('forbidden', 'Confirm this one in Xerxes on your computer. It cannot be approved from another device.')
+    }
     const target = { workspaceId: action.workspaceId, ...(action.sessionId === undefined ? {} : { sessionId: action.sessionId }) }
     const grants = this.options.identity.grantsFor(human.id)
     if (decision === 'confirm' && !hasScope(human, grants, target, ACTION_SCOPE[action.tool], this.clock())) {
@@ -425,7 +478,7 @@ export class ActionService {
     }
     await this.sweep()
     const current = this.load(id)
-    if (current.state === 'expired') throw new HubProtocolError('conflict', 'This confirmation expired. Ask XERXES again if you still want it.')
+    if (current.state === 'expired') throw new HubProtocolError('conflict', 'This confirmation expired. Ask Xerxes again if you still want it.')
     if (current.state !== 'pending') return current
     if (decision === 'cancel') {
       if (!this.transition(id, ['pending'], 'cancelled', { confirmedBy: human.id, confirmedByName: human.displayName, ...(responseId === undefined ? {} : { responseId }) })) return this.load(id)
@@ -435,6 +488,17 @@ export class ActionService {
       return cancelled
     }
     return this.confirmAndDispatch(id, human, grants, responseId, false, undefined, false, localConfirmAt)
+  }
+
+  /** What another device needs to decide a card: the whole request, or a note that only this computer can confirm it. */
+  remoteReview(a: ActionRecord): { readonly detail: string } | { readonly local_only: true } {
+    return this.needsThisComputer(a) ? { local_only: true } : { detail: reviewDetail(a) }
+  }
+
+  private needsThisComputer(a: ActionRecord): boolean {
+    return Buffer.byteLength(reviewDetail(a)) > REMOTE_REVIEW_MAX_BYTES || (a.tool === 'risk.execute' && LIVE_OWNER_OPERATIONS.has(strArg(a.args, 'operation') ?? ''))
+      || (a.tool === 'task.start' && strArg(a.args, 'runtime') === 'antigravity')
+      || (a.sessionId !== undefined && this.options.targets.isAntigravity?.(a.workspaceId, a.sessionId) === true)
   }
 
   /** Autonomous computer control: only computer.use, only while the owner's switch is on right now. */
@@ -450,7 +514,7 @@ export class ActionService {
     const signal = voice && control ? AbortSignal.any([control, voice.signal]) : voice?.signal ?? control
     if (!this.transition(id, ['pending'], 'confirming', { confirmedBy: human.id, confirmedByName: human.displayName, ...(responseId === undefined ? {} : { responseId }), auto })) {
       const lost = this.load(id)
-      if (lost.state === 'expired') throw new HubProtocolError('conflict', 'This confirmation expired. Ask XERXES again if you still want it.')
+      if (lost.state === 'expired') throw new HubProtocolError('conflict', 'This confirmation expired. Ask Xerxes again if you still want it.')
       return lost
     }
     const confirming = this.load(id)
@@ -460,7 +524,7 @@ export class ActionService {
       catch (e) {
         if (this.disposed) return this.interrupted(confirming)
         this.options.onError?.(e, `supervisor audit ${stage}`)
-        return this.settle(this.finish(id, 'rejected', { reason: 'audit_unavailable' }, { code: 'unavailable', message: 'The audit log is unavailable, so nothing was sent. Ask XERXES again.' }), human)
+        return this.settle(this.finish(id, 'rejected', { reason: 'audit_unavailable' }, { code: 'unavailable', message: 'The audit log is unavailable, so nothing was sent. Ask Xerxes again.' }), human)
       }
     }
     const r1 = await auditOrReject('confirm'); if (r1 !== undefined) return r1
@@ -476,9 +540,10 @@ export class ActionService {
       signal?.throwIfAborted(); await this.options.beforeDispatch?.(confirming)
       if (this.disposed) return this.interrupted(confirming)
       signal?.throwIfAborted()
-    } catch {
+    } catch (error) {
       if (this.disposed) return this.interrupted(confirming)
-      return this.settle(this.finish(id, 'rejected', { reason: 'admission_denied' }, { code: 'unavailable', message: 'Superagent admission is paused, killed or over budget. Nothing was sent.' }), human)
+      const message = error instanceof DailyLimitError ? `Nothing was sent: ${error.message}.` : 'Superagent admission is paused, killed or over budget. Nothing was sent.'
+      return this.settle(this.finish(id, 'rejected', { reason: 'admission_denied' }, { code: 'unavailable', message }), human)
     }
     const liveHuman = this.currentHuman(human), changed = this.staleReason(confirming)
     const target = { workspaceId: confirming.workspaceId, ...(confirming.sessionId === undefined ? {} : { sessionId: confirming.sessionId }) }
@@ -497,7 +562,10 @@ export class ActionService {
       return this.settle(this.finish(id, 'rejected', { reason: 'autonomy_changed' }, { code: 'forbidden', message: 'Autonomous computer control was turned off. Nothing was done.' }), human)
     }
     voice?.onAction?.(ownerAutonomy ? `Use ${computerApp(confirming.args)} on screen` : confirming.summary)
-    const outcome = await this.dispatch(confirming, liveHuman, stillAllowed, signal, localConfirmAt)
+    // A confirmed card no longer knows how its request arrived, so the report on a task it starts may only propose actions.
+    const origin = turn === undefined || !liveHuman.hubOwner ? 'untrusted'
+      : requestOrigin(turn, { threadId: confirming.threadId, workspaceId: confirming.workspaceId, requester: human }, this.options)
+    const outcome = await this.dispatch(confirming, liveHuman, stillAllowed, origin, signal, localConfirmAt)
     return this.disposed ? this.interrupted(confirming) : this.settle(this.finish(id, outcome.state, outcome.detail, outcome.error), human)
   }
 
@@ -525,7 +593,7 @@ export class ActionService {
         : a.state === 'rejected' ? `Autopilot needs you: this was not done: ${a.summary} ${a.errorMessage ?? ''}`.trim()
         : `Autopilot needs you: the outcome is unknown: ${a.summary} ${unknown}`
       this.announce(a); this.autopilotNote(a, human.id, notice)
-      await this.pushOwner(human.id, a.state === 'accepted' ? 'Autopilot acted for you. Open XERXES to see what it did.' : 'Autopilot needs you.')
+      await this.pushOwner(human.id, a.state === 'accepted' ? 'Autopilot acted for you. Open Xerxes to see what it did.' : 'Autopilot needs you.')
       return a
     }
     const notice = a.state === 'accepted' ? `Done: ${a.summary} (confirmed by ${human.displayName}).`
@@ -538,8 +606,8 @@ export class ActionService {
   private staleReason(a: ActionRecord): string | undefined {
     const { targets } = this.options
     if (this.clock() >= a.expiresAt) return 'This confirmation expired.'
-    if (!targets.online(a.workspaceId)) return 'The workspace is not online. Nothing was sent. Ask XERXES again when it is back.'
-    if (targets.instanceId(a.workspaceId) !== a.instanceId) return 'The workspace runtime restarted since this was proposed. Nothing was sent. Ask XERXES again.'
+    if (!targets.online(a.workspaceId)) return 'The workspace is not online. Nothing was sent. Ask Xerxes again when it is back.'
+    if (targets.instanceId(a.workspaceId) !== a.instanceId) return 'The workspace runtime restarted since this was proposed. Nothing was sent. Ask Xerxes again.'
     if (a.tool === 'risk.execute') {
       const host = this.options.risk, t = strArg(a.args, 'target'), exp = strArg(a.args, 'expected_revision')
       if (host === undefined || !t || !exp || host.revision(a.workspaceId, t) !== exp) return 'The exact risky action target changed or became unavailable.'
@@ -548,8 +616,8 @@ export class ActionService {
     if (a.sessionId !== undefined) {
       const rev = targets.revision(a.workspaceId, a.sessionId)
       if (rev === undefined) return 'The task no longer exists. Nothing was sent.'
-      if (rev !== a.targetRevision) return 'The task changed since this was proposed. Nothing was sent. Ask XERXES again.'
-      if (a.tool === 'goal.set' && goalRevisionStale(a.args, targets.hasGoal(a.workspaceId, a.sessionId))) return 'The goal changed since this was proposed. Nothing was sent. Ask XERXES again.'
+      if (rev !== a.targetRevision) return 'The task changed since this was proposed. Nothing was sent. Ask Xerxes again.'
+      if (a.tool === 'goal.set' && goalRevisionStale(a.args, targets.hasGoal(a.workspaceId, a.sessionId))) return 'The goal changed since this was proposed. Nothing was sent. Ask Xerxes again.'
     }
     return undefined
   }
@@ -585,7 +653,7 @@ export class ActionService {
     return { ok: true, live, liveGrants }
   }
 
-  private async dispatch(action: ActionRecord, confirmer: UserPrincipal, stillAllowed: (sessionId?: string) => boolean, signal?: AbortSignal, localConfirmAt?: number): Promise<DispatchOutcome> {
+  private async dispatch(action: ActionRecord, confirmer: UserPrincipal, stillAllowed: (sessionId?: string) => boolean, origin: StoredOrigin, signal?: AbortSignal, localConfirmAt?: number): Promise<DispatchOutcome> {
     const args = action.args
     if (action.tool === 'risk.execute') {
       const host = this.options.risk
@@ -603,7 +671,7 @@ export class ActionService {
         const result = await host.execute(dispatchAction, confirmer, signal)
         if (Buffer.byteLength(JSON.stringify(result)) > 60 * 1024) throw new Error('Risk outcome exceeds bound')
         if (computer && result.action !== 'observe' && (result.outcome !== 'verified' || result.ok !== true || result.dispatch !== 'acknowledged')) {
-          return { state: 'unknown', detail: { result }, error: { code: 'unavailable', message: 'The screen action could not be verified. Observe again before deciding. XERXES will not retry it.' } }
+          return { state: 'unknown', detail: { result }, error: { code: 'unavailable', message: 'The screen action could not be verified. Observe again before deciding. Xerxes will not retry it.' } }
         }
         return { state: 'accepted', detail: { result } }
       } catch (e) {
@@ -686,7 +754,13 @@ export class ActionService {
           const conn = await send('acp.connect', sessionId, { agent_id: runtime })
           if (conn.state !== 'accepted') return done(conn, { step: 'acp.connect', session_id: sessionId, session_opened: opened, runtime })
         }
-        return done(await send('turn.submit', sessionId, { text }), { session_id: sessionId, session_opened: opened, ...(runtime === undefined ? {} : { runtime }) })
+        // Noted before sending, because a short task can end before the send returns.
+        let undo: (() => void) | undefined
+        try { undo = this.options.expectTaskReport?.({ owner: action.requestedBy, thread: action.threadId, workspace: action.workspaceId, origin }, sessionId) }
+        catch (e) { this.options.onError?.(e, 'task report') }
+        const sent = await send('turn.submit', sessionId, { text })
+        if (sent.state === 'rejected') { try { undo?.() } catch (e) { this.options.onError?.(e, 'task report') } }
+        return done(sent, { session_id: sessionId, session_opened: opened, ...(runtime === undefined ? {} : { runtime }) })
       }
       case 'task.steer': { const r = await send('turn.steer', action.sessionId, { text }); return done(r, { delivered: r.result?.delivered === true }) }
       case 'task.stop': {
@@ -702,12 +776,22 @@ export class ActionService {
   }
 }
 
+/** Larger requests cannot be read properly on a phone, so they are confirmed on this computer. */
+export const REMOTE_REVIEW_MAX_BYTES = 4096
+
+/** Every argument in full. The card already names the workspace and the task. */
+const reviewDetail = (a: ActionRecord): string => Object.entries(a.args).filter(([key]) => key !== 'workspace_id' && key !== 'task_id')
+  .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`).join('\n')
+
 export function goalInput(args: JsonObject): string {
   const objective = strArg(args, 'objective') ?? ''
   const lines = (Array.isArray(args.criteria) ? args.criteria : []).flatMap(i => typeof i === 'object' && i !== null && !Array.isArray(i) && typeof (i as Record<string, unknown>).description === 'string' ? [`- ${(i as Record<string, unknown>).description}`] : [])
   const text = lines.length === 0 ? objective : `${objective}\n\nDone when:\n${lines.join('\n')}`
   return text.length <= 4000 ? text : text.slice(0, 4000)
 }
+
+/** Masks before cutting: a key cut in half is no longer recognizable. The full request stays in the action's arguments. */
+const maskedClip = (text: string, max: number): string => flatClip(redactCredentials(text), max)
 
 const SUMMARIZERS: Readonly<Record<ActionTool, (args: JsonObject, task: string, text: string) => string>> = {
   'risk.execute': args => `Owner confirmation required for this exact risky action: ${canonicalJson(args)}`,
@@ -718,20 +802,20 @@ const SUMMARIZERS: Readonly<Record<ActionTool, (args: JsonObject, task: string, 
   'task.steer': (_args, task, text) => `Steer ${task}: ${text}`,
   'task.stop': (args, task) => `Pause the goal and stop the current turn of ${task}${args.cascade === true ? ' and ask its agents to stop' : ''}.`,
   'agent.message': (args, task, text) => `Message agent ${flatClip(strArg(args, 'agent_id') ?? '', 60)} in ${task}: ${text}`,
-  'goal.set': (args, task) => `Set the goal of ${task}: ${flatClip(strArg(args, 'objective') ?? '', 160)}`,
+  'goal.set': (args, task) => `Set the goal of ${task}: ${maskedClip(strArg(args, 'objective') ?? '', 160)}`,
   'model.set': (args, task) => `Change the model of ${task} to ${flatClip(strArg(args, 'model') ?? '', 80)} (${flatClip(strArg(args, 'provider_profile') ?? '', 60)}), for this task only.`,
   'workspace.write': args => `Write workspace file ${flatClip(strArg(args, 'path') ?? '', 120)}`,
   'workspace.edit': args => `Edit workspace file ${flatClip(strArg(args, 'path') ?? '', 120)}`,
   'workspace.run': args => {
     const cwd = strArg(args, 'cwd'), suffix = cwd ? ` in ${flatClip(cwd, 40)}` : '', script = strArg(args, 'script')
-    if (script !== undefined) return `Run workspace script${suffix}: ${flatClip(script, 140)}`
+    if (script !== undefined) return `Run workspace script${suffix}: ${maskedClip(script, 140)}`
     const cmd = flatClip(strArg(args, 'command') ?? '', 40), argv = Array.isArray(args.args) ? args.args.filter((i): i is string => typeof i === 'string').join(' ') : ''
-    return `Run workspace command${suffix}: ${flatClip(argv ? `${cmd} ${argv}` : cmd, 140)}`
+    return `Run workspace command${suffix}: ${maskedClip(argv ? `${cmd} ${argv}` : cmd, 140)}`
   },
-  'swarm.launch': args => `Launch swarm worker "${flatClip(strArg(args, 'name') ?? '', 24)}": ${flatClip(strArg(args, 'brief') ?? '', 120)}`,
-  'swarm.post': args => `Post to swarm board${strArg(args, 'channel') ? ` (#${flatClip(strArg(args, 'channel')!, 32)})` : ''}: ${flatClip(strArg(args, 'text') ?? '', 140)}`,
+  'swarm.launch': args => `Launch swarm worker "${flatClip(strArg(args, 'name') ?? '', 24)}": ${maskedClip(strArg(args, 'brief') ?? '', 120)}`,
+  'swarm.post': args => `Post to swarm board${strArg(args, 'channel') ? ` (#${flatClip(strArg(args, 'channel')!, 32)})` : ''}: ${maskedClip(strArg(args, 'text') ?? '', 140)}`,
 }
 const summarize = (tool: ActionTool, args: JsonObject, title: string | undefined): string =>
-  SUMMARIZERS[tool](args, title === undefined ? 'the task' : `“${flatClip(title, 60)}”`, flatClip(strArg(args, 'text') ?? '', 160))
+  SUMMARIZERS[tool](args, title === undefined ? 'the task' : `“${maskedClip(title, 60)}”`, maskedClip(strArg(args, 'text') ?? '', 160))
 
 export type { SupervisorEventType }

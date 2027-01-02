@@ -48,7 +48,7 @@ export function parseStoredHub(raw: string): StoredHub | undefined {
     ...(tailscaleOrigin === undefined ? {} : { tailscaleOrigin }),
   }
   if (value.mode === 'local') {
-    return value.target !== undefined && value.target !== null ? undefined : { mode: 'local', target: null, ...common }
+    return value.target !== undefined && value.target !== null ? undefined : { mode: 'local', target: null, ...common, ...(value.local_stopped === true ? { localStopped: true } : {}) }
   }
   if (value.mode !== undefined && value.mode !== 'remote') return undefined
   const target = checkHubTarget(value.target)
@@ -74,6 +74,7 @@ export function createHubStorage(directory: string, box: SecretBox): HubCockpitS
         fingerprint: value.fingerprint, hub_version: value.hubVersion, linked_machine_id: value.linkedMachineId,
         ...(value.relayOrigin === undefined ? {} : { relay_origin: value.relayOrigin }),
         ...(value.tailscaleOrigin === undefined ? {} : { tailscale_origin: value.tailscaleOrigin }),
+        ...(value.localStopped === true ? { local_stopped: true } : {}),
       }, null, 2)
       writeAtomicSync(settingsPath, serialized, { fileMode: 0o600, tag: HUB_TAG, cacheValue: { ...value } })
     },

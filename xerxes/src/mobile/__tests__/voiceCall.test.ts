@@ -7,9 +7,7 @@ import { prepareCallSpeech } from '../../client/callSpeech.js'
 import { parseSupervisorMessage } from '../../client/hubParsers.js'
 import { VOICE_MODELS, tierDownloadBytes, voiceModelFileUrlPath, type VoiceModelTier } from '../../client/voiceModelManifest.js'
 import { fetchDecision } from '../pwa/swCore.js'
-import { CALL_DIDNT_CATCH, SPEECH_RESTART_LOADING_DELAY_MS } from '../voice/call/engine.js'
 import { CALL_SAMPLE_RATE, CallResampler, VadFrames, VadSegmenter, callFetchUrl, chooseCallTier, createCallFetch, fetchCallModelsStatus, matchCallReply, waitForCallReply, type CallReply } from '../voice/call/logic.js'
-import type { CallTranscriptionRecovery } from '../voice/call/protocol.js'
 import { callFrame as frame, drainMicrotasks, makeCallRig } from './support/mobileHarness.js'
 
 const settle = () => drainMicrotasks(12)
@@ -48,7 +46,7 @@ describe('on-phone audio logic', () => {
     let ended: ReturnType<VadSegmenter['push']> | undefined; for (let i = 0; i < 22; i++) { const s = vad.push(frame(), 0, false); if (s.utterance) ended = s }
     expect(ended?.offsets).toEqual({ startSample: 3200, endSample: 3200 + 5 * 512, preRollSamples: 3200 })
   })
-  it('needs 250 ms to start an utterance while XERXES speaks, so its own echo blips do not', () => {
+  it('needs 250 ms to start an utterance while Xerxes speaks, so its own echo blips do not', () => {
     const vad = new VadSegmenter(); for (let i = 0; i < 7; i++) expect(vad.push(frame(), 0.6, true).hearing).toBe(false); expect(vad.push(frame(), 0.6, true).hearing).toBe(true)
   })
   it('caps an utterance at exactly 30 seconds and resets', () => {
@@ -113,7 +111,7 @@ describe('same-origin model policy', () => {
 
 describe('supervisor reply identity', () => {
   it('preserves causal and thread IDs from the wire', () => { expect(parseSupervisorMessage({ id: 'reply', text: 'Hi', role: 'xerxes', thread_id: 'shared', causal_message_id: 'submit', origin: 'wake' })).toMatchObject({ threadId: 'shared', causalMessageId: 'submit', origin: 'wake' }) })
-  it('ignores history, other threads, other causal IDs and non-XERXES messages; falls back for older Hubs', () => {
+  it('ignores history, other threads, other causal IDs and non-Xerxes messages; falls back for older Hubs', () => {
     const baseline = new Set(['old']), msgs: CallReply[] = [{ id: 'old', role: 'xerxes', text: '' }, { id: 'user', role: 'user', text: '' }, { id: 'other', role: 'xerxes', text: '', causalMessageId: 'other' }, { id: 'private', role: 'xerxes', text: '', threadId: 'autopilot' }, { id: 'wake', role: 'xerxes', text: 'Autopilot woke', origin: 'wake' }, { id: 'causal-wake', role: 'xerxes', text: 'Watch woke', causalMessageId: 'submit', origin: 'wake' }, { id: 'right', role: 'xerxes', text: 'yes', causalMessageId: 'submit', threadId: 'shared' }]
     expect([matchCallReply(msgs, baseline, 'submit', 'shared')?.id, matchCallReply([{ id: 'new', role: 'xerxes', text: 'legacy' }], baseline, 'submit')?.text]).toEqual(['right', 'legacy'])
   })
@@ -142,35 +140,16 @@ describe('call lifecycle with injected fake models (no downloads)', () => {
     f.engine.hangup(); expect(f.close).toHaveBeenCalledOnce(); expect(f.model.dispose).toHaveBeenCalledOnce(); expect(f.output.close).toHaveBeenCalledOnce()
     expect([f.playbackSignal()?.aborted, f.engine.getSnapshot().phase]).toEqual([true, 'idle'])
   })
-  it('drops an utterance after a fast speech-runtime recovery, stays loaded/listening, and transcribes/speaks the next one', async () => {
-    vi.useFakeTimers(); const f = await startRig('standard', true), phases: string[] = []; f.engine.subscribe(() => phases.push(f.engine.getSnapshot().phase))
-    vi.mocked(f.model.transcribe).mockImplementationOnce(async (_s, _a, r) => { r?.restarting(); return null }); await f.utterance()
-    expect(f.engine.getSnapshot()).toMatchObject({ phase: 'listening', notice: CALL_DIDNT_CATCH }); expect(phases).not.toContain('loading')
-    expect(f.engine.getSnapshot().debugCapture?.transcript).toBe(''); expect(f.reply).not.toHaveBeenCalled(); expect(f.close).not.toHaveBeenCalled(); expect(f.model.dispose).not.toHaveBeenCalled()
-    await f.utterance(); expect(f.engine.getSnapshot()).toMatchObject({ phase: 'speaking', heard: 'What needs me?', notice: '' })
-    expect(f.reply).toHaveBeenCalledOnce(); expect(f.model.synthesize).toHaveBeenCalledTimes(2); expect(f.output.play).toHaveBeenCalledOnce(); f.engine.hangup(); expect(vi.getTimerCount()).toBe(0)
-  })
-  it('shows restart loading/progress only after 750 ms, then resumes listening without reopening the mic', async () => {
-    vi.useFakeTimers(); const f = await startRig(); let complete = (_t: string | null) => {}, cb: CallTranscriptionRecovery | undefined
-    vi.mocked(f.model.transcribe).mockImplementationOnce((_s, _a, r) => { cb = r; r?.restarting(); return new Promise<string | null>(res => { complete = res }) })
-    await f.utterance(); expect(f.engine.getSnapshot()).toMatchObject({ phase: 'transcribing', notice: "Didn't catch that — restoring speech…" })
-    cb?.progress({ loaded: 100, total: 200 }); await vi.advanceTimersByTimeAsync(SPEECH_RESTART_LOADING_DELAY_MS - 1); expect(f.engine.getSnapshot().phase).toBe('transcribing')
-    await vi.advanceTimersByTimeAsync(1); expect(f.engine.getSnapshot()).toMatchObject({ phase: 'loading', progress: { loaded: 100, total: 200 } })
-    cb?.progress({ loaded: 180, total: 200 }); expect(f.engine.getSnapshot().progress?.loaded).toBe(180)
-    complete(null); await settle(); expect(f.engine.getSnapshot()).toMatchObject({ phase: 'listening', notice: CALL_DIDNT_CATCH })
-    cb?.restarting(); cb?.progress({ loaded: 0, total: 200 }); await vi.advanceTimersByTimeAsync(1000)
-    expect(f.engine.getSnapshot().phase).toBe('listening'); expect(f.close).not.toHaveBeenCalled(); f.engine.hangup(); expect(vi.getTimerCount()).toBe(0)
-  })
-  it('hang-up during a speech restart cancels the delayed UI and ignores late progress/completion', async () => {
-    vi.useFakeTimers(); const f = await startRig(); let complete = (_t: string | null) => {}, cb: CallTranscriptionRecovery | undefined, sig: AbortSignal | undefined
-    vi.mocked(f.model.transcribe).mockImplementationOnce((_s, a, r) => { sig = a; cb = r; r?.restarting(); return new Promise<string | null>(res => { complete = res }) })
+  it('hang-up during recognition cancels it and ignores text that arrives late', async () => {
+    vi.useFakeTimers(); const f = await startRig(); let complete = (_t: string) => {}, sig: AbortSignal | undefined
+    vi.mocked(f.model.transcribe).mockImplementationOnce((_s, a) => { sig = a; return new Promise<string>(res => { complete = res }) })
     await f.utterance(); f.engine.hangup(); expect([sig?.aborted, vi.getTimerCount()]).toEqual([true, 0])
-    cb?.restarting(); cb?.progress({ loaded: 1, total: 1 }); complete('A late transcript must not be sent.'); await settle(); await vi.advanceTimersByTimeAsync(1000)
+    complete('A late transcript must not be sent.'); await settle(); await vi.advanceTimersByTimeAsync(1000)
     expect(f.engine.getSnapshot().phase).toBe('idle'); expect(f.reply).not.toHaveBeenCalled(); expect(f.close).toHaveBeenCalledOnce(); expect(f.model.dispose).toHaveBeenCalledOnce()
   })
-  it('ends the call and preserves a clear Light-mode error when the restart budget is exhausted', async () => {
-    const f = await startRig(); vi.mocked(f.model.transcribe).mockRejectedValueOnce(new Error('Speech recognition needed 3 restarts within 60 seconds. End this call and choose Light mode.'))
-    await f.utterance(); expect(f.engine.getSnapshot()).toMatchObject({ phase: 'error', error: expect.stringContaining('choose Light mode') })
+  it('ends the call and shows the reason when recognition fails for good', async () => {
+    const f = await startRig(); vi.mocked(f.model.transcribe).mockRejectedValueOnce(new Error('Speech recognition is broken.'))
+    await f.utterance(); expect(f.engine.getSnapshot()).toMatchObject({ phase: 'error', error: 'Speech recognition is broken.' })
     expect(f.close).toHaveBeenCalledOnce(); expect(f.model.dispose).toHaveBeenCalledOnce(); expect(f.output.close).toHaveBeenCalledOnce(); expect(f.reply).not.toHaveBeenCalled()
   })
   it('does not retain debug audio by default', async () => { const f = await startRig('light'); await f.utterance(); expect(f.engine.getSnapshot().debugCapture).toBeUndefined(); f.engine.hangup() })

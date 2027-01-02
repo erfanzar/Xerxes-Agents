@@ -13,8 +13,10 @@ const START_HEADING = '# Session start\n- Date: '
 const START_DATE_RE = /(?:^|\n)# Session start\n- Date: ([^\n]+)/
 const DATE_CHANGE_RE = /(?:^|\n)Today's date is now ([^\n]+)\.(?=\n|$)/
 
-export const sessionStartText = (date: string, git = ''): string =>
-  [`${START_HEADING}${date}`, ...(git ? ['', '# Git (snapshot taken with this message; it does not update as you work)', git] : [])].join('\n')
+export const sessionStartText = (date: string, git = '', scratch = ''): string =>
+  [`${START_HEADING}${date}`,
+    ...(scratch ? [`- Scratch folder: ${scratch} (private to this chat, deleted after a week without use). Have commands save temporary files here, not in the project or the system temp folder; ReadFile and ViewImage can read them.`] : []),
+    ...(git ? ['', '# Git (snapshot taken with this message; it does not update as you work)', git] : [])].join('\n')
 export const dateChangeText = (date: string): string => `Today's date is now ${date}.`
 
 function leadingContext(message: ChatMessage): string {
@@ -38,8 +40,8 @@ export function toldDate(messages: readonly ChatMessage[]): string | undefined {
 }
 
 /** `text` with the start snapshot when the transcript has none, or with a note when the day has changed since. */
-export function withSessionStart(text: string, messages: readonly ChatMessage[], date: string, git = ''): string {
+export function withSessionStart(text: string, messages: readonly ChatMessage[], date: string, git = '', scratch = ''): string {
   const started = hasSessionStart(messages)
   if (started && toldDate(messages) === date) return text
-  return `${renderTurnContext([{ name: 'session_start', text: started ? dateChangeText(date) : sessionStartText(date, git) }])}\n\n${text}`
+  return `${renderTurnContext([{ name: 'session_start', text: started ? dateChangeText(date) : sessionStartText(date, git, scratch) }])}\n\n${text}`
 }

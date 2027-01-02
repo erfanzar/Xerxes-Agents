@@ -129,6 +129,10 @@ describe('usage merge', () => {
     const report = { models: [{ model: 'm', calls: 2, input_tokens: 10, output_tokens: 5 }] }
     expect(usageFromResult({ reports: [{ runtime_id: 'r1', report }, { runtime_id: 'r1', report }] }).models?.[0]?.calls).toBe(2)
   })
+  it('reads plan limits and the start date beside the by_model rows, counting a shared plan once', () => {
+    const report = usageFromResult({ by_model: [{ model: 'm', calls: 1, input_tokens: 5, output_tokens: 1, cache_read_tokens: 7 }], models_since: 1_000, profiles: [profile(100), profile(200)] })
+    expect(report).toMatchObject({ modelsSince: 1_000, profiles: [{ plan: 'Max', fetchedAt: 200 }], models: [{ cacheRead: 7 }] }); expect(report.profiles).toHaveLength(1)
+  })
   it('reads the Hub by_model rows and keeps plan-paid cost labelled', () => {
     expect(usageFromResult({ by_model: [{ model: 'm', calls: 1, input_tokens: 5, output_tokens: 1, cost_usd: 2, cost_basis: 'subscription' }] }).models?.[0]).toMatchObject({ costBasis: 'subscription', costUsd: 2 })
   })

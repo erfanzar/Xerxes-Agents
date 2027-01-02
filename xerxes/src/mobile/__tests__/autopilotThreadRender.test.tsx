@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { parseAutopilotRow } from '../../client/hubParsers.js'
 import type { AutopilotThreadState, HubState } from '../../client/hubStore.js'
 import type { AutopilotRow } from '../../client/hubTypes.js'
-import { AutopilotSheet } from '../components/AutopilotSheet.js'
+import { AutopilotEditor } from '../components/AutopilotSheet.js'
 import { AutopilotThreadBody } from '../components/XerxesTab.js'
 import { ServicesProvider } from '../context.js'
 import { liveState, withSupervisorConfig } from './helpers.js'
@@ -25,7 +25,7 @@ const state = (opts: { canEdit?: boolean; rows?: AutopilotRow[]; thread?: Partia
 describe('Xerxes tab Autopilot thread', () => {
   it('shows the owner a thread switch with the pending-card badge', () => {
     const html = plain(render(state(), '/xerxes'))
-    expect(html).toContain('Autopilot thread'); expect(html).toContain('aria-label="1 waiting for you"')
+    expect(html).toContain('aria-label="Autopilot thread, 1 waiting for you"')
   })
   it('never shows a non-owner the switch or the badge', () => {
     const html = plain(render(state({ canEdit: false }), '/xerxes'))
@@ -36,18 +36,18 @@ describe('Xerxes tab Autopilot thread', () => {
   })
   it('the thread body keeps Confirm/Cancel on pending cards and renders auto cards as done', () => {
     const html = renderEl(<ServicesProvider services={makeServices(state({ thread: { messages: [{ id: 'm1', role: 'system', text: 'Autopilot: woke for a question.', at: '2026-10-21T11:00:00.000Z', source: 'text' }] } }), '/xerxes')}><AutopilotThreadBody /></ServicesProvider>)
-    for (const s of ['Autopilot: woke for a question.', 'XERXES proposes: task.start', '>Confirm<', '>Cancel<', 'XERXES did: task.steer']) expect(html).toContain(s)
+    for (const s of ['Autopilot: woke for a question.', 'Xerxes proposes: task.start', '>Confirm<', '>Cancel<', 'Xerxes did: task.steer']) expect(html).toContain(s)
     expect(html).not.toContain('Done automatically on behalf of Ann.'); expect(html.match(/>Confirm</g)).toHaveLength(1)
   })
 })
 
-describe('Autopilot sheet expiry', () => {
-  const sheet = (rows: AutopilotRow[]) => renderEl(<ServicesProvider services={makeServices(state({ rows }), '/xerxes')}><AutopilotSheet onClose={() => undefined} /></ServicesProvider>)
+describe('Autopilot editor expiry', () => {
+  const sheet = (r: AutopilotRow) => renderEl(<ServicesProvider services={makeServices(state({ rows: [r] }), '/autopilot')}><AutopilotEditor row={r} label={r.label} onClose={() => undefined} /></ServicesProvider>)
   it('offers "Keep current expiry" for a live expiry', () => {
-    const html = sheet([row()]); expect(html).toContain('>Keep current expiry<'); expect(html).not.toContain('The previous expiry has passed')
+    const html = sheet(row()); expect(html).toContain('>Keep current expiry<'); expect(html).not.toContain('The previous expiry has passed')
   })
   it('does not offer it once the expiry has passed, and says to choose a new one', () => {
-    const html = sheet([row({ expires_at: '2020-01-01T00:00:00.000Z', active: false })])
+    const html = sheet(row({ expires_at: '2020-01-01T00:00:00.000Z', active: false }))
     expect(html).not.toContain('>Keep current expiry<'); expect(html).toContain('The previous expiry has passed'); expect(html).toContain('>No expiry<')
   })
 })

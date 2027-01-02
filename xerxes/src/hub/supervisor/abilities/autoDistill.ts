@@ -41,9 +41,13 @@ const RULES: readonly [DistilledMemoryKind, RegExp][] = [
   ['playbook', /^(?:our\s+(?:deploy|release|review|testing|incident|rollback)\s+(?:playbook|process|workflow|policy)\s+is(?:\s+to)?)\s+(.+)$/i],
   ['preference', /^(?:my preference is(?:\s+to|\s+that)?|i(?:'d|\s+would)?\s+prefer(?:\s+to|\s+that)?|i\s+prefer(?:\s+to|\s+that)?)\s+(.+)$/i],
   ['preference', /^prefer\s+([^.!?\n]{2,140})\s+over\s+([^.!?\n]{2,140})[.!]*$/i],
-  ['preference', /^(?:always|never|don't ever|do not ever)\s+(.+)$/i],
+  // A standing rule names an action and its object. "Never mind" and "always something" are just talk.
+  ['preference', /^(?:always|never|don't ever|do not ever)\s+(?!(?:mind|again|ever|happen(?:s|ed)?|heard|knew|known|seen|saw|said|thought)\b)(\S+\s+\S.*)$/i],
   ['fact', /^(?:remember that|remember:|keep in mind(?:\s+that)?|note that|don't forget(?:\s+that)?|do not forget(?:\s+that)?)\s+(.+)$/i],
 ]
+// Going somewhere with no date is usually passing talk, or a sentence that dictation misheard.
+const TRIP = /^i(?:'m| am) (?:going|visiting|travel[l]?ing)\b/i
+const DATED = /\b(?:next|every|january|february|march|april|may|june|july|august|september|october|november|december|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|spring|summer|autumn|fall|winter|weekends?|\d{1,4}(?:st|nd|rd|th)?)\b/i
 const TAG_RULES: readonly [string, RegExp][] = [
   ['bun', /\bbun\b/i], ['testing', /\b(?:test|tests|vitest|verify|ci|coverage)\b/i],
   ['git', /\b(?:git|commit|branch|rebase|merge|pr|pull request|push)\b/i],
@@ -66,6 +70,7 @@ export function extractMemoryCandidates(userText: string, _assistantText?: strin
     if (raw.endsWith('?') || profileTextProblem(raw, sensitiveMemory)) continue
     const stripped = raw.replace(FILLER_RE, '').replace(/^(?:actually|correction|update)[:,]\s*/i, '').replace(/[‘’]/g, "'").trim()
     if (stripped.length < 8 || stripped.length > AUTO_NOTE_CHARS || /\b(?:for (?:now|this (?:turn|request|chat|task|answer))|hypothetically|pretend|maybe|as an example|just this once|temporarily|if i|i might|used to|right now|at the moment|tonight|this (?:morning|afternoon|evening)|in a (?:bit|minute|sec(?:ond)?))\b/i.test(stripped)) continue
+    if (TRIP.test(stripped) && !DATED.test(stripped)) continue
     let kind: DistilledMemoryKind | undefined
     for (const [k, re] of RULES) {
       const m = re.exec(stripped)

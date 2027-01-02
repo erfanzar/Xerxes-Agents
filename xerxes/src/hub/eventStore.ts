@@ -52,6 +52,8 @@ interface PruneResult {
 
 const DEFAULT_RETENTION = { maxBytes: 256 * 1024 * 1024, maxAgeMs: 7 * 24 * 60 * 60 * 1000 }
 const RETENTION_LOW_WATER = 0.9, TAIL_CAP = 2048, TAIL_TRIM_BATCH = 256, TAIL_MAX_JSON_BYTES = 65_536, CURSOR_OVERHEAD_BYTES = 12
+/** Earlier versions copied the owner's private chat into this log. Those rows are never returned, and expire with the rest. */
+const NOT_PRIVATE_CHAT = " AND type <> 'superagent_event'"
 const STUB_ID_FIELDS = ['id', 'request_id', 'tool_call_id', 'session_id', 'job_id', 'event_type'] as const
 const STUB_REQUEST_TYPES: ReadonlySet<string> = new Set(['approval_request', 'permission_request', 'question_request'])
 
@@ -308,7 +310,7 @@ export class HubEventStore {
       if (workspaceIds.length !== 0 && sessionIds?.length !== 0) {
         const wsSql = workspaceIds.map(() => '?').join(','), sessSql = sessionIds === undefined ? '' : ` AND session_id IN (${sessionIds.map(() => '?').join(',')})`
         const stmt = this.db.prepare<Omit<EventRow, 'payload' | 'actor'>, (string | number)[]>(
-          `SELECT sequence, event_id, workspace_id, session_id, type, occurred_at, bytes FROM events INDEXED BY events_workspace_session_metadata WHERE sequence < ? AND workspace_id IN (${wsSql})${sessSql} ORDER BY sequence DESC LIMIT ?`,
+          `SELECT sequence, event_id, workspace_id, session_id, type, occurred_at, bytes FROM events INDEXED BY events_workspace_session_metadata WHERE sequence < ? AND workspace_id IN (${wsSql})${sessSql}${NOT_PRIVATE_CHAT} ORDER BY sequence DESC LIMIT ?`,
         )
         try {
           for (const meta of stmt.iterate(position, ...workspaceIds, ...(sessionIds ?? []), limit + 1)) {
@@ -368,7 +370,7 @@ export class HubEventStore {
     if (stmt !== undefined) return stmt
     const wsSql = Array.from({ length: wsCount }, () => '?').join(',')
     const sessSql = sessCount < 0 ? '' : ` AND session_id IN (${Array.from({ length: sessCount }, () => '?').join(',')})`
-    stmt = this.db.query<EventRow, (string | number)[]>(`SELECT * FROM events WHERE sequence > ? AND sequence <= ? AND workspace_id IN (${wsSql})${sessSql} ORDER BY sequence LIMIT ?`)
+    stmt = this.db.query<EventRow, (string | number)[]>(`SELECT * FROM events WHERE sequence > ? AND sequence <= ? AND workspace_id IN (${wsSql})${sessSql}${NOT_PRIVATE_CHAT} ORDER BY sequence LIMIT ?`)
     if (this.readStmtCache.size >= 32) this.readStmtCache.delete(this.readStmtCache.keys().next().value!)
     this.readStmtCache.set(key, stmt); return stmt
   }

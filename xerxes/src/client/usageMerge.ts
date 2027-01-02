@@ -55,7 +55,11 @@ export function usageExtrasFromResult(result: Readonly<Record<string, unknown>>)
 }
 
 export function usageFromResult(result: Readonly<Record<string, unknown>>): UsageReportView {
-  if (Array.isArray(result.by_model)) return parseUsageReport({ models: result.by_model, fetched_at: Date.now() })
+  if (Array.isArray(result.by_model)) {
+    const report = parseUsageReport({ models: result.by_model, models_since: result.models_since, profiles: result.profiles, fetched_at: Date.now() })
+    // Several machines can report the same plan. The model rows are already added up by the Hub.
+    return { ...report, profiles: mergeUsageReports([{ fetchedAt: report.fetchedAt, profiles: report.profiles }]).profiles }
+  }
   if (Array.isArray(result.reports)) {
     const seen = new Set<string>(), reports: UsageReportView[] = []
     for (const raw of arr(result.reports)) {

@@ -67,7 +67,7 @@ describe('invites', () => {
 })
 
 describe('grants', () => {
-  const addAgent = (h: Awaited<ReturnType<typeof makeHarness>>): string => (raw(h).run('INSERT INTO hub_users (id, kind, display_name, is_owner, created_at) VALUES (?, ?, ?, ?, ?)', ['agt_xerxes', 'agent', 'XERXES', 0, h.clock.now()]), 'agt_xerxes')
+  const addAgent = (h: Awaited<ReturnType<typeof makeHarness>>): string => (raw(h).run('INSERT INTO hub_users (id, kind, display_name, is_owner, created_at) VALUES (?, ?, ?, ?, ?)', ['agt_xerxes', 'agent', 'Xerxes', 0, h.clock.now()]), 'agt_xerxes')
   test('replace and add; records are validated with parseGrant', async () => {
     const h = await makeHarness(), guest = await inviteUser(h, { workspaceId: 'w1', role: 'viewer' })
     h.admin.updateGrants({ principalId: guest.userId, grants: [workspaceGrant(guest.userId, 'w2', 'steer')] }); expect(h.admin.listGrants(guest.userId).map(g => g.resource)).toEqual([{ type: 'workspace', workspaceId: 'w2' }])
@@ -90,7 +90,7 @@ describe('grants', () => {
     expect(h.admin.listGrants(agent)).toEqual([])
     h.admin.updateGrants({ principalId: agent, grants: [workspaceGrant(agent, 'w1', 'steer'), { principalId: agent, effect: 'deny', resource: { type: 'workspace', workspaceId: 'w2' }, scopes: ['permission.respond'] }] })
     expect(h.admin.listGrants(agent)).toHaveLength(2)
-    const principal = { kind: 'agent', id: agent, displayName: 'XERXES' } as const
+    const principal = { kind: 'agent', id: agent, displayName: 'Xerxes' } as const
     expect(hasScope(principal, h.admin.listGrants(agent), { workspaceId: 'w1' }, 'permission.respond')).toBe(false); expect(hasScope(principal, h.admin.listGrants(agent), { workspaceId: 'w1' }, 'session.steer')).toBe(true)
   })
   test('question.delegated can never be stored in a grant, for agents or people; it only comes from the Autopilot overlay', async () => {

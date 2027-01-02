@@ -19,7 +19,7 @@ import { makeWorld } from './hubSupervisorHarness.js'
 const LIVE: ActionTurnInfo = { privateOwnerMessage: true, othersInContext: false }
 /** The owner's own spoken message in their private thread: the runner marks it live and also attaches `voice`. */
 const SPOKEN: ActionTurnInfo = { ...LIVE, voice: { signal: new AbortController().signal } }
-/** A real 1x1 PNG, so the native session accepts the capture and the test proves XERXES drops valid pixels. */
+/** A real 1x1 PNG, so the native session accepts the capture and the test proves Xerxes drops valid pixels. */
 const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
 const dirs: string[] = []
 afterEach(async () => { disposeAll(); for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }) })
@@ -79,7 +79,7 @@ const autoRecord = (operation: string, target: string): ActionRecord => ({
   state: 'confirming', createdAt: 0, expiresAt: 1, updatedAt: 0, auto: true,
 })
 
-describe('XERXES computer use (mocked native port)', () => {
+describe('Xerxes computer use (mocked native port)', () => {
   test.each(['missing name', 'bundle', 'helper', 'other app', 'no proof', 'wrong window', 'duplicate', 'renamed'] as const)('computer:Discord observe via Cua: %s', async variant => {
     const calls: string[] = []
     const discord = { name: variant === 'renamed' ? 'Discord Canary' : 'Discord', bundle_id: 'com.hnc.Discord', pid: 7, active: false }
@@ -157,7 +157,7 @@ describe('XERXES computer use (mocked native port)', () => {
 
   test('off by default: no card while the owner switch is off, and the consent file is owner-only', async () => {
     const s = await setup({ enabled: false })
-    await expect(s.propose({ action: 'observe' })).rejects.toThrow(/Screen control for XERXES is off.*Superagent.*Controls.*Safety/)
+    await expect(s.propose({ action: 'observe' })).rejects.toThrow(/Screen control for Xerxes is off.*Superagent.*Controls.*Safety/)
     expect(s.consent.read()).toEqual({ enabled: false, autonomous: false, epoch: 0, updatedAt: 0 })
     s.consent.set(true)
     expect(((await stat(join(s.dir, 'superagent-computer-use.json'))).mode & 0o777).toString(8)).toBe('600')

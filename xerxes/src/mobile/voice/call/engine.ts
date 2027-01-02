@@ -3,18 +3,17 @@
 
 import { prepareCallSpeech } from '../../../client/callSpeech.js'
 import { conversationalOnly, voiceIntent } from '../../../client/voiceIntent.js'
-import { tierDownloadBytes, type VoiceModelTier } from '../../../client/voiceModelManifest.js'
+import type { VoiceModelTier } from '../../../client/voiceModelManifest.js'
 import type { CaptureInterruption, LiveCapture, LiveCaptureDeps } from '../liveCapture.js'
 import { createDebugCapture, type CallDebugCapture } from './debugCapture.js'
 import { PlaybackGuard } from './echo.js'
 import { CALL_SAMPLE_RATE, VAD_FRAME_SAMPLES, CallResampler, CallSendError, VadFrames, VadSegmenter, linkAbort, rmsLevel, type CallReply, type VadStep, type VadUtteranceOffsets } from './logic.js'
-import { CallStepError, type CallAudio, type CallModels, type CallProgress } from './protocol.js'
+import { CallLanguageError, CallStepError, type CallAudio, type CallModels, type CallProgress } from './protocol.js'
 
-export const VAD_RESPONSE_TIMEOUT_MS = 10_000, SPEECH_RESTART_LOADING_DELAY_MS = 750, FIRST_SPEECH_CHARS = 120
+export const VAD_RESPONSE_TIMEOUT_MS = 10_000, FIRST_SPEECH_CHARS = 120
 export const AUDIO_PAUSE_LIMIT_MS = 8000, AUDIO_REOPEN_LIMIT = 2, PLAYBACK_GRACE_MS = 4000, SPEAK_MIN_MS = 8000, SPEAK_MS_PER_CHAR = 120
 export const TRANSCRIBE_DEADLINE_MS = 75_000, SYNTH_DEADLINE_MS = 60_000, RESEND_DELAY_MS = 3000
-export const CALL_STILL_WORKING = "XERXES is still working; I'll read the reply when it arrives."
-export const CALL_DIDNT_CATCH = "Didn't catch that — say it again."
+export const CALL_STILL_WORKING = "Xerxes is still working; I'll read the reply when it arrives."
 export const CALL_RECONNECTING = 'Reconnecting to the Hub… the call stays open.'
 export const CALL_WAITING_FOR_HUB = "Not connected to the Hub. I'll send that as soon as it is back."
 export const CALL_RESENDING = 'Could not reach the Hub. Trying that again…'
@@ -23,14 +22,14 @@ export const CALL_AUDIO_RESTORING = 'Restoring the microphone…'
 export const CALL_AUDIO_LOST = 'The microphone stopped (a phone call, Siri or another app took it). Tap Restart voice to call again.'
 export const CALL_AUDIO_STALLED = 'Call audio stalled, so the rest of that reply was not spoken. It is in the thread.'
 export const CALL_TRANSCRIBE_STALLED = 'Speech recognition took too long. Say that again.'
-export const CALL_SYNTH_STALLED = 'XERXES’s voice took too long, so that reply was not spoken. It is in the thread.'
+export const CALL_SYNTH_STALLED = 'Xerxes’s voice took too long, so that reply was not spoken. It is in the thread.'
 export const CALL_ENDED_HIDDEN = 'Call ended after the app was hidden for 60 seconds.'
 
 export type CallPhase = 'idle' | 'loading' | 'listening' | 'hearing' | 'transcribing' | 'thinking' | 'speaking' | 'error'
 export interface CallSnapshot {
   readonly phase: CallPhase; readonly tier: VoiceModelTier; readonly muted: boolean; readonly heard: string; readonly reply: string
   readonly notice?: string; readonly error?: string; readonly endReason?: string | undefined; readonly textOnly?: boolean
-  readonly progress?: CallProgress; readonly restoring?: boolean; readonly inputLevel?: number; readonly outputLevel?: number
+  readonly progress?: CallProgress; readonly inputLevel?: number; readonly outputLevel?: number
   readonly spokenSentence?: string; readonly debugCapture?: CallDebugCapture | undefined
 }
 export interface CallOutput {
@@ -76,16 +75,12 @@ const STREAM_PAUSE_FRAMES = 30, REPEAT_WAIT_MS = 12_000
 export const STREAM_PAUSE_SECONDS = STREAM_PAUSE_FRAMES * VAD_FRAME_SAMPLES / CALL_SAMPLE_RATE, CONTINUATION_MS = 750
 export const STREAM_NOTICES = {
   slow: "Recognition is slow. I'm still recording.",
-  restarting: 'Speech recognition is restarting. Keep talking.',
   stopped: 'Speech recognition stopped. Close the orb and press Live voice to restart.',
   repeat: 'I missed that. Pause a second and repeat it.',
   resume: 'I kept the start. Pause a second and repeat the missed part.',
   discarded: 'I discarded the unfinished message. Nothing was sent.',
   microphone: 'The microphone changed. Please repeat your message.',
 } as const
-export class RecognitionStopped extends Error {
-  constructor() { super(STREAM_NOTICES.stopped) }
-}
 const unfinished = (text: string) => /(?:[,–—…]|\.{3}|\b(?:and|or|but|because|if|when|like|that|the|a|an|to|is|are|was|with|for|of|into|um|uh)[.?!]*)$/iu.test(text)
 
 type Clip = Extract<VadStep, { utterance: Float32Array }>
@@ -301,27 +296,21 @@ export class CallEngine {
   private async recognizeStream(turn: StreamTurn, models: CallModels, lifetime: AbortController): Promise<void> {
     while (turn.queue.length) {
       const clip = turn.queue[0]!
-      let text = ''
-      for (let attempt = 0; attempt < 2 && !text; attempt++) {
+      let text = '', language: string | undefined
+      for (let attempt = 0; attempt < 2 && !text && language === undefined; attempt++) {
         const slow = setTimeout(() => {
           if (this.streamTurn === turn) this.inputNotice(STREAM_NOTICES.slow)
         }, 5000)
         try {
-          // The worker can transfer its input buffer on a WASM restart.
-          // Retain the original until the retry has succeeded.
+          // Keep the original audio until the retry has succeeded.
           text = (await withDeadline(lifetime.signal, TRANSCRIBE_DEADLINE_MS, () => new CallStepError(CALL_TRANSCRIBE_STALLED),
-            signal => models.transcribe(clip.utterance.slice(), signal, {
-              restarting: () => {
-                clearTimeout(slow)
-                if (!signal.aborted && this.streamTurn === turn) this.inputNotice(STREAM_NOTICES.restarting)
-              },
-              progress: progress => { if (!signal.aborted && this.streamTurn === turn) this.update({ progress }) },
-            })))?.trim() ?? ''
+            signal => models.transcribe(clip.utterance.slice(), signal))).trim()
         } catch (error) {
           if (this.streamTurn !== turn) return
+          if (error instanceof CallLanguageError) language = error.message
           // A missed word or recoverable step can be repeated. A broken
-          // worker that also failed its retry cannot hear that repeat.
-          if (error instanceof RecognitionStopped || (attempt > 0 && !(error instanceof CallStepError))) {
+          // recognizer that also failed its retry cannot hear that repeat.
+          else if (attempt > 0 && !(error instanceof CallStepError)) {
             clearTimeout(slow)
             await this.stopRecognition(lifetime)
             return
@@ -329,7 +318,7 @@ export class CallEngine {
         } finally { clearTimeout(slow) }
         if (this.streamTurn !== turn) return
       }
-      if (!text) { this.requestRepeat(turn); return }
+      if (!text) { this.requestRepeat(turn, language); return }
       turn.text = joinTranscript(turn.text, text, turn.overlap)
       if (this.deps.stream && this.deps.conversational) {
         // A question mark alone is not enough: “Can you run the tests?”
@@ -345,20 +334,20 @@ export class CallEngine {
 
   private async stopRecognition(lifetime: AbortController): Promise<void> {
     // Drop unfinished input and release the microphone before playing the
-    // last cached notice. Keep output alive only until playback completes.
+    // last notice. Keep output alive only until playback completes.
     const capture = this.capture
     this.capture = undefined; capture?.close(); this.clearPause()
     this.stopPlayback(); this.resetInput()
     this.update({ muted: true, inputLevel: 0 })
     try { await this.say(STREAM_NOTICES.stopped, lifetime, true) }
     catch {
-      if (!lifetime.signal.aborted) this.fail(new RecognitionStopped())
+      if (!lifetime.signal.aborted) this.fail(new Error(STREAM_NOTICES.stopped))
       return
     }
     if (!lifetime.signal.aborted) this.hangup(STREAM_NOTICES.stopped)
   }
 
-  private requestRepeat(turn: StreamTurn): void {
+  private requestRepeat(turn: StreamTurn, reason?: string): void {
     // Nothing captured before the warning may fill the gap, including the
     // frame awaiting VAD. Keep the mic and detector running for the repeat.
     const quiet = this.vad.hasSpeech ? this.vad.quietFrames : STREAM_PAUSE_FRAMES
@@ -376,7 +365,7 @@ export class CallEngine {
       else this.drainAnnouncements()
     }, REPEAT_WAIT_MS)
     this.deps.stream?.failed('input')
-    this.inputNotice(turn.text ? STREAM_NOTICES.resume : STREAM_NOTICES.repeat)
+    this.inputNotice(reason ?? (turn.text ? STREAM_NOTICES.resume : STREAM_NOTICES.repeat))
   }
 
   private finishStreamTurn(): void {
@@ -549,31 +538,13 @@ export class CallEngine {
     this.transcription?.abort()
     const job = new AbortController(), unlink = linkAbort(lifetime.signal, job)
     this.transcription = job
-    let reloadTimer: ReturnType<typeof setTimeout> | undefined
-    let reloadProgress: CallProgress = { loaded: 0, total: tierDownloadBytes(this.snapshot.tier) }
-    const stopReload = (): void => { if (reloadTimer !== undefined) clearTimeout(reloadTimer); reloadTimer = undefined }
-    job.signal.addEventListener('abort', stopReload, { once: true })
     try {
       const debugEpoch = ++this.debugEpoch
       this.update({ phase: 'transcribing', debugCapture: this.keepDebugUtterance ? createDebugCapture(samples, offsets) : undefined })
-      const transcript = await withDeadline(job.signal, TRANSCRIBE_DEADLINE_MS, () => new CallStepError(CALL_TRANSCRIBE_STALLED), signal => models.transcribe(samples, signal, {
-        restarting: () => {
-          if (job.signal.aborted || this.transcription !== job) return
-          this.resetInput(); this.update({ notice: "Didn't catch that — restoring speech…", spokenSentence: '' }); stopReload()
-          reloadTimer = setTimeout(() => { if (!job.signal.aborted && this.transcription === job) this.update({ phase: 'loading', progress: reloadProgress, restoring: true }) }, SPEECH_RESTART_LOADING_DELAY_MS)
-        },
-        progress: progress => {
-          if (job.signal.aborted || this.transcription !== job) return
-          reloadProgress = progress
-          if (this.snapshot.phase === 'loading') this.update({ progress })
-        },
-      }))
-      stopReload()
-      if (this.snapshot.restoring) this.update({ restoring: false })
+      const transcript = await withDeadline(job.signal, TRANSCRIBE_DEADLINE_MS, () => new CallStepError(CALL_TRANSCRIBE_STALLED), signal => models.transcribe(samples, signal))
       if (job.signal.aborted) return
       if (this.transcription === job) this.transcription = undefined
-      if (debugEpoch === this.debugEpoch && this.snapshot.debugCapture) this.update({ debugCapture: { ...this.snapshot.debugCapture, transcript: transcript ?? '' } })
-      if (transcript === null) { this.settle(CALL_DIDNT_CATCH); return }
+      if (debugEpoch === this.debugEpoch && this.snapshot.debugCapture) this.update({ debugCapture: { ...this.snapshot.debugCapture, transcript } })
       const text = transcript.trim()
       if (!text) { this.settle(); return }
       this.supersede()
@@ -581,11 +552,10 @@ export class CallEngine {
     } catch (error) {
       if (!job.signal.aborted) {
         if (this.transcription === job) this.transcription = undefined
-        if (this.snapshot.restoring) this.update({ restoring: false })
         this.recover(error)
       }
     } finally {
-      stopReload(); job.signal.removeEventListener('abort', stopReload); unlink()
+      unlink()
       if (this.transcription === job) this.transcription = undefined
     }
   }

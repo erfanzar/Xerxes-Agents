@@ -5,12 +5,12 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { appendFile, mkdir, open, readdir, realpath, rename, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { splitLong } from '../client/personalizationRecall.js'
+import { rankTexts } from '../client/textRank.js'
 import { ValidationError } from '../core/errors.js'
 import { xerxesHome } from '../daemon/paths.js'
 import { scanContextContent } from '../security/promptScanner.js'
-import { MemoryItem } from './base.js'
 import { buildMemoryContextBlock, sanitizeMemoryContext } from './contextFencing.js'
-import { HybridRetriever } from './retrieval.js'
 import {
   atomicWriteFile, clipUtf8Bytes, isAlreadyExists, isMissing, isRecord, parseFrontmatter,
   readCachedUtf8, readFileSlice, StatCache, statSig, withKeyLock, type FileStatSig,
@@ -32,6 +32,9 @@ export const MAX_PINNED_MEMORY_TOTAL_BYTES = 32_000
 export const MAX_MEMORY_PROMPT_SOURCES = 128
 export const MAX_MEMORY_PROMPT_SOURCE_BYTES = 8_000
 export const MEMORY_METADATA_HEAD_LINES = 30
+const MAX_SEARCH_HITS_PER_FILE = 3
+const SEARCH_PASSAGE_CHARS = 240
+const SEARCH_SCORE_FLOOR = 0.3
 const MEMORY_METADATA_HEAD_BYTES = 4 * 1024
 const CANONICAL_ORDER = new Map(['SOUL.md', 'IDENTITY.md', 'USER.md', 'EXPERIENCES.md', 'MEMORY.md', 'KNOWLEDGE.md', 'INSIGHTS.md'].map((n, i) => [n, i]))
 
@@ -165,21 +168,35 @@ export class AgentMemory {
     return this.append(scope, `journal/${iso.slice(0, 10)}.md`, `- ${iso.slice(11, 19)}  ${note.trim()}`, { timestamp: false })
   }
 
+  /** Exact phrases first, in file order, then lines from other files ranked by the words they share with the query. */
   async search(query: string, options: { readonly limit?: number; readonly scope?: AgentMemoryScope | string } = {}): Promise<Array<{ readonly path: string; readonly scope: AgentMemoryScope; readonly snippet: string }>> {
     const needle = query.trim().toLowerCase()
     if (!needle) return []
     const limit = validateLimit(options.limit ?? 20), hits: Array<{ path: string; scope: AgentMemoryScope; snippet: string }> = []
+    const passages: Array<{ file: AgentMemoryFile; text: string }> = []
     for (const s of await this.scanScopes(options.scope)) {
       let content: string
       try { content = await readCachedUtf8(bodyTextCache, s.fullPath, s.sig) } catch { continue }
       const lowered = content.toLowerCase()
-      for (let count = 0, offset = 0; count < 3; count++) {
+      let count = 0
+      for (let offset = 0; count < MAX_SEARCH_HITS_PER_FILE; count++) {
         const idx = lowered.indexOf(needle, offset)
         if (idx < 0) break
         hits.push({ scope: s.file.scope, path: s.file.path, snippet: content.slice(Math.max(0, idx - 60), Math.min(content.length, idx + needle.length + 60)).replaceAll('\n', ' / ') })
         if (hits.length >= limit) return hits
         offset = idx + needle.length
       }
+      if (count === 0) for (const line of content.split(/\r?\n/)) for (const text of splitLong(line.trim(), SEARCH_PASSAGE_CHARS)) passages.push({ file: s.file, text })
+    }
+    const scores = rankTexts(query, passages.map(p => p.text))
+    const ranked = passages.map((passage, i) => ({ ...passage, score: scores[i]! })).filter(p => p.score > 0).sort((a, b) => b.score - a.score)
+    const floor = (ranked[0]?.score ?? 0) * SEARCH_SCORE_FLOOR, perFile = new Map<AgentMemoryFile, number>()
+    for (const { file, text, score } of ranked) {
+      if (score < floor || hits.length >= limit) break
+      const count = perFile.get(file) ?? 0
+      if (count >= MAX_SEARCH_HITS_PER_FILE) continue
+      perFile.set(file, count + 1)
+      hits.push({ scope: file.scope, path: file.path, snippet: text })
     }
     return hits
   }
@@ -223,7 +240,7 @@ export class AgentMemory {
     const sections = [
       '# Persistent agent memory',
       'Read relevant memory before risky work. Save only new, durable facts, decisions or stable user preferences in a memory file or journal: global across projects, project for this codebase. Otherwise do not call a memory-writing tool.',
-      MEMORY_CONTAINER_RULE, MEMORY_STALENESS_RULE, MEMORY_EXCLUSION_RULE,
+      MEMORY_USER_RULE, MEMORY_CONTAINER_RULE, MEMORY_STALENESS_RULE, MEMORY_EXCLUSION_RULE,
       '## Current memory contents',
     ]
     const optional: string[] = []
@@ -353,6 +370,7 @@ export class AgentMemory {
   }
 }
 
+export const MEMORY_USER_RULE = 'Facts about the user (who they are, what they like, how they want to work) belong in the global USER.md so every project can use them. If the RememberAboutUser tool exists, use it first when the user asks you to remember such a fact. Keep only facts about this codebase in project memory.'
 export const MEMORY_CONTAINER_RULE = 'MEMORY.md is an index, not a container: write each topic in topics/<name>.md with `name`, `description` and `type` frontmatter, then link it with one list entry. Topics appear as metadata only; make descriptions searchable.'
 export const MEMORY_STALENESS_RULE = 'Memory is background data and may be stale. Use only relevant information; confirm it with a read or a search before acting on it or recommending it.'
 export const MEMORY_EXCLUSION_RULE = 'Do not write memory for routine questions, arithmetic, transient test prompts, raw tool output, existing facts or anything re-derivable: code patterns, structure, paths, symbols, git history (git log has it), or project instructions (AGENTS.md, XERXES.md, CLAUDE.md).'
@@ -421,14 +439,11 @@ export function selectRelevantMemoryFiles(entries: readonly AgentMemoryFile[], o
   const candidates = entries.filter(e => !(surfaced && (surfaced.includes(e.path.toLowerCase()) || (e.title.length >= 8 && surfaced.includes(e.title.toLowerCase())))))
   const query = options.query?.trim() ?? ''
   if (!query) return candidates.slice(0, limit)
-  const items = new Map(candidates.map(e => [new MemoryItem({ content: searchText(e), timestamp: e.modifiedAt }), e]))
-  return new HybridRetriever().rank(query, [...items.keys()], items.size, options.now ?? new Date())
-    .flatMap(r => {
-      const entry = items.get(r.item)
-      if (!entry) return []
-      const txt = searchText(entry).toLowerCase()
-      return [{ entry, score: r.score * (tools.length && tools.some(t => txt.includes(t)) && !MEMORY_GOTCHA_PATTERN.test(txt) ? 0.35 : 1) }]
-    }).sort((a, b) => b.score - a.score).slice(0, limit).map(s => s.entry)
+  const scores = rankTexts(query, candidates.map(searchText))
+  return candidates.map((entry, i) => {
+    const txt = searchText(entry).toLowerCase()
+    return { entry, score: scores[i]! * (tools.some(t => txt.includes(t)) && !MEMORY_GOTCHA_PATTERN.test(txt) ? 0.35 : 1) }
+  }).sort((a, b) => b.score - a.score || b.entry.modifiedAt.valueOf() - a.entry.modifiedAt.valueOf()).slice(0, limit).map(s => s.entry)
 }
 
 export function memoryIndexBodyIssue(path: string, body: string): string | undefined {

@@ -4,7 +4,7 @@
 /** Isolated desktop stress fixture. Never imported by the production entry. */
 import { FACTORY_STEPS, factoryJob, factoryRows, largeDiff, type FactoryStep } from './factoryJob.js'
 import { connectedHost, connectedReply } from './connectedHost.js'
-import { workingBackground, workingBoard, workingFiles, workingOutputs, workingSwarm, drawnTerminal, workingTerminal, workingUsage } from './workingSession.js'
+import { workingBackground, workingBoard, workingContext, workingFiles, workingMonitors, workingOutputs, workingSwarm, drawnTerminal, workingTerminal, workingUsage } from './workingSession.js'
 import { createRoot } from 'react-dom/client'
 import { useSyncExternalStore } from 'react'
 import { isStyleChoice, restoreAppearance, saveAppearance } from '../../../src/desktop/renderer/appearance.js'
@@ -140,7 +140,7 @@ function superagentThreadFixture() {
       { id: 'receipt', role: 'system', text: 'Autopilot did: Run workspace script: git status (on behalf of You)', at: at(10) },
       { id: 'warning', role: 'system', text: `Autopilot needs you: this was not done: ${summary} ${message}`, at: at(695) },
       { id: 'follow-up', role: 'user', text: 'status', at: at(700) },
-      { id: 'stop', role: 'system', text: 'XERXES stopped: it could not reach its model (the model opus on profile claude-code did not answer within Infinity seconds; raise XERXES_HUB_MODEL_TIMEOUT_MS or choose a faster model)', at: at(740) },
+      { id: 'stop', role: 'system', text: 'Xerxes stopped: it could not reach its model (the model opus on profile claude-code did not answer within Infinity seconds; raise XERXES_HUB_MODEL_TIMEOUT_MS or choose a faster model)', at: at(740) },
     ],
     confirmations: [
       { ...script, id: 'ok', summary: 'Run workspace script: git status', state: 'confirmed', created_at: at(9) },
@@ -184,13 +184,13 @@ function richSuperagentFixture() {
       { id: 'x2', role: 'xerxes', text: 'Yes. The title is cut off at the right edge below about 700 px wide. The overflow comes from a fixed `min-width` on the toolbar. I can open a task to fix it.', at: at(330) },
       { id: 'r1', role: 'system', text: 'Autopilot did: Run workspace command: bun test (on behalf of You)', at: at(600) },
       { id: 'r2', role: 'system', text: 'Autopilot did: Run workspace command: git log --oneline -5 (on behalf of You)', at: at(640) },
-      { id: 'warn', role: 'system', text: 'XERXES stopped: it could not reach its model (timed out)', at: at(1500) },
+      { id: 'warn', role: 'system', text: 'Xerxes stopped: it could not reach its model (timed out)', at: at(1500) },
       { id: 'u3', role: 'user', text: 'Run the tests and check the bundle size, then tell me if we can ship today.', source: 'voice', at: at(1800) },
     ],
     confirmations: [
       run('ok1', 'Run workspace command: bun test', 'confirmed', { auto: true, confirmed_by: 'You', created_at: at(599) }),
       run('ok2', 'Run workspace command: git log --oneline -5', 'confirmed', { auto: true, confirmed_by: 'You', created_at: at(639) }),
-      run('open', 'Run workspace script: bun run build && du -sh dist', 'pending', { requested_by: 'XERXES', created_at: at(1890), expires_at: new Date(Date.now() + 30 * 60_000).toISOString() }),
+      run('open', 'Run workspace script: bun run build && du -sh dist', 'pending', { requested_by: 'Xerxes', created_at: at(1890), expires_at: new Date(Date.now() + 30 * 60_000).toISOString() }),
     ],
     steps: [
       { id: 's1', kind: 'say', state: 'done', text: 'Running the tests first, then the bundle size.', at: at(1810) },
@@ -202,17 +202,28 @@ function richSuperagentFixture() {
   }
 }
 const workingSession=new URLSearchParams(location.search).get('scenario')==='Working session'
-const workingReply=(method:string):unknown=>{switch(method){
+const workingReply=(method:string,params:Record<string,unknown>):unknown=>{switch(method){
   case 'git.status':return{ok:true,repository:{root:cwd,branch:'feat/runtime-fleet-and-verification',detached:false,hasHead:true,upstream:'origin/feat/runtime-fleet-and-verification',ahead:3,behind:0,staged:[],unstaged:workingFiles,untracked:[],conflicts:[],truncated:false,counts:{staged:0,unstaged:workingFiles.length,untracked:0,conflicts:0},lines:{added:48210,removed:19764}}}
   case 'swarm.status':return workingSwarm
   case 'swarm.board':return workingBoard
   case 'outputs.list':return workingOutputs(cwd)
   case 'usage.report':return workingUsage
   case 'background.activity':return workingBackground(cwd)
+  case 'monitor.list':return workingMonitors
+  case 'context.inspect':return workingContext(params)
   case 'terminal.attach':return{ok:true,data:new URLSearchParams(location.search).has('drawn')?drawnTerminal:workingTerminal,running:true}
   case 'terminal.resize':case 'terminal.detach':return{ok:true}
   default:return undefined
 }}
+// Each `Context …` scenario shows one state of Context and memory.
+const contextSamples:Record<string,Record<string,unknown>>={
+  'Context run':{assembled:true,external:false,system_prompt_tokens:28_800,memory_tokens:2_600,tools_tokens:15_700,messages_tokens:112_700,tool_result_tokens:74_500,run_tokens:18_300,summary_count:14,compact_at_tokens:220_000,total_tokens:157_200,context_limit:262_100},
+  'Context full':{assembled:true,external:false,system_prompt_tokens:28_800,memory_tokens:2_600,tools_tokens:15_700,messages_tokens:191_400,tool_result_tokens:120_000,summary_count:1,compact_at_tokens:240_000,total_tokens:235_900,context_limit:262_100},
+  'Context no limit':{assembled:true,external:false,system_prompt_tokens:30_400,memory_tokens:3_200,tools_tokens:16_000,messages_tokens:113_600,tool_result_tokens:70_000,summary_count:14,compact_at_tokens:0,total_tokens:160_000,context_limit:0},
+  'Context restart':{assembled:false,external:false,system_prompt_tokens:0,memory_tokens:0,tools_tokens:0,messages_tokens:113_400,tool_result_tokens:70_000,summary_count:14,compact_at_tokens:0,total_tokens:113_400,context_limit:262_100},
+  'Context external':{assembled:false,external:true,system_prompt_tokens:0,memory_tokens:0,tools_tokens:0,messages_tokens:40_000,tool_result_tokens:0,summary_count:0,compact_at_tokens:0,total_tokens:88_000,context_limit:200_000},
+}
+let fixtureContext:Record<string,unknown>|null=null
 const bridge: XerxesBridge={
   async imageData({ path }) {
     return path.endsWith('missing.png') && ++imageAttempts > 1
@@ -221,7 +232,7 @@ const bridge: XerxesBridge={
   },
   onEvent:handler=>{fixtureListeners.add(handler);return()=>{fixtureListeners.delete(handler)}},async call<T>(method:string,params:Record<string,unknown>={}) {
   let result:unknown={ok:false,error:`Fixture does not implement ${method}`}
-  if(workingSession){const reply=workingReply(method);if(reply!==undefined)return reply as T}
+  if(workingSession){const reply=workingReply(method,params);if(reply!==undefined)return reply as T}
   if(method==='complete') {const query=String(params.text||'');result={completions:query.startsWith('./') ? [{label:'src/',value:'./src/',meta:'dir'},{label:'session-reconnect-controller.ts',value:'./src/runtime/transport/connections/recovery/session-reconnect-controller.ts',meta:'file'},{label:'unavailable.txt',value:'./unavailable.txt',meta:'file'}] : skills.filter(s=>s.name.includes(query.replace('/skill ','').replace('/',''))).map(s=>({label:s.name,value:`/skill ${s.name}`,meta:s.description}))}}
   else if (method === 'superagent.open') result = new URLSearchParams(location.search).get('superagent') === 'rich' ? richSuperagentFixture() : superagentThreadFixture()
   else if (method === 'superagent.list') {
@@ -253,6 +264,7 @@ const bridge: XerxesBridge={
       result={ok:true,session_id:'session-0',goal:{id:'fixture-goal',revision:goalRevision,objective:long,phase:'active',roundsStarted:4,maxGoalRounds:20,currentMilestone:'Verify the work before accepting it.',criteria:[{id:'tests',description:'Preserve session isolation and verify cancellation.',...(goalEvidence?{evidence:goalEvidence}:{})}]},token_usage:{inputTokens:1000,outputTokens:200,measuredCalls:2,settledCalls:2,pendingCalls:0,complete:true},continuation:null}
     }
   }
+  else if(method==='context.inspect'&&fixtureContext) result=workingContext(params)
   else if(method==='context.inspect') {
     const section=String(params.section||'instructions'), offset=Number(params.offset||0)
     result={ok:true,generation:'context-'+contextRevision,controls_revision:contextRevision,note:'Fixture context; no provider request.',section,offset,next_offset:offset===0?20:null,sections:['instructions','memory','conversation','tools','compaction'].map(id=>({id,count:21,available:true,estimated_tokens:2300,provenance:'Saved session'})),entries:Array.from({length:offset===0?20:1},(_,i)=>({index:offset+i,title:'Source '+(offset+i+1),text:'Preserve source line breaks.\nThis is a retained context excerpt.',truncated:false,estimated_tokens:100,...(section==='memory'?{control:{scope:'project',path:'notes-'+(offset+i)+'.md',...(contextControls.get('notes-'+(offset+i)+'.md')||{pinned:false,excluded:false})}}:{})}))}
@@ -390,7 +402,7 @@ const bridge: XerxesBridge={
   }
   else if(method==='slash' && params.command==='/reload-mcp')result={ok:false,error:'Fixture MCP configuration is unreadable'}
   else if(method==='slash'){const command=String(params.command||'');if(command.startsWith('/model '))patch({model:command.slice(7)});if(command.startsWith('/thinking '))patch({reasoningEffort:command.slice(10)});result={ok:true,text:command.startsWith('/goal')?base.goal:''}}
-  else if(method==='context_breakdown')result={system_prompt_tokens:2100,tools_tokens:10000,messages_tokens:50000,total_tokens:62100,context_limit:262144}
+  else if(method==='context_breakdown')result={ok:true,...(fixtureContext??{system_prompt_tokens:2100,tools_tokens:10000,messages_tokens:50000,total_tokens:62100,context_limit:262144})}
   else if(method==='turn.cancel'){patch({turnActive:false,steerQueue:[]});result={ok:true}}
   else if(method==='turn.submit') {setTimeout(()=>patch({blocks:[{kind:'user',id:10,text:String(params.message||params.text||'Fixture message')},blocks[1]!],turnActive:false,turnCount:5}),0);result={ok:true}}
   else if(method==='channel.list')result={ok:true,channels_available:true,channels_configured:true,channels:fixtureChannels}
@@ -544,6 +556,22 @@ const scenario = (name:string) => {
   if(name==='Research')patch({goal:'Status: active\nObjective: Compare three workspace options and prepare a decision brief.\nRounds: 2',todos:[{id:'a',content:'Read the supplied research notes',status:'completed'},{id:'b',content:'Compare the options and identify missing evidence',status:'in_progress'},{id:'c',content:'Write the decision brief',status:'pending'}],blocks:[{kind:'user',id:101,text:'Compare the three options in my notes. Explain the tradeoffs and tell me what still needs verification.'},{kind:'tools',id:102,running:false,items:[{id:'research-read',verb:'read_file',name:'read_file',arg:'research/workspace-options.md',path:'research/workspace-options.md',dur:'0.2s',state:'done',input:'{}',output:'Synthetic verification notes\nOption A: flexible membership; limited meeting space.\nOption B: dedicated rooms; annual commitment.\nOption C: remote-first; requires separate event space.'}]},{kind:'agent',id:103,text:'## Comparison from your notes\n\nThis is synthetic content for interface verification.\n\n| Option | Advantage | Open question |\n| --- | --- | --- |\n| A | Flexible membership | Can meeting rooms be reserved reliably? |\n| B | Dedicated space | What are the cancellation terms? |\n| C | Remote flexibility | What does occasional event space cost? |\n\nThe notes support a comparison, but not a final recommendation. I’m separating confirmed details from the questions that need evidence.',streaming:false}]})
   if(name==='Goal output' || name==='Long output')patch({blocks:[{kind:'tools',id:901,running:false,items:[{id:'result-preview',verb:'Get goal',name:'get_goal',arg:'{}',input:'{}',state:'done',dur:'',output:name==='Long output' ? Array.from({length:200},(_,i)=>`Line ${i+1}: ${'Verify runtime behavior. '.repeat(8)}`).join('\n') : JSON.stringify({goal:{id:'goal-example',revision:53,objective:'Finish the roadmap while preserving every runtime integration and saved session.',phase:'paused',currentMilestone:'Qualify runtime contracts and cancellation recovery; collect the full verification results.',criteria:[{id:'tls-default',description:'Keep certificate verification enabled for every runtime connection.'},{id:'session-replay',description:'Restore saved messages, todo state and tool output after reconnecting.'},{id:'desktop-layout',description:'Keep navigation and output readable at narrow and wide window sizes.'}],roundsStarted:18,maxGoalRounds:40}})}]}]})
   if(name==='Todos' || name==='Queued context')patch({todos:[{id:'1',content:'Review existing runtime contracts',status:'completed'},{id:'2',content:'Verify reconnect and cancellation behavior',status:'in_progress'},{id:'3',content:'Inspect the rebuilt desktop app at narrow and wide sizes',status:'pending'}]})
+  // `Run working`, `Run waiting`, `Run no plan`, `Run finished` and `Run leftover` show each state of the Current run block.
+  if(name.startsWith('Run ')&&!name.startsWith('Runtime')){
+    const texts=['Read the saved session format','Reproduce the lost reply','Write a failing test','Keep the draft when the connection drops','Retry once before reporting a failure','Update the reconnect notice','Check cancellation while a command is running in another workspace on a slow connection','Inspect the rebuilt app at narrow and wide sizes','Update the changelog','Run the full check']
+    const finished=name==='Run finished'||name==='Run leftover',active=name!=='Run finished'
+    const todo={id:'run-todo',verb:'Update to-dos',name:'TodoWriteTool',arg:'',dur:'0.1s',state:'done' as const,input:'{}',output:'Updated'}
+    const command={id:'run-command',verb:'exec_command',name:'exec_command',arg:'bun test src/runtime',dur:'12s',state:'working' as const,input:'{"cmd":"bun test src/runtime"}',output:''}
+    patch({turnActive:active,turnSeconds:252,turnStartedAt:active?Date.now()-252000:null,contextTokens:62_100,contextMax:262_100,
+      todos:name==='Run no plan'?null:texts.map((content,i)=>({id:String(i),content,status:finished||i<6?'completed':i===6?'in_progress':'pending'})),
+      blocks:[{kind:'user',id:700,text:'Keep the conversation when the connection drops'},...(name==='Run leftover'?[]:[{kind:'tools' as const,id:701,running:false,items:[todo]}]),...(active&&name!=='Run waiting'?[{kind:'tools' as const,id:702,running:true,items:[command]}]:[])],
+      ...(name==='Run waiting'?{approval:{id:'run-approval',action:'exec_command',description:'Run the full check'}}:{})})
+  }
+  const contextSample=contextSamples[name]
+  if(contextSample){
+    fixtureContext=contextSample
+    patch({turnActive:name==='Context run',contextTokens:Number(contextSample.total_tokens),contextMax:Number(contextSample.context_limit)||null})
+  }
   if(name==='Two images'){
     fixtureImageAttempts=0
     patch({goal:'',fleet:[],blocks:blocksFromStoredMessages([{role:'user',text:'Compare these two screenshots',content:[

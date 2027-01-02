@@ -21,6 +21,7 @@ import { GOOGLE_FORK_REFUSAL, transcriptHasGoogleData } from '../mcp/googleIsola
 import { modelInventory, type ModelInventoryPort } from '../runtime/modelInventory.js'
 import type { ProcessRegistry } from '../runtime/processRegistry.js'
 import { runWithActiveSession } from '../runtime/sessionContext.js'
+import { activeScratch } from '../runtime/sessionScratch.js'
 import type { TerminalMonitors } from '../runtime/terminalMonitors.js'
 import type { TerminalRegistry } from '../runtime/terminalRegistry.js'
 import type { PermissionRequest, StreamEvent } from '../streaming/events.js'
@@ -514,10 +515,10 @@ export class DaemonSwarmHost {
  * The file-tool part of every swarm worker registry. Workers get one file-tool set, the main
  * agent's ReadFile/WriteFile/FileEditTool/ApplyPatchTool, with the legacy duplicates removed.
  */
-export function workerCoreToolOptions(workspacePath: string): Pick<CoreToolsOptions, 'workspaceRoot' | 'activeWorkspaceRoot' | 'includeCodingTools' | 'includeLegacyFileTools' | 'readOnlyRoots'> {
+export function workerCoreToolOptions(workspacePath: string): Pick<CoreToolsOptions, 'workspaceRoot' | 'activeWorkspaceRoot' | 'includeCodingTools' | 'includeLegacyFileTools' | 'readOnlyRoots' | 'scratchRoot'> {
   return {
     workspaceRoot: workspacePath, activeWorkspaceRoot: () => workspacePath, includeCodingTools: true,
-    includeLegacyFileTools: false, readOnlyRoots: [join(xerxesHome(), 'tool-results')],
+    includeLegacyFileTools: false, readOnlyRoots: [join(xerxesHome(), 'tool-results')], scratchRoot: activeScratch(xerxesHome()),
   }
 }
 

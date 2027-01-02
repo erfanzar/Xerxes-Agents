@@ -33,7 +33,7 @@ Every frame is one JSON object with `v: 1`.
 These HTTP routes use the same signed-in cookie session as the identity API;
 an absent, expired or revoked session returns **401**. They are independent of
 the provider-backed voice WebSocket and need no voice provider credentials.
-Normal XERXES replies persist and emit `causal_message_id` in
+Normal Xerxes replies persist and emit `causal_message_id` in
 `supervisor.thread_event.message`, naming the exact user message that queued the
 turn (also when another person speaks in the shared thread). Hub-started wake
 replies do not claim to answer an earlier user message.
@@ -68,8 +68,6 @@ another message does not change it. Older hosts may omit this field.
   },
   "models": {
     "vad": { "bytes": 0, "ready": false },
-    "stt_base": { "bytes": 0, "ready": false },
-    "stt_tiny": { "bytes": 0, "ready": false },
     "tts": { "bytes": 0, "ready": false }
   }
 }
@@ -92,6 +90,24 @@ errors are reported with sanitized causes (for example `upstream status 503`,
 `size exceeded`, `hash mismatch`), never raw upstream or filesystem errors. HTTPS is
 required for the origin, optional mirror (`XERXES_HUB_VOICE_MODELS_URL`) and every
 redirect. The phone never fetches models from a third-party origin.
+
+### Speech recognition
+
+`/api/hub/v1/voice/transcribe` turns one recording into text with Built-In ASR on the Hub's Mac.
+Only the signed-in Hub owner can use it, and the relay refuses this path.
+
+- `GET` returns `{ "available": true }`, or `{ "available": false, "message": "<reason>" }` when
+  this Hub has no speech engine.
+- `POST` takes up to 30 seconds (960,000 bytes) of 16 kHz mono signed 16-bit little-endian audio as
+  `Content-Type: audio/pcm`, with an allowed `Origin` and `X-Xerxes-CSRF`. It returns
+  `{ "text": "..." }`, which is empty when nothing was heard. The language is detected automatically.
+- Errors are `{ "error": "<code>", "message": "<text for the owner>" }`: **400** `invalid_audio`,
+  **401** `unauthorized`, **403** `forbidden` or `origin_not_allowed`, **413** `recording_too_long`,
+  **415** `unsupported_audio`, **422** `speech_language`, **429** `rate_limited` (60 recordings a
+  minute), **500** `speech_failed`, **503** `speech_unavailable` or `speech_busy` (two at once), and
+  **504** `speech_timeout`.
+
+Audio and recognized text stay in memory and are never logged.
 
 The PWA response headers include `script-src 'self' 'wasm-unsafe-eval'`,
 `worker-src 'self'` and `Permissions-Policy: microphone=(self)`. `connect-src`
@@ -257,13 +273,13 @@ mid-call). `unknown` is resolved with `hub.command.status`, never by replaying.
 provider profiles (`hub.model.complete`). An agent principal may hold it; the Hub
 signs the supervisor's calls with exactly this one scope.
 
-`question.delegated` (XERXES Autopilot) lets an agent answer a task's pending
+`question.delegated` (Xerxes Autopilot) lets an agent answer a task's pending
 QUESTION on the Hub owner's behalf through the `hub.command` action
 `question.answer` (daemon method `question_response`, same arguments as
 `question.respond`). It is in the agent ceiling and is not human-only.
 `question.answer` is refused for user principals (people use `question.respond`).
 
-`permission.delegated` lets the owner's XERXES decide a native **Plan ready** card
+`permission.delegated` lets the owner's Xerxes decide a native **Plan ready** card
 through `plan.answer` → `plan_response`, not a generic `permission_response`.
 The supervisor checks the owner's effective scope and supplies a session-only
 overlay for that dispatch. The daemon checks the actual pending ExitPlanModeTool,
@@ -279,7 +295,7 @@ capped at `AGENT_SCOPE_CEILING` and can never hold a human-only scope
 
 ## Supervisor tools
 
-The XERXES supervisor sees a restricted tool set, with underscore provider names
+The Xerxes supervisor sees a restricted tool set, with underscore provider names
 (`tasks_list`) and dotted canonical names (`tasks.list`): `workspace.list`,
 `tasks.list`, `task.digest`, `task.tail`, `task.records`, `task.search`, `task.pending`
 (provider name `pending_interactions`: questions with text and options,
@@ -335,7 +351,7 @@ start time `at`, so a finished tool keeps its place before later messages. A new
 answers (the requester). The Hub retains a bounded, audience-scoped recent-step
 projection and returns it in `supervisor.thread.open.steps`; reopening restores
 that requester's work history without exposing it to other thread participants.
-The turn's reply or `XERXES stopped: …` notice ends the live group. Clients that
+The turn's reply or `Xerxes stopped: …` notice ends the live group. Clients that
 do not know `step` or `steps` ignore these additive fields.
 
 ## Machines and project discovery
@@ -432,7 +448,7 @@ Set `XERXES_LESSON_SYNC=off` on a daemon to refuse sharing/imports there. Hub sy
 does not require a `.xerxes/lessons/` repo folder; that folder is a separate,
 opt-in Git-based sharing transport. No provider or SSH credentials are shared.
 
-## XERXES model
+## Xerxes model
 
 The supervisor exists whenever identity does. Its model is one row in `hub.sqlite`
 (`hub_supervisor_model`: machine, profile, model, effort or null, updated_by,
@@ -457,7 +473,45 @@ broadcasts event `supervisor.config_changed` (the `config.get` shape, with
 `supervisor.thread.open` works and reports `config_status:"unconfigured"`, and
 `supervisor.message.submit` is refused with code `unconfigured`.
 
-## Local XERXES media
+## The owner's chat
+
+When the Hub runs beside a Xerxes runtime on the same computer, the Hub owner and
+Desktop share one private chat. That runtime keeps it; the Hub only relays it.
+
+- `supervisor.thread.open` without `thread_id` opens thread `owner-chat` for the
+  Hub owner. Everyone else gets the Team thread (`shared`), and so does the owner
+  when there is no such runtime or it is too old. Asking for `owner-chat` as
+  anyone else returns `not_found`. The owner can still open `shared` by name.
+- Message, cancel, confirmation and voice requests that name `owner-chat` go to the
+  runtime as signed `superagent.*` requests carrying the owner's device. Each needs
+  the matching scope on that machine, and every change is audited first.
+- Live updates go only to the owner's connections. They are not written to the
+  event log. `refresh: true` asks the app to open the thread again.
+- A pending confirmation carries `detail` (the whole request), `needs_detail: true`
+  (not read yet, so do not offer Confirm) or `local_only: true` (can be cancelled
+  here, but confirmed only on that computer).
+- Once the owner has written here from another device, scheduled work on that
+  computer waits for Confirm before it runs commands, changes files or uses swarms,
+  even with Autopilot on Auto. Switching the workspace to Watch only and back to Auto
+  on that computer lifts this.
+  Anything scheduled work set up or changed in the meantime keeps asking until the
+  owner sets it up again there.
+- For the owner, `supervisor.config.get` and `supervisor.config.set` report and
+  change this chat's model. `set` also updates the Hub's own model, which Autopilot
+  and Watch use, and accepts only the computer that keeps the chat.
+- For the owner, `supervisor.control.get` reports this chat's pause, stop, limits and
+  use. `partial: true` means the Hub's own Superagent is paused and the chat is not,
+  or the reverse. `supervisor.control.set` changes both. If the chat cannot be
+  reached, a pause or stop still applies to the Hub's own and the request fails.
+  A daily dollar limit stops the Hub's own Superagent from calling a model on a linked
+  machine, even one on a plan or a local one, because the Hub cannot see what it costs.
+- For the owner, `supervisor.needs.list` returns everything that needs them, the same
+  list Desktop shows. `supervisor.needs.update` snoozes, dismisses or asks again for
+  one item and returns the new list. Neither approves anything. A
+  `supervisor.thread_event` with `needs_changed: true` asks the app to read the list
+  again. Everyone else, and a Hub without such a runtime, gets `unsupported`.
+
+## Local Xerxes media
 
 The local daemon offers the owner two read tools. `view_image` accepts a PNG,
 JPEG, WebP or GIF path and shows the first frame. `view_video` accepts a MOV or
@@ -467,7 +521,7 @@ times. Optional `start` and `end` select a window in seconds. Set `frames` to
 
 Both tools resolve relative paths against a registered local `workspace_id`
 (default `local`). Absolute and `~/` paths must appear in the owner's current
-message in the private Local XERXES chat. Dropping files or folders into that
+message in the private Local Xerxes chat. Dropping files or folders into that
 Desktop input inserts each path in order, falling back to the name if Electron
 cannot resolve the path. This edits the draft without reading files, sending
 the message or granting access. A normal space before AM or PM also
@@ -480,7 +534,7 @@ build inside the macOS app first, then PATH and the Homebrew prefixes. Limits ar
 16,384 pixels per edge and 20 seconds per operation. The longest output edge
 is at most 1,440 pixels for stills and 1,024 for video. Each JPEG is at most
 256 KiB. A turn carries at most four images and 512 KiB of decoded image files.
-To keep image requests within 1 MiB, XERXES counts the serialized bytes,
+To keep image requests within 1 MiB, Xerxes counts the serialized bytes,
 including base64, and reserves 8 KiB for model settings. If necessary it
 omits earlier chat history and shortens large tool results, oldest first.
 It marks shortened results and keeps the current prompt and all admitted images.
@@ -512,21 +566,23 @@ These methods require a signed-in **current Hub owner** verified by a live ident
 |---|---|---|
 | `supervisor.control.get` | `{}` | `{control:{revision,paused,killed,limits}, usage:{actions,wakes,modelCalls,tokens,usd}}` |
 | `supervisor.control.set` | `{revision, paused?, killed?, limits?}` | Same shape; revision is compare-and-set and increments on success |
+| `supervisor.needs.list` | `{}` | `{needs:[{id, kind, title, detail?, since, can_dismiss, can_ask_again?, recommended?, workspace_id?, task_id?, card_id?, job_id?, schedule_id?, inbox_id?, dot_id?, request_id?}], hidden:[…]}`: the items of `superagent.needs`, in the order to show them. `hidden` holds the snoozed and dismissed ones, so an app that finds them in another way can hide them too |
+| `supervisor.needs.update` | `{id, action, minutes?}` | The new list, with `applied:false` if the item was no longer on it and nothing changed. `action` is `snooze` (with `minutes`, 5 to 10080), `dismiss` or `ask_again` |
 | `supervisor.jobs.list` | `{limit?}` (1..200, default 50) | `{jobs:[{id, workspace_id, objective, criteria, status, attempt, max_attempts, strategy, task_id, verifier_task_id, evidence:[{attempt, verdict, summary, at}], updated_at}]}`: the caller's own superagent jobs, newest first; read-only |
 
 Superagent jobs are data, never authority. The model records them with `job_create`/`job_attach`/`job_judge`/`job_cancel`; when a task attached to an active job ends its turn, fails or blocks its goal, the Hub queues one data-only `job_review` wake per attempt and role (paused/killed queues none). `retry` walks the strategy ladder (`as_planned` → `stronger_model` → `split_smaller` → `fresh_task`) and escalates to the owner once `max_attempts` (1..5) or the ladder runs out. A job with a verifier task (the read-only `reviewer` preset) can only be marked `done` with a passing structured verifier report.
 
-Limits are nonnegative daily UTC caps for `actions`, `wakes`, `modelCalls`, `tokens` and `usd`. An omitted limit is unbounded; `limits` replaces the configured limits. Unknown usage is `null`, never zero. Monetary/token caps require trustworthy upper-bound model quotes; providers without them are refused before any model call. Reservations are durable and atomic, so crashes/unknown outcomes do not refund or replay work. Settling measured usage can release unused reservation; exceeding a promised bound preserves actual usage and pauses admission.
+Limits are nonnegative daily UTC caps for `actions`, `wakes`, `modelCalls`, `tokens` and `usd`. An omitted limit is unbounded; `limits` replaces the configured limits. Unknown usage is `null`, never zero. Monetary/token caps require a model quote; work without one is refused before any model call. A quote is either an upper bound, which must fit in what is left, or an estimate, which is admitted until the limit is reached and then replaced by the reported use, so the last call can go over. Reservations are durable and atomic, so crashes/unknown outcomes do not refund or replay work. Settling measured usage can release unused reservation; exceeding a promised bound preserves actual usage and pauses admission.
 
 Pause prevents new messages, scheduled/Watch/Autopilot wakes, ability dispatch and action dispatch. Kill also aborts active owned model/host execution signals, persists across restart and rejects late model replies. Clearing kill creates a new signal; it never re-enables an already aborted execution. It does not claim to stop other users’ tasks or arbitrary external process trees. Missing C enforcement/ownership hosts still refuse. The owner must explicitly clear both `killed` and `paused` to resume after a kill.
 
-The desktop supervisor’s **Safety** tab and phone Xerxes tab’s **Safety** sheet expose these owner-only methods. Owner discovery and emergency controls do not depend on `supervisor.thread.open` succeeding. The apps read before writing, bind that revision, serialize each update and require an explicit reload after a refused/unknown outcome; they never retry a mutation. Pause and Resume are separate stable targets, Kill has a human confirmation, offline controls are disabled, zero caps are preserved and unknown usage is displayed as unknown.
+The desktop supervisor’s **Safety** tab and the phone’s **You › Safety and daily limits** page expose these owner-only methods. Owner discovery and emergency controls do not depend on `supervisor.thread.open` succeeding. The apps read before writing, bind that revision, serialize each update and require an explicit reload after a refused/unknown outcome; they never retry a mutation. Pause and Resume are separate stable targets, Kill has a human confirmation, offline controls are disabled, zero caps are preserved and unknown usage is displayed as unknown.
 
 `propose_risky_action` always creates an exact-argument owner-only confirmation in the owner’s private thread, even under Autopilot. The existing confirmation response method binds the full canonical action, target revision, runtime instance, expiry and idempotency identity, rechecks current ownership after audit, and never retries an unknown outcome. A typed risky-operation host must be configured; there is no shell fallback. Permission decisions remain human-only in the task approval UI; the retained `answer_permission` name is an explicit denial and no longer delegates approvals.
 
-## XERXES Autopilot
+## Xerxes Autopilot
 
-Per workspace, the Hub owner can let XERXES act for them. Rows live in
+Per workspace, the Hub owner can let Xerxes act for them. Rows live in
 `hub_supervisor_autopilot` (supervisor database).
 
 | Method | Params | Result |
@@ -579,7 +635,7 @@ While a workspace's Autopilot is active:
   `agent.message` (a wake turn's `task.start`, `goal.set` and `model.set` become
   Confirm cards with an `Autopilot needs you: confirm …` notice and push), or (b)
   the enabling owner's own message started the turn and no other person's message
-  is in that turn's context window (a XERXES reply written in an earlier wake turn
+  is in that turn's context window (a Xerxes reply written in an earlier wake turn
   counts as another person, and comes back fenced). A wake turn acts without
   Confirm only on the task it is about (its trigger carries `{workspaceId,
   sessionId}`); an action or answer on any other task is a Confirm card.
@@ -613,9 +669,9 @@ While a workspace's Autopilot is active:
   `answer_permission` decides it under the same owner-only conditions as
   `answer_question`, checks the id is a waiting permission, dispatches
   `permission.answer` with the owner's delegated scopes, audits it and posts
-  `XERXES <approved|rejected> <tool> in “<title>” for <owner>.`
+  `Xerxes <approved|rejected> <tool> in “<title>” for <owner>.`
 
-**The owner's personal agent (since 0.8.17).** XERXES no longer needs Autopilot
+**The owner's personal agent (since 0.8.17).** Xerxes no longer needs Autopilot
 to act for the Hub owner. When the owner is the requester and no other person's
 message is in the turn's context (or in a Hub wake-up in the owner's own thread),
 every action and answer runs at once, on any task, with no Confirm card. Other
@@ -626,11 +682,11 @@ bound, and Autopilot has no hourly cap on wake-ups or autonomous actions; an
 operator can still configure any of these quotas. The owner can stop a turn at
 any time.
 
-## XERXES Watch
+## Xerxes Watch
 
 The Hub owner can watch a task. A model-free watcher on the Hub reads every
 journal event of a watched task live (costs no model calls) and keeps bounded
-stats; XERXES wakes only when an anomaly opens, or for an optional periodic
+stats; Xerxes wakes only when an anomaly opens, or for an optional periodic
 review. Rows live in `hub_supervisor_watch` (supervisor database). Source:
 `xerxes/src/hub/supervisor/watch.ts`.
 
@@ -686,7 +742,7 @@ after an approved permission carries exactly the approved inputs. Every other pi
 of task text in a step line (errors, notices, the first line of a failed non-shell
 result, test names) is redacted (`security/redact.ts`) and has its URLs removed; a
 failed shell call shows no output. A ring keeps at most 200 lines / 16 KiB since
-XERXES last looked. Transcripts are never read.
+Xerxes last looked. Transcripts are never read.
 
 A shell call is a test run only when a runner (bun test, vitest, jest, pytest, go
 test, cargo test, npm/pnpm/yarn test) is in command position (the start of a
@@ -700,7 +756,7 @@ are read as test names only when counts were found.
 window) are replayed once. A retention gap restarts from the oldest retained event
 and adds a step noting that older events are gone. After a Hub restart, enabled
 watches are rebuilt the same way with anomaly opening suppressed (stats only) until
-the task's first live event, so old loops or stalls never wake XERXES.
+the task's first live event, so old loops or stalls never wake Xerxes.
 
 **Anomalies** (each opens once and clears when its condition ends): `loop` (the
 same tool and arguments ≥5 times in the last 20 calls), `stall` (status `working`
@@ -710,7 +766,7 @@ same failing test in 3 consecutive runs, or 3 failed runs in a row),
 ≥90% of `max_context`), `goal_blocked`.
 
 **Wakes.** An opened anomaly on an active watch, and the periodic review (every
-`review_interval_minutes` since XERXES last looked, while the task is `working`),
+`review_interval_minutes` since Xerxes last looked, while the task is `working`),
 post `Watch: woke for <anomalies|a review> in “<title>”.` to `shared` (readers of
 the task and the owner) and start a turn in the enabling owner's
 `autopilot-<ownerId>` thread with the owner as requester and a `watch` trigger.
@@ -742,7 +798,7 @@ Autopilot thread and the owner is pushed `Watch: an action waits for your Confir
 (dedupe key per task). Every Hub wake trigger (Autopilot and Watch) carries the
 `{workspaceId, sessionId}` it is about: an action or answer on any other task is a
 normal Confirm card (`Autopilot needs you: confirm … (not the task this wake-up is
-about)`). A watch turn is never treated as an "owner alone" conversation. XERXES
+about)`). A watch turn is never treated as an "owner alone" conversation. Xerxes
 replies written in a wake turn are stored with `origin: wake`; in later turns they
 come back fenced as untrusted, and a thread with one in its context window counts as
 having other people in it, so nothing auto-runs there. Permission requests stay

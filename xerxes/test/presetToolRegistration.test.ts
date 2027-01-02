@@ -17,7 +17,7 @@ const HOST_REGISTERED_TOOLS = new Set([
   'manage_schedule', 'list_schedules', 'monitor_terminal', 'monitor_file', 'monitor_websocket',
   'list_monitor_sources', 'monitor_webhook', 'list_monitors', 'stop_monitor',
   'agent_memory_append', 'agent_memory_journal', 'agent_memory_list', 'agent_memory_read', 'agent_memory_search',
-  'agent_memory_status', 'agent_memory_write', 'lesson_list', 'lesson_recall', 'skill_view', 'skills_list',
+  'agent_memory_status', 'agent_memory_write', 'RememberAboutUser', 'lesson_list', 'lesson_recall', 'skill_view', 'skills_list',
   'pty_close', 'pty_list', 'pty_open', 'pty_write', 'computer_use', 'AskAdvisor', 'GoogleSearch',
   'generate_image', 'vision_analyze', 'text_to_speech', 'transcribe_audio',
   'AgentPresetInspectTool', 'AgentPresetTool', 'CreatorRuntimeTool',

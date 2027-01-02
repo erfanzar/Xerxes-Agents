@@ -51,7 +51,7 @@ test('replacing a superseded screenshot retains its turn outcome without model-v
     {role: 'tool', tool_call_id: 'new', content: '{"_multimodal":true,"content":"new capture"}'},
   ]
   setTurnOutcome(messages[0]!, 'aborted', 'abcdef01')
-  expect(supersedeScreenshotToolResults(messages)).toBe(1)
+  expect(supersedeScreenshotToolResults(messages, 1)).toBe(1)
   expect(getTurnOutcome(messages[0]!)).toEqual({version: 1, reason: 'aborted', turn_id: 'abcdef01'})
   expect(JSON.stringify(messages)).not.toContain('turn_outcome')
 })

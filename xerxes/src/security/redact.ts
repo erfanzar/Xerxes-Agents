@@ -19,6 +19,7 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = Object.freeze([
   rule('email', /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g),
   rule('aws_access_key', /\bAKIA[0-9A-Z]{16}\b/g),
   rule('github_pat', /\bghp_[A-Za-z0-9]{20,}\b/g),
+  rule('google_api_key', /\b(?:AIza[0-9A-Za-z_-]{35}|AQ\.[0-9A-Za-z_-]{20,})/g),
 ])
 
 export const SENSITIVE_FIELD_NAMES = new Set<string>([

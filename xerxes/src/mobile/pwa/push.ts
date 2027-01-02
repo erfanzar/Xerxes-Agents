@@ -6,8 +6,8 @@ import { HUB_HTTP, type HubHttp } from '../api.js'
 
 export type PushState = 'unsupported' | 'blocked' | 'available' | 'enabled'
 export type PushOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string }
-export interface PushService { state(): Promise<PushState>; enable(): Promise<PushOutcome>; resync(): Promise<PushOutcome | { readonly ok: 'skipped' }> }
-export interface PushSubscriptionLike { toJSON(): unknown }
+export interface PushService { state(): Promise<PushState>; enable(): Promise<PushOutcome>; disable(): Promise<PushOutcome>; resync(): Promise<PushOutcome | { readonly ok: 'skipped' }> }
+export interface PushSubscriptionLike { toJSON(): unknown; unsubscribe?(): Promise<boolean> }
 export interface PushRegistrationLike {
   readonly pushManager: {
     getSubscription(): Promise<PushSubscriptionLike | null>
@@ -57,6 +57,15 @@ export function createPushService(env: PushEnv): PushService {
         try { return (await (await env.ready()).pushManager.getSubscription()) ? 'enabled' : 'available' } catch { return 'available' }
       }
       return 'available'
+    },
+    /** Drops this phone's subscription, so the Hub's next notification has nowhere to go. */
+    async disable() {
+      if (env.ready === undefined) return { ok: true }
+      try {
+        const sub = await (await env.ready()).pushManager.getSubscription()
+        if (sub === null || await sub.unsubscribe?.() === true) return { ok: true }
+      } catch { /* reported below */ }
+      return fail('Could not turn notifications off. Try again, or turn them off in your phone’s settings.')
     },
     async enable() {
       if (env.ready === undefined || env.permission() === 'unsupported')

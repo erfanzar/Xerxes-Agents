@@ -32,6 +32,8 @@ export interface RunSafetyOptions {
   readonly lockfile?: (path: string) => boolean
   /** Used only by isolated checks. Shared by the checks of one job, never by the owner's own builds. */
   readonly cacheFolder?: string
+  /** The session's private scratch folder. Commands may write there; isolated checks never get it. */
+  readonly scratchFolder?: string
 }
 export interface RunOutput { readonly path: string; readonly size: number; readonly modifiedAt: number }
 export interface RunSafetyPort {
@@ -126,6 +128,7 @@ export class RunSafety implements RunSafetyPort {
   readonly #isolatedCheck: boolean
   readonly #localAccess: boolean
   readonly #cacheFolder: string | undefined
+  readonly #scratchFolder: string | undefined
   readonly #lockfile: RunSafetyOptions['lockfile']
   #bound: BoundCommandSandbox | undefined
 
@@ -135,6 +138,7 @@ export class RunSafety implements RunSafetyPort {
     this.#isolatedCheck = options.isolatedCheck === true
     this.#localAccess = options.localAccess === true
     this.#cacheFolder = options.cacheFolder
+    this.#scratchFolder = options.scratchFolder
     this.#lockfile = options.lockfile
     // Managed worktrees live *under* the common .git directory. That ancestor
     // isn't a tool target inside this checkout. Keep every internal guard,
@@ -205,7 +209,7 @@ export class RunSafety implements RunSafetyPort {
       }))
     }
     return (this.#bound ??= this.#sandbox.bind({
-      writable: [this.outputFolder, this.#tempFolder], readOnlyFolders: this.#protectedFolders,
+      writable: [this.outputFolder, this.#tempFolder, ...(this.#scratchFolder === undefined ? [] : [this.#scratchFolder])], readOnlyFolders: this.#protectedFolders,
       readOnlyFiles: [...this.#inputs.keys()], tempFolder: this.#tempFolder,
     }))
   }
@@ -302,12 +306,16 @@ export class RunSafetyRegistry {
   #sandbox: ReturnType<typeof findCommandSandbox> | undefined
   readonly #runs = new Map<string, Promise<RunSafety>>()
 
-  constructor(find: () => ReturnType<typeof findCommandSandbox> = () => findCommandSandbox()) { this.#find = find }
+  constructor(
+    find: () => ReturnType<typeof findCommandSandbox> = () => findCommandSandbox(),
+    private readonly scratchFor?: (sessionId: string) => string | undefined,
+  ) { this.#find = find }
 
   forSession(sessionId: string, outputFolder: string, scope?: 'worker', localAccess = false, cacheFolder?: string, lockfile?: (path: string) => boolean): Promise<RunSafety> {
     const create = async () => {
       const found = await (this.#sandbox ??= this.#find())
-      return RunSafety.start({ outputFolder, isolatedCheck: scope === 'worker', ...(scope === 'worker' && localAccess ? { localAccess } : {}), ...(scope === 'worker' && cacheFolder !== undefined ? { cacheFolder } : {}), ...(scope === 'worker' && lockfile ? { lockfile } : {}), ...(found.sandbox ? { sandbox: found.sandbox } : { sandboxUnavailable: found.reason }) })
+      const scratchFolder = scope === 'worker' ? undefined : this.scratchFor?.(sessionId)
+      return RunSafety.start({ outputFolder, ...(scratchFolder === undefined ? {} : { scratchFolder }), isolatedCheck: scope === 'worker', ...(scope === 'worker' && localAccess ? { localAccess } : {}), ...(scope === 'worker' && cacheFolder !== undefined ? { cacheFolder } : {}), ...(scope === 'worker' && lockfile ? { lockfile } : {}), ...(found.sandbox ? { sandbox: found.sandbox } : { sandboxUnavailable: found.reason }) })
     }
     // Ephemeral agents own and dispose their snapshot; never cache it here.
     if (scope === 'worker') return create()

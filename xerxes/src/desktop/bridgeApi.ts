@@ -40,7 +40,7 @@ export const SUPERAGENT_EVENT_CHANNEL = 'superagent:event'
 export const SUPERAGENT_ALLOWED_METHODS: ReadonlySet<string> = new Set([
   'superagent.open', 'superagent.send', 'superagent.cancel', 'superagent.respond', 'superagent.config',
   'superagent.preview', 'superagent.discard',
-  'superagent.list', 'superagent.control', 'provider_list', 'provider_models', 'provider.list', 'model.catalog',
+  'superagent.list', 'superagent.control', 'superagent.safety', 'superagent.needs', 'provider_list', 'provider_models', 'provider.list', 'model.catalog',
   'superagent.computer_use',
 ])
 
@@ -48,7 +48,7 @@ const METHOD = /^[A-Za-z0-9_.]{1,128}$/
 const SESSION_RE = /^[a-zA-Z0-9_-]{1,256}$/
 const ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/
 const VOICE_ACTIONS = new Set([
-  'call-prepare', 'call-progress', 'call-view', 'call-synthesize', 'call-phonon', 'call-phonon-stop', 'speaker-check', 'speaker-preview',
+  'call-prepare', 'call-progress', 'call-view', 'call-transcribe', 'call-synthesize', 'call-phonon', 'call-phonon-stop', 'speaker-check', 'speaker-preview',
   'options', 'check', 'transcribe', 'cancel', 'stream-start', 'stream-audio', 'stream-finish', 'stream-cancel',
   'model-state', 'model-download', 'model-cancel', 'model-remove', 'wake-state', 'wake-recognize', 'screen-look',
   'artemis-local', 'artemis-shortcut', 'artemis-interrupt', 'artemis-ready', 'artemis-voice',

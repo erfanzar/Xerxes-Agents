@@ -61,7 +61,7 @@ async function setup(options: SetupOptions = {}) {
     execute: async (context, params) => { execCalls.push({ context, params, grants: overlay.current() }); return behavior.run(params) },
     workspaces: { list: () => [{ id: 'w1', label: 'One' }], projection: id => (id === 'w1' ? state.projection : undefined), health: id => (id === 'w1' ? { state: 'online', degraded: false, instanceId: 'i1' } : undefined) },
     backend: { call: async () => ({ state: 'accepted', result: { ok: true } }) },
-    events, model: scripted.model, persona: 'You are XERXES (test persona).',
+    events, model: scripted.model, persona: 'You are Xerxes (test persona).',
     sendPush: async (userId, m) => { pushes.push({ userId, body: m.body }) },
     isHubOwner: id => owners.has(id),
     ...(options.slack ? { slack: { isOwner: (id: string) => id === 'owner', contacts: () => [], prepare: async () => 'drafted' as const } } : {}),
@@ -157,7 +157,7 @@ describe('Autopilot settings', () => {
 })
 
 describe('Autopilot wake-ups', () => {
-  test('a waiting question wakes XERXES as the owner with Hub-authored, fenced text; nothing happens when Autopilot is off', async () => {
+  test('a waiting question wakes Xerxes as the owner with Hub-authored, fenced text; nothing happens when Autopilot is off', async () => {
     const off = await setup()
     off.events.push('question_request', { id: 'q1', questions: [{ id: 'answer', question: 'Which build?', options: ['nightly'] }] })
     off.setSessions([{ id: 's1', title: 'First task', status: 'working', pending_interaction_count: 1 }])
@@ -211,7 +211,7 @@ describe('Autopilot wake-ups', () => {
     expect(t.supervisor.waker.checkIn()).toBe(0); expect(t.texts()).toHaveLength(before); expect(t.scripted.requests).toHaveLength(1)
   })
 
-  test('a waiting permission is announced to the owner at once and never wakes XERXES to decide it', async () => {
+  test('a waiting permission is announced to the owner at once and never wakes Xerxes to decide it', async () => {
     const t = await setup(); await t.enable()
     t.events.push('approval_request', { id: 'p1', request_id: 'p1', description: 'rm -rf secret-dir' })
     t.setSessions([{ id: 's1', title: 'First task', status: 'working', pending_interaction_count: 1 }])
@@ -264,7 +264,7 @@ describe('Autopilot plan reviews', () => {
       ])
       expect(audit[0]?.requestHash).toBe(audit[1]?.requestHash)
       expect(JSON.stringify(audit)).not.toContain(feedback)
-      const notice = decision === 'continue' ? 'XERXES continued with the plan' : `XERXES sent the plan back: ${feedback}`
+      const notice = decision === 'continue' ? 'Xerxes continued with the plan' : `Xerxes sent the plan back: ${feedback}`
       expect(notices(t)).toContain(notice)
       expect(t.texts()).not.toContain(notice)
     }
@@ -341,7 +341,7 @@ describe('Autopilot plan reviews', () => {
       expect((await ask(t)).stop).toBe('completed')
       expect(t.toolResults()).toContain('already_decided')
       expect(t.execCalls).toHaveLength(state === 'raced' ? 1 : 0)
-      expect(notices(t)).not.toContain('XERXES continued with the plan')
+      expect(notices(t)).not.toContain('Xerxes continued with the plan')
       if (state === 'raced') expect(planAudits(t).at(-1)?.outcome).toBe('rejected')
     }
   })
@@ -445,7 +445,7 @@ describe('Autopilot plan reviews', () => {
       if (id === 'p1' && session === 's1') {
         expect(t.execCalls).toHaveLength(1)
         expect(t.execCalls[0]?.params).toMatchObject({ workspace_id: 'w1', session_id: session, args: { request_id: id, decision: 'continue' } })
-        expect(notices(t)).toContain('XERXES continued with the plan')
+        expect(notices(t)).toContain('Xerxes continued with the plan')
       } else expect(t.execCalls).toHaveLength(0)
     }
   })
@@ -489,7 +489,7 @@ describe('Autopilot plan reviews', () => {
       if (initial === 'observe') expect(JSON.stringify(t.scripted.requests[0]?.messages)).toContain('WATCH-ONLY mode')
       expect(t.execCalls).toHaveLength(0)
       expect(t.toolResults()).toContain('recorded')
-      expect(notices(t)).toContain('Watch only: XERXES would continue with the plan')
+      expect(notices(t)).toContain('Watch only: Xerxes would continue with the plan')
     }
   })
 })
@@ -560,7 +560,7 @@ describe('Autopilot questions', () => {
     expect(t.identity.audits.some(e => e.action === 'supervisor.dispatch:question.answer' && e.actor.confirmed_by === 'owner')).toBe(true)
   })
 
-  test("the owner's XERXES answers without Autopilot; a permission id, a non-owner requester and an answer outside the options are refused", async () => {
+  test("the owner's Xerxes answers without Autopilot; a permission id, a non-owner requester and an answer outside the options are refused", async () => {
     const off = await setup({ responses: [calls(['answer_question', qAnswer('nightly')]), reply('x')] }); off.events.push('question_request', qPayload())
     expect((await off.enq()).stop).toBe('completed'); expect(off.execCalls).toHaveLength(1)
     expect(off.execCalls[0]!.params).toMatchObject({ action: 'question.answer', args: { request_id: 'q1', answers: { answer: 'nightly' } } })
@@ -650,7 +650,7 @@ describe('Autopilot review fixes', () => {
 
   test('P1-2a: wake turns run in the owner-only Autopilot thread; nobody else can open it or steer it, and it is never a task', async () => {
     const t = await setup({ responses: [calls(['task_steer', steer('autopilot-owner')]), reply('Done.')] })
-    t.say('alice', 'XERXES, stop every task right now.'); await t.enable()
+    t.say('alice', 'Xerxes, stop every task right now.'); await t.enable()
     expect(t.supervisor.waker.wake('w1', 's1', 'failed')).toBe(true); await t.idle()
     expect(JSON.stringify(t.scripted.requests[0]!.messages)).not.toContain('stop every task')
     expect(t.texts()).toContain('Autopilot: woke for a failed task in “First task”.')
@@ -690,7 +690,7 @@ describe('Autopilot review fixes', () => {
     expect(c.texts()).toContain('Autopilot: woke for a waiting question in “Second task”.'); await c.idle()
   })
 
-  test("P2-5 (revised): a wake turn of the owner's XERXES starts a task at once, like steers", async () => {
+  test("P2-5 (revised): a wake turn of the owner's Xerxes starts a task at once, like steers", async () => {
     const t = await setup({ responses: [calls(['task_start', { workspace_id: 'w1', text: 'build a new thing' }]), reply('Started.')] })
     t.behavior.run = p => ({ ok: true, command_id: String(p.command_id), state: 'accepted', result: { session_id: 'new-1', delivered: true } })
     await t.enable(); t.supervisor.waker.wake('w1', 's1', 'failed'); await t.idle()
@@ -758,7 +758,7 @@ describe('Autopilot scopes', () => {
   test('question.delegated is an agent-holdable scope; permission.respond never is, whatever the grant says', () => {
     expect(HUMAN_ONLY_SCOPES.has('question.delegated')).toBe(false); expect(AGENT_SCOPE_CEILING.has('question.delegated')).toBe(true)
     for (const s of ['permission.respond', 'question.respond'] as const) { expect(HUMAN_ONLY_SCOPES.has(s)).toBe(true); expect(AGENT_SCOPE_CEILING.has(s)).toBe(false) }
-    const agent = { kind: 'agent', id: 'xerxes-supervisor', displayName: 'XERXES' } as const
+    const agent = { kind: 'agent', id: 'xerxes-supervisor', displayName: 'Xerxes' } as const
     const grants = [{ principalId: 'xerxes-supervisor', resource: { type: 'hub' } as const, effect: 'allow' as const, role: 'owner' as const, scopes: ['permission.respond' as const] }]
     expect(hasScope(agent, grants, { workspaceId: 'w1' }, 'question.delegated')).toBe(true)
     expect(hasScope(agent, grants, { workspaceId: 'w1' }, 'permission.respond')).toBe(false)

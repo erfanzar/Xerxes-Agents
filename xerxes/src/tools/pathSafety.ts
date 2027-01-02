@@ -20,6 +20,8 @@ export class WorkspacePathResolver {
     root: string = process.cwd(),
     private readonly activeRoot?: () => string | undefined,
     private readonly readOnlyRoots: readonly string[] = [],
+    /** Private folder of the running session. Readable here, never a write target of the file tools. */
+    private readonly scratchRoot?: () => string | undefined,
   ) {
     if (!root.trim()) throw new ValidationError('workspace_root', 'must not be empty', root)
     this.fallbackRoot = resolve(root)
@@ -58,13 +60,19 @@ export class WorkspacePathResolver {
 
   async resolveReadable(candidate: string): Promise<string> {
     const normalized = validateCandidate(candidate)
-    if (isAbsolute(normalized) && this.readOnlyRoots.length) {
+    const scratch = isAbsolute(normalized) ? this.scratchRoot?.() : undefined
+    const roots = scratch ? [...this.readOnlyRoots, scratch] : this.readOnlyRoots
+    if (isAbsolute(normalized) && roots.length) {
       const lexicalTarget = this.check(resolve(normalized))
-      for (const root of this.readOnlyRoots) {
+      for (const root of roots) {
         const lexicalRoot = resolve(root)
         if (!isWithinRoot(lexicalRoot, lexicalTarget)) continue
         const [physRoot, physTarget] = await Promise.all([resolveExistingAncestor(lexicalRoot), resolveExistingAncestor(lexicalTarget)])
         if (isWithinRoot(physRoot, physTarget)) return this.check(physTarget)
+      }
+      const workspaceRoot = await this.canonicalRoot()
+      if (scratch && !isWithinRoot(workspaceRoot, lexicalTarget)) {
+        throw new WorkspacePathError(candidate, `escapes workspace root ${workspaceRoot}. Have commands save temporary files in this session's private scratch folder, which can be read: ${scratch}`)
       }
     }
     return this.resolve(candidate)

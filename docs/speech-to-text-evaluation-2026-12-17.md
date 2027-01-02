@@ -4,6 +4,10 @@ Why Xerxes voice transcripts come out garbled, what to use instead, and how to w
 measurements are local and cost $0. The models were downloaded from Hugging Face into the gitignored
 `tmp-files/stt-bench/`.
 
+> **Update, 2027-01-01:** Moonshine has been removed. Desktop live voice, phone calls and phone
+> dictation now use Built-In ASR. The rest of this page records what was measured and recommended on
+> 2026-12-17 and does not describe the current engines.
+
 ## Recommendation
 
 1. **Switch the live voice overlay from Moonshine to Parakeet Unified English 0.6B**, behind a setting.
@@ -45,7 +49,7 @@ The overlay is the only surface that uses Moonshine on the desktop. It reuses th
   Whisper, Cohere and Apple wrote "Quinn", "Quen" or "quinfor" on all 30 Qwen clips. Qwen3-ASR got it
   right on about half (13–15 of 30). With a vocabulary list, Whisper got 30 of 30 and Qwen3-ASR 26–28.
   Apple `DictationTranscriber` with `contextualStrings` got 11–18 of 30–60. The overlay pipeline has no
-  vocabulary input at all. The "Kiva in 2020 than four" message was stored in the XERXES thread, but its `source`
+  vocabulary input at all. The "Kiva in 2020 than four" message was stored in the Xerxes thread, but its `source`
   could not be confirmed because that event log has since rotated. No original audio was kept, so it
   cannot be replayed.
 - **"End" and "and" sound alike, and the command matcher is exact.** For "End call", every engine

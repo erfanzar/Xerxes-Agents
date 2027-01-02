@@ -10,6 +10,7 @@ import { runHubCli } from '../src/hub/cli.js'
 import { HubEventStore } from '../src/hub/eventStore.js'
 import { getHubStatus, runHub, stopHub } from '../src/hub/lifecycle.js'
 import { ensureHubDirectories, hubPaths, type HubPaths } from '../src/hub/paths.js'
+import { HubOperatorError } from '../src/hub/ports.js'
 import { createHubService, type HubService } from '../src/hub/service.js'
 import { HUB_KEY_FILENAME, HubSignerError, createHubSigner, loadOrCreateHubSigner } from '../src/hub/signer.js'
 import { WorkspaceRegistry } from '../src/hub/workspaceRegistry.js'
@@ -78,6 +79,27 @@ describe('Hub service', () => {
     await until(() => t.service.workspaceHealth().find(r => r.id === second)?.health === 'online' || undefined)
     await registry.remove('w1', snapshot.revision); await until(() => (t.service.workspaceHealth().length === 1 && t.service.workspaceHealth()[0]!.id === second) || undefined)
     expect(t.service.pool?.health('w1')).toBeUndefined(); expect(t.daemon.requests.some(r => r.method === 'shutdown')).toBe(false); expect(t.errors).toEqual([])
+  })
+  test('links saved SSH machines by itself, and revives one it had given up on as soon as it answers', async () => {
+    const home = await tempDir('xh-svc-link-'), paths = hubPaths({ XERXES_HOME: home }); await ensureHubDirectories(paths)
+    const daemon = await fakeDaemon(home, join(home, 'project')), registry = new WorkspaceRegistry(paths.workspacesPath), passes: string[][] = [], errors: unknown[] = []
+    let reachable = false
+    const service = createHubService({
+      paths, signer: testSigner(), registry, identity: standardUsers(new FakeIdentity()), exposure: { port: 0 }, registryPollMs: 0, linkMachinesMs: 30,
+      linkMachines: async online => {
+        passes.push([...online])
+        return [(await registry.upsertSshMachine({ label: 'box', sshAlias: 'box', remoteSocketPath: '/srv/alice/daemon.sock' })).id]
+      },
+      pool: { clientOptions: { retryBaseMs: 10, retryMaxMs: 25, random: () => 0.5 }, openTunnel: async () => { if (!reachable) throw new HubOperatorError('The remote daemon socket is missing'); return { socketPath: daemon.socketPath, close() {} } } },
+      onError: e => { errors.push(e) },
+    })
+    registerCleanup(() => service.stop()); await service.start()
+    await until(() => passes.length >= 2 || undefined)
+    const id = (await registry.load()).workspaces[0]!.id, health = () => service.pool?.health(id)?.state
+    await until(() => health() === 'needs_operator' || undefined)
+    reachable = true; await until(() => health() === 'online' || undefined)
+    await until(() => passes.at(-1)?.includes('box') || undefined); expect(errors).toEqual([])
+    await service.stop(); const stopped = passes.length; await Bun.sleep(80); expect(passes).toHaveLength(stopped)
   })
   test('streams daemon events through the durable store to an authorized phone, and runs a signed command end to end', async () => {
     const t = await serviceFixture(); await t.service.workspacesSettled; await until(() => t.service.pool?.health('w1')?.state === 'online' || undefined)

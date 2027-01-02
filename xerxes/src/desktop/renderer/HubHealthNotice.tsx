@@ -33,7 +33,7 @@ export function HubHealthNoticeView({ state, hidden, checking, onSettings, onRec
   if (!state || hidden) return null
   const kind = hubNoticeKind(state)
   if (kind === null || kind === 'not_configured') return null
-  const body = `${state.origin ?? state.target ?? 'The saved Hub'} did not answer${state.detail ? ` (${state.detail})` : ''}. The phone app, XERXES and Hub relays are offline until it is back. Your workspaces keep running.`
+  const body = `${state.origin ?? state.target ?? 'The saved Hub'} did not answer${state.detail ? ` (${state.detail})` : ''}. The phone app, Xerxes and Hub relays are offline until it is back. Your workspaces keep running.`
   return (
     <div className="macperm-notice hub-notice" role="status" aria-live="polite" data-kind={kind}>
       <div className="macperm-notice__text">

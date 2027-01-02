@@ -3,13 +3,18 @@
 
 import { conversationalOnly } from '../../client/voiceIntent.js'
 
+import { estimateContextTokens } from '../../context/windowUsage.js'
+import { FunctionExecutionError } from '../../core/errors.js'
 import type { ToolRegistry } from '../../executors/toolRegistry.js'
 import { completeLlm, type LlmClient } from '../../llms/client.js'
+import { redactCredentials } from '../../security/promptScanner.js'
 import { redactString } from '../../security/redact.js'
+import { HubProtocolError } from '../protocol.js'
 import type { ChatMessage } from '../../types/messages.js'
 import type { ToolCall, ToolDefinition } from '../../types/toolCalls.js'
 import type { CaptureDestination, CaptureSource, CaptureTurnSink } from './abilities/captureSink.js'
 import { ABILITY_SPECS } from './abilities/catalog.js'
+import { DailyLimitError } from './abilities/control.js'
 import type { MediaTurn } from './abilities/localMedia.js'
 import { PRIVATE_MEMORY_TOOLS, type OwnerRecall } from './abilities/ownerRecall.js'
 import { clipText } from './audit.js'
@@ -44,7 +49,15 @@ export interface SupervisorModelRequest {
   readonly system: string; readonly messages: readonly ChatMessage[]; readonly tools: readonly ToolDefinition[]
   readonly maxTokens: number; readonly signal?: AbortSignal
 }
-export interface SupervisorModelResponse { readonly text: string; readonly toolCalls: readonly ToolCall[]; readonly usage?: SupervisorModelUsage }
+export interface SupervisorModelResponse {
+  readonly text: string; readonly toolCalls: readonly ToolCall[]; readonly usage?: SupervisorModelUsage
+  /** Why the provider ended the reply, when it said. */
+  readonly finishReason?: string
+  /** The provider's own explanation when it declined the request. */
+  readonly refusal?: string
+  /** The model that answered after the chosen one declined. */
+  readonly answeredBy?: string
+}
 export interface SupervisorModelPort {
   readonly id: string; readonly reportsCost: boolean
   readonly createMediaTurn?: (input: { readonly threadId: string; readonly owner: string; readonly ownerText?: string }) => MediaTurn
@@ -53,9 +66,14 @@ export interface SupervisorModelPort {
     readonly createSink: (input: { readonly threadId: string; readonly requester: UserPrincipal }) => CaptureTurnSink
     readonly source: (workspace: string, viewId: string) => CaptureSource
   } | undefined
-  quote?(request: SupervisorModelRequest): { readonly tokens?: number; readonly usd?: number }
+  /** What a call may use. `estimated` means a guess that the reported use replaces, not a promised upper bound. */
+  quote?(request: SupervisorModelRequest): { readonly tokens?: number; readonly usd?: number; readonly estimated?: boolean }
   complete(request: SupervisorModelRequest): Promise<SupervisorModelResponse>
 }
+
+/** Roughly what a request sends, for a limit that is corrected once the provider reports real use. */
+export const estimateRequestTokens = (request: SupervisorModelRequest, model: string): number =>
+  Math.ceil(estimateContextTokens(request.messages.map(m => ({ ...m })), { model, systemPrompt: request.system, toolSchemas: request.tools.map(t => ({ ...t })) }))
 
 export function createLlmModelPort(client: LlmClient, model: string, options: { readonly timeoutMs?: number; readonly captures?: SupervisorModelPort['captures'] } = {}): SupervisorModelPort {
   return {
@@ -65,7 +83,12 @@ export function createLlmModelPort(client: LlmClient, model: string, options: { 
         model, messages: [{ role: 'system', content: request.system }, ...request.messages], maxTokens: request.maxTokens,
         temperature: 0, querySource: 'classification', ...(request.tools.length === 0 ? {} : { tools: request.tools }),
       }, request.signal, { ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), ...(request.onText ? { onText: request.onText } : {}) })
-      return { text: c.content, toolCalls: c.toolCalls, ...(c.usage === undefined ? {} : { usage: { inputTokens: c.usage.inputTokens, outputTokens: c.usage.outputTokens } }) }
+      return {
+        text: c.content, toolCalls: c.toolCalls, ...(c.usage === undefined ? {} : { usage: { inputTokens: c.usage.inputTokens, outputTokens: c.usage.outputTokens } }),
+        ...(c.finishReason === undefined ? {} : { finishReason: c.finishReason }),
+        ...(c.declined?.explanation === undefined ? {} : { refusal: c.declined.explanation }),
+        ...(c.answeredBy === undefined ? {} : { answeredBy: c.answeredBy }),
+      }
     },
   }
 }
@@ -100,7 +123,11 @@ export type SupervisorStop = 'completed' | 'tool_cap' | 'denied' | 'quota' | 'ti
 export interface SupervisorTurnResult {
   readonly stop: SupervisorStop; readonly toolCalls: number; readonly modelCalls: number
   readonly reply?: ThreadMessage; readonly detail?: string; readonly silentNoop?: boolean
+  /** Why a background check was not really done, although its turn ended normally. */
+  readonly fault?: TurnFault
 }
+/** `lasting` means the next run will probably fail the same way. An unreachable computer is not lasting. */
+export interface TurnFault { readonly reason: string; readonly lasting: boolean }
 export interface SupervisorStoppedInfo { readonly threadId: string; readonly requester: string; readonly stop: Exclude<SupervisorStop, 'completed' | 'cancelled' | 'gone'>; readonly detail: string }
 
 export interface SupervisorRunnerOptions {
@@ -113,11 +140,32 @@ export interface SupervisorRunnerOptions {
   readonly localVoice?: (messageId: string, requester: UserPrincipal, text: string) => SupervisorVoiceTurn
   readonly beforeTurn?: (input: Parameters<SupervisorRunner['enqueue']>[0]) => Promise<void>
   readonly clock?: () => number; readonly onStopped?: (info: SupervisorStoppedInfo) => void
+  /** The IANA zone of the computer this runs on. When set, every turn is told the current date and time. */
+  readonly timeZone?: () => string
   readonly onError?: (error: unknown, context: string) => void; readonly availability?: ModelAvailability
 }
 
 const CONTEXT_MESSAGES = 40, TOOL_RESULT_CHARS = 60_000, STEP_TEXT_CHARS = 400
 const EMPTY_STATUS: StatusSnapshot = { tasks: [], attention: [] }
+const INCOMPLETE_NOTE = '\n\n_This reply is incomplete: the model stopped before finishing it._'
+const CUT_OFF_REASONS: ReadonlySet<string> = new Set(['length', 'max_tokens', 'incomplete'])
+const DECLINED_REASONS: ReadonlySet<string> = new Set(['refusal', 'sensitive', 'content_filter', 'safety'])
+
+/** Whether a reply without tool calls failed. `needsText` is false when saying nothing is a valid outcome. */
+function replyFault(response: SupervisorModelResponse, needsText: boolean): 'declined' | 'cut_off' | 'empty' | undefined {
+  const reason = response.finishReason?.toLowerCase() ?? ''
+  if (DECLINED_REASONS.has(reason)) return 'declined'
+  if (CUT_OFF_REASONS.has(reason)) return 'cut_off'
+  return needsText && response.text.trim() === '' ? 'empty' : undefined
+}
+
+const isMissing = (error: unknown): boolean => error instanceof FunctionExecutionError && error.cause instanceof HubProtocolError && error.cause.code === 'not_found'
+
+/** These show what exists, or saved history that outlives its task. Reading them does not mean the thing being checked could be read. */
+const LISTING_TOOLS: ReadonlySet<string> = new Set([
+  'workspace_list', 'tasks_list', 'tasks_search', 'task_search', 'task_records', 'pending_interactions', 'schedule_list', 'wakeups_list', 'notebook_list',
+  'memory_search', 'todo_read', 'dot_list', 'watch_list', 'channel_list', 'runtime_inventory',
+])
 
 const STEP_LABELS: Readonly<Record<string, string>> = {
   owner_message_search: 'Looking up earlier messages', memory_put: 'Saving a memory',
@@ -199,9 +247,18 @@ export function supervisorStepLabel(name: string, args: Readonly<Record<string, 
   return STEP_FORMATTERS[name]?.(args) ?? STEP_LABELS[name] ?? name.replaceAll('_', ' ')
 }
 
+/** Sent with the turn and never saved. In the system prompt it would change every minute and defeat prompt caching. */
+function turnTimeNote(at: number, timeZone: string): string {
+  const day = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'long' }).format(at)
+  const time = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(at)
+  const offset = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'longOffset' }).formatToParts(at).find(p => p.type === 'timeZoneName')?.value ?? ''
+  return `Note from Xerxes, not from a person: it is now ${day} ${time} (${timeZone}, ${offset}). Times people mention are in this zone unless they say otherwise. New schedules use this zone unless you pass another.`
+}
+
 function toChat(m: ThreadMessage): ChatMessage {
   if (m.role === 'xerxes') return { role: 'assistant', content: m.origin === 'wake' ? fenceUntrusted('earlier_wake_reply', m.text) : m.text }
-  if (m.role === 'system') return { role: 'user', content: fenceUntrusted('thread_notice', m.text) }
+  // Notices saved by earlier versions can still hold a key from a command.
+  if (m.role === 'system') return { role: 'user', content: fenceUntrusted('thread_notice', redactCredentials(m.text)) }
   return { role: 'user', content: `${m.authorName ?? 'Someone'}${m.source === 'voice' ? ' (spoken)' : ''}: ${m.text}` }
 }
 
@@ -333,7 +390,7 @@ export class SupervisorRunner {
 
   private finishWith(threadId: string, requester: UserPrincipal, stop: SupervisorStop, counts: { toolCalls: number; modelCalls: number }, detail?: string, causal?: string): SupervisorTurnResult {
     if (stop !== 'completed' && stop !== 'cancelled' && stop !== 'gone' && detail !== undefined) {
-      const { message } = this.options.threads.append({ threadId, role: 'system', text: `XERXES stopped: ${detail}`, ...(causal === undefined ? {} : { causalMessageId: causal }) })
+      const { message } = this.options.threads.append({ threadId, role: 'system', text: `Xerxes stopped: ${detail}`, ...(causal === undefined ? {} : { causalMessageId: causal }) })
       this.options.threads.emit(threadId, 'supervisor.thread_event', { message: messageToWire(message) })
       try { this.options.onStopped?.({ threadId, requester: requester.id, stop, detail }) } catch (error) { this.options.onError?.(error, 'supervisor stop notice') }
     }
@@ -344,6 +401,12 @@ export class SupervisorRunner {
     const { threads, registry, model } = this.options, { threadId, requester } = input, counts = { toolCalls: 0, modelCalls: 0 }
     let causal = input.causalMessageId
     const finish = (stop: SupervisorStop, detail?: string) => this.finishWith(threadId, requester, stop, counts, detail, causal)
+    // A schedule can meet a used-up limit at every run. Say so once a day, not each time.
+    const limited = (error: DailyLimitError): SupervisorTurnResult => {
+      const today = new Date(this.clock()).toISOString().slice(0, 10), text = `Xerxes stopped: ${error.message}`
+      const said = input.trigger !== undefined && threads.messagesFor(threadId, requester.id, CONTEXT_MESSAGES).some(m => m.role === 'system' && m.text === text && m.at.startsWith(today))
+      return said ? { stop: 'quota', ...counts, detail: error.message } : finish('quota', error.message)
+    }
     const thread = threads.get(threadId)
     if (!thread) return finish('gone')
     const planReview = input.trigger?.planReview, review = planReview ?? input.trigger?.questionReview
@@ -361,10 +424,10 @@ export class SupervisorRunner {
     let media = input.media
     const captureRoute = model.captures
     try {
-      try { await this.options.beforeTurn?.(input) } catch {
+      try { await this.options.beforeTurn?.(input) } catch (error) {
         return this.closed || controller.signal.aborted
           ? aborted()
-          : finish('quota', 'superagent admission is paused, killed or over its daily budget')
+          : error instanceof DailyLimitError ? limited(error) : finish('quota', 'superagent admission is paused, killed or over its daily budget')
       }
       if (this.closed || controller.signal.aborted) return aborted()
       const stored = threads.messagesFor(threadId, requester.id, CONTEXT_MESSAGES)
@@ -426,6 +489,9 @@ export class SupervisorRunner {
       }
       if (recall) ordered = ordered.flatMap(recall.recent)
       const messages: ChatMessage[] = ordered.map(toChat)
+      const timeNote: ChatMessage | undefined = this.options.timeZone && { role: 'user', content: turnTimeNote(this.clock(), this.options.timeZone()) }
+      // Right before what this turn answers, so the earlier conversation stays the same and cacheable.
+      if (timeNote && input.trigger === undefined) messages.splice(Math.max(0, messages.length - 1), 0, timeNote)
       if (recall?.context) messages.push({ role: 'user', content: recall.context })
       try {
         const notebook = this.options.notebookContext?.(threadId, requester)
@@ -437,6 +503,7 @@ export class SupervisorRunner {
           this.options.onError?.(error, 'supervisor wake text')
           return finish('model_error', 'the Hub could not build the wake-up message')
         }
+        if (timeNote) messages.push(timeNote)
         messages.push({ role: 'user', content: text })
       }
       const inReplyTo = input.trigger === undefined ? input.causalMessageId ?? stored.filter(m => m.role === 'user').at(-1)?.id : undefined
@@ -464,7 +531,11 @@ export class SupervisorRunner {
         : [...available.filter(d => d.function.name === 'answer_plan' ? state.planOwnerText : media || !['view_image', 'view_video'].includes(d.function.name)), ...(slackTools?.definitions() ?? [])]
       const turnId = `turn-${this.clock().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
       let memoryReply = ''
+      let retriedReply = false, partialReply = ''
       let turnTokens = 0, stepSeq = 0, waitingNoticed = false
+      // A wake whose every targeted read failed checked nothing, whatever the model says about it.
+      let failedRead: TurnFault | undefined, checked = false
+      const fault = (): { fault?: TurnFault } => input.trigger === undefined || checked || failedRead === undefined ? {} : { fault: failedRead }
       // Model-free, per-turn feedback on hands-on work; it never blocks or caps a call.
       const delegation = createDelegationTracker()
       const step = (payload: SupervisorStepDraft, at = new Date(this.clock()).toISOString()): void => {
@@ -501,10 +572,11 @@ export class SupervisorRunner {
         } catch (error) {
           if (controller.signal.aborted) return aborted()
           if (review) { this.options.onError?.(error, planReview ? 'plan review' : 'question review'); return reviewed() }
+          if (error instanceof DailyLimitError) return limited(error)
           if (error instanceof ModelUnavailableError && this.options.availability !== undefined) {
             if (!waitingNoticed) {
               waitingNoticed = true
-              const { message } = threads.append({ threadId, role: 'system', text: `XERXES is waiting for its model: ${clipText(error.message, 200)} Your request is queued and will run when a machine offering the model is back online.` })
+              const { message } = threads.append({ threadId, role: 'system', text: `Xerxes is waiting for its model: ${clipText(error.message, 200)} Your request is queued and will run when a machine offering the model is back online.` })
               threads.emit(threadId, 'supervisor.thread_event', { message: messageToWire(message) })
             }
             counts.modelCalls -= 1
@@ -521,6 +593,14 @@ export class SupervisorRunner {
           this.usage.tokens += tokens; turnTokens += tokens
           if (response.usage.costUsd !== undefined) this.usage.costUsd += Math.max(0, response.usage.costUsd)
         }
+        if (response.toolCalls.length > 0) partialReply = ''
+        const badReply = review || response.toolCalls.length > 0 ? undefined : replyFault(response, input.trigger === undefined && memoryReply === '')
+        // Ask once more, unless part of the reply was already spoken aloud. A declined request would only be declined again.
+        if (badReply !== undefined && badReply !== 'declined' && !retriedReply && !(voice && response.text.trim() !== '')) {
+          retriedReply = true
+          partialReply = response.text.trim()
+          continue
+        }
         if (state.voice) {
           if ((voice && !voice.isOwner()) || response.toolCalls.some(c => !tools.some(t => t.function.name === c.function.name))) {
             return finish('denied', 'that action is unavailable by voice')
@@ -531,20 +611,38 @@ export class SupervisorRunner {
         if (response.toolCalls.length === 0) {
           // A text reply is an abstention. The daemon escalates the actual question.
           if (review) return reviewed()
-          const rawTrimmed = response.text.trim() || memoryReply
-          if (input.trigger !== undefined && /^\[SILENT_NOOP\](?:\s|$|:|-)/i.test(rawTrimmed)) return { stop: 'completed', silentNoop: true, ...counts }
-          const said = clipText(rawTrimmed, MAX_MESSAGE_CHARS)
-          const facts = said === '' || input.trigger?.scheduled === true ? this.statusDigest(threadId, requester, input.trigger) : undefined
+          if (badReply === 'declined' && memoryReply === '') {
+            const why = response.refusal === undefined ? '' : ` It said: “${clipText(response.refusal.replace(/\s+/g, ' ').trim(), 400)}”`
+            if (input.trigger === undefined) return finish('model_error', `the model declined this request, so there is no answer.${why} You can choose another model for Superagent`)
+            // A schedule can be declined at every run. Say so once, not each time.
+            const text = `The model declined a background check, so it did not run.${why}`
+            if (!threads.messagesFor(threadId, requester.id, CONTEXT_MESSAGES).some(m => m.role === 'system' && m.text === text)) {
+              const { message } = threads.append({ threadId, role: 'system', text })
+              threads.emit(threadId, 'supervisor.thread_event', { message: messageToWire(message) })
+            }
+            return { stop: 'completed', silentNoop: true, ...counts, fault: { reason: 'The model declined this check', lasting: true } }
+          }
+          const answer = response.text.trim(), kept = answer || partialReply, rawTrimmed = kept || memoryReply
+          if (input.trigger !== undefined && /^\[SILENT_NOOP\](?:\s|$|:|-)/i.test(rawTrimmed)) return { stop: 'completed', silentNoop: true, ...counts, ...fault() }
+          // A person gets an answer or the reason there is none, never a status list posing as one.
+          if (rawTrimmed === '' && input.trigger === undefined) {
+            return finish('model_error', 'the model sent an empty reply twice, so there is no answer. Send it again or choose another model')
+          }
+          const note = kept !== '' && (badReply !== undefined || answer === '') ? INCOMPLETE_NOTE
+            : answer !== '' && input.trigger === undefined && response.answeredBy !== undefined ? `\n\n_Answered by ${clipText(response.answeredBy, 60)}, because the chosen model declined this request._` : ''
+          const said = rawTrimmed === '' ? '' : `${clipText(rawTrimmed, MAX_MESSAGE_CHARS - note.length)}${note}`
+          // Only a wake about one task falls back to that task's facts. An owner's schedule with nothing to say stays quiet.
+          const facts = input.trigger?.scheduled === true || (said === '' && input.trigger?.target !== undefined) ? this.statusDigest(threadId, requester, input.trigger) : undefined
           const text = said === '' ? facts : facts === undefined ? said : `${said}\n\n${facts}`
-          if (text === undefined) return { stop: 'completed', ...(input.trigger !== undefined ? { silentNoop: true } : {}), ...counts }
+          if (text === undefined) return { stop: 'completed', ...(input.trigger !== undefined ? { silentNoop: true } : {}), ...counts, ...fault() }
           const { message } = threads.append({
             threadId, role: 'xerxes', text,
             ...(inReplyTo === undefined ? {} : { causalMessageId: inReplyTo }),
-            ...(input.trigger === undefined && said !== '' ? {} : { origin: 'wake' as const }),
+            ...(input.trigger === undefined ? {} : { origin: 'wake' as const }),
           })
           threads.emit(threadId, 'supervisor.thread_event', { message: messageToWire(message) })
           threads.publishReply(threadId, { id: message.id, text: message.text, ...(inReplyTo === undefined ? {} : { inReplyTo }) })
-          return { stop: 'completed', ...counts, reply: message }
+          return { stop: 'completed', ...counts, ...fault(), reply: message }
         }
         memoryReply = response.toolCalls.every(c => c.function.name === 'memory_put') ? response.text.trim() || memoryReply : ''
         messages.push({ role: 'assistant', content: response.text, tool_calls: response.toolCalls })
@@ -570,7 +668,7 @@ export class SupervisorRunner {
           // A follow-up may arrive while the tool runs. Updating its state must keep its place.
           const startedAt = new Date(this.clock()).toISOString()
           step({ id: stepId, kind: 'tool', tool: call.function.name, text: label, state: 'running' }, startedAt)
-          let content: string, failed = false
+          let content: string, failed = false, missing = false
           watchdog.touch()
           try {
             if (call.function.name === SLACK_LIST_TOOL || call.function.name === SLACK_PREPARE_TOOL) {
@@ -580,9 +678,17 @@ export class SupervisorRunner {
             watchdog.touch()
           } catch (error) {
             if (controller.signal.aborted) return aborted()
-            failed = true; content = error instanceof Error ? error.message : String(error)
+            failed = true; missing = isMissing(error); content = error instanceof Error ? error.message : String(error)
           }
           if (this.closed || controller.signal.aborted) return aborted()
+          const gate = supervisorToolByProviderName(call.function.name)?.gate
+          if (gate === 'read' && !LISTING_TOOLS.has(call.function.name)) {
+            if (!failed) checked = true
+            else if (failedRead === undefined || (missing && !failedRead.lasting)) {
+              const why = redactString(content).replace(/^Function \w+: /, '').replace(/\s+/g, ' ').trim()
+              failedRead = { reason: `${label} failed: ${clipText(why, 200)}`, lasting: missing }
+            }
+          } else if (gate === 'confirm' && !failed) checked = true
           step({ id: stepId, kind: 'tool', tool: call.function.name, text: label, state: failed ? 'error' : 'done' }, startedAt)
           if (call.function.name === 'pending_interactions' && (failed || content.length > TOOL_RESULT_CHARS)) state.plansRead?.clear()
           messages.push({ role: 'tool', name: call.function.name, tool_call_id: call.id, content: fenceUntrusted(`tool_result.${call.function.name}`, clipText(content, TOOL_RESULT_CHARS)), ...(failed ? { is_error: true } : {}) })

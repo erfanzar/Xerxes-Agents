@@ -170,7 +170,7 @@ export class AttentionQueue {
         if (item.acknowledgedBy.includes(userId)) continue
         try {
           await notifier.push(userId, {
-            title: 'XERXES', body: PUSH_BODY[item.kind],
+            title: 'Xerxes', body: PUSH_BODY[item.kind],
             url: `/w/${encodeURIComponent(item.workspaceId)}/s/${encodeURIComponent(item.sessionId)}`, dedupeKey: `${item.key}@${item.since}`,
           })
         } catch (error) { this.options.onError?.(error, 'attention push') }

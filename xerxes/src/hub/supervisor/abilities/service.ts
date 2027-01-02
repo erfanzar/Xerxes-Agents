@@ -29,7 +29,8 @@ import { OwnerRecall, PRIVATE_MEMORY_TOOLS } from './ownerRecall.js'
 import { SupervisorSchedules, type Schedule } from './schedules.js'
 import { boundedAbort, requireEnum, StmtCache } from './storeUtils.js'
 import { inspectWorkspaceRuntime, inspectWorkspaceSwarm } from './swarmDelegation.js'
-import { SupervisorWakes, type Wake, type WakeKind, type WakeScope } from './wakes.js'
+import { SupervisorTaskReports } from './taskReports.js'
+import { requestOrigin, SupervisorWakes, type Wake, type WakeKind, type WakeScope } from './wakes.js'
 import { superagentWebFetch, superagentWebSearch, type WebSearchTopic } from './webResearch.js'
 import { SupervisorWorldWatchers, WORLD_WATCH_KINDS, type WorldWatch, type WorldWatchChangeEvent } from './worldWatchers.js'
 
@@ -57,9 +58,16 @@ export interface RunDotTurnResult { readonly reply: string; readonly silentNoop:
 
 interface AbilityOptions {
   readonly localMemory?: boolean
+  /** The zone for new schedules that name none. Without it they use UTC. */
+  readonly timeZone?: () => string
   readonly db: Database; readonly clock: () => number; readonly backend: Pick<CommandBackend, 'call'>
   readonly authorized: (owner: string, workspace: string) => boolean; readonly isOwner?: (owner: string) => boolean
+  /** The owner writing from another device. What they schedule may only propose actions later, never run them. */
+  readonly isRemoteOwner?: (principal: SupervisorTurnState['requester']) => boolean
+  /** Set when the owner has written from another device since Auto was last turned on for this workspace. */
+  readonly remoteSinceAuto?: (workspace: string, owner: string) => number | undefined
   readonly deliver: (wake: Wake) => Promise<void>; readonly deliverSchedule?: (schedule: Schedule) => Promise<void>
+  readonly onScheduleAutoPaused?: (schedule: Schedule) => void
   readonly deliverDotWake?: (dot: DotAgent) => Promise<void>
   readonly runDotTurn?: (dot: DotAgent, text: string, options: { readonly trigger: boolean; readonly requester: SupervisorTurnState['requester'] }) => Promise<RunDotTurnResult>
   readonly onWatchChange?: (event: WorldWatchChangeEvent) => Promise<void> | void
@@ -99,6 +107,11 @@ interface Ctx {
   readonly signal: AbortSignal | undefined; readonly isPublicGitHubRead: boolean
 }
 
+const zoneOf = (args: JsonObject, opts: AbilityOptions): { readonly timezone?: string } => {
+  const timezone = optS(args, 'timezone') ?? opts.timeZone?.()
+  return timezone === undefined ? {} : { timezone }
+}
+
 const HANDLERS: Readonly<Partial<Record<AbilityName, (c: Ctx) => unknown | Promise<unknown>>>> = {
   'notebook.list': ({ self, scope }) => ({ entries: self.notebook.list(scope), untrusted: true }),
   'todo.read': ({ self, scope }) => ({ ...self.todos.read({ owner: scope.owner, thread: scope.thread }), untrusted: true }),
@@ -135,9 +148,9 @@ const HANDLERS: Readonly<Partial<Record<AbilityName, (c: Ctx) => unknown | Promi
   }),
   'wake.list': ({ self, scope }) => ({ wakes: self.wakes.list(scope) }),
   'wake.cancel': ({ self, scope, args }) => ({ cancelled: self.wakes.cancel(scope, str(args, 'id')) }),
-  'schedule.create': ({ self, scope, args }) => self.schedules.create(scope, {
+  'schedule.create': ({ self, opts, scope, args }) => self.schedules.create(scope, {
     name: str(args, 'name'), cronExpr: str(args, 'cron_expr'), reason: str(args, 'reason'),
-    ...(typeof args.timezone === 'string' ? { timezone: args.timezone } : {}), ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
+    ...zoneOf(args, opts), ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
   }),
   'schedule.list': ({ self, scope }) => ({ schedules: self.schedules.list(scope), untrusted: true }),
   'schedule.toggle': ({ self, scope, args }) => self.schedules.toggle(scope, str(args, 'id'), args.enabled === true),
@@ -246,7 +259,7 @@ const HANDLERS: Readonly<Partial<Record<AbilityName, (c: Ctx) => unknown | Promi
       name: str(args, 'name'), charter: str(args, 'charter'),
       ...(parentId ? { parentId } : {}), ...(typeof args.workspace_id === 'string' ? { workspaceId: args.workspace_id } : {}),
       ...(typeof args.profile === 'string' ? { profile: args.profile } : {}), ...(typeof args.model === 'string' ? { model: args.model } : {}),
-      ...(typeof args.cadence_cron === 'string' ? { cadenceCron: args.cadence_cron } : {}), ...(typeof args.timezone === 'string' ? { timezone: args.timezone } : {}),
+      ...(typeof args.cadence_cron === 'string' ? { cadenceCron: args.cadence_cron } : {}), ...zoneOf(args, opts),
       ...(initialMemory ? { initialMemory } : {}),
     })
     opts.onDotsChanged?.(scope.owner)
@@ -352,6 +365,7 @@ export class SuperagentAbilities {
   readonly todos: SupervisorTodos
   readonly memory: SupervisorOperatorMemory
   readonly jobs: SupervisorJobs
+  readonly taskReports: SupervisorTaskReports
   readonly wakes: SupervisorWakes
   readonly schedules: SupervisorSchedules
   readonly dots: SupervisorDotAgents
@@ -370,11 +384,13 @@ export class SuperagentAbilities {
     this.memory = new SupervisorOperatorMemory(options.db, options.clock)
     this.recall = new OwnerRecall(options.db, this.memory, options.isOwner ?? (() => false), e => options.onError?.(e), options.localMemory === true)
     this.jobs = new SupervisorJobs(options.db, options.clock)
+    this.taskReports = new SupervisorTaskReports(options.db, options.clock)
     this.envelopes = new SupervisorCapabilityEnvelopes(options.db, options.clock)
     this.channels = options.channels ? new SupervisorChannelsBridge({ port: options.channels, ...(options.isOwner ? { isOwner: options.isOwner } : {}) }) : undefined
     this.wakes = new SupervisorWakes(options.db, { clock: options.clock, paused, authorized: scopeAuth, deliver: options.deliver, ...onErr })
     this.schedules = new SupervisorSchedules(options.db, {
       clock: options.clock, paused, authorized: scopeAuth, ...onErr,
+      ...(options.onScheduleAutoPaused ? { onAutoPaused: options.onScheduleAutoPaused } : {}),
       deliver: options.deliverSchedule ?? (sc => options.deliver({ id: `schedule:${sc.id}:${options.clock()}`, owner: sc.owner, thread: sc.thread, workspace: sc.workspace, origin: sc.origin ?? 'untrusted', at: sc.nextRunAt, reason: `Scheduled cron "${sc.name}" (${sc.cronExpr}, ${sc.timezone}): ${sc.reason}`, state: 'pending' })),
     })
     this.schedules.start()
@@ -435,12 +451,9 @@ export class SuperagentAbilities {
       if (spec.name === 'github.read' && !workspace) throw new Error('workspace_id or repository is required for github_read')
       if (!turn.reader.canRead({ workspaceId: workspace })) throw new Error('not found, or you cannot read this workspace')
       if (spec.tier === 'B' && !this.options.authorized(turn.requester.id, workspace)) throw new Error('Only the current authorized Hub owner can use persistent abilities')
-      // Only a verified private owner message or a first delivery descended
-      // from one can seed more work, and a wake cannot switch workspaces.
-      const trusted = spec.tier === 'B' && turn.requester.hubOwner && this.isLiveOwner(turn.requester) &&
-        turn.othersInContext === false && turn.threadId.startsWith('private-') &&
-        (turn.trigger === undefined ? turn.privateOwnerMessage === true : turn.wake?.origin === 'owner' && turn.wake.workspaceId === workspace)
-      scope = { owner: turn.requester.id, thread: turn.threadId, workspace, origin: trusted ? 'owner' : 'untrusted' }
+      const origin = spec.tier === 'B' && turn.requester.hubOwner && this.isLiveOwner(turn.requester)
+        ? requestOrigin(turn, { threadId: turn.threadId, workspaceId: workspace, requester: turn.requester }, this.options) : 'untrusted'
+      scope = { owner: turn.requester.id, thread: turn.threadId, workspace, origin }
     }
 
     const hash = supervisorRequestHash(spec.name, scope.workspace, undefined, args)
@@ -483,5 +496,8 @@ export class SuperagentAbilities {
     return sections.join('\n').slice(0, 32 * 1024)
   }
 
-  dispose(): void { this.recall.history.close(); this.disk?.dispose(); this.diskStmt?.clear(); this.watches.dispose(); this.dots.dispose(); this.schedules.dispose(); this.wakes.dispose() }
+  /** Timers are not armed while paused, so every change to the controls has to arm or clear them again. */
+  controlChanged(): void { this.wakes.refresh(); this.schedules.refresh(); this.dots.refresh() }
+
+  dispose(): void { this.recall.history.close(); this.disk?.dispose(); this.diskStmt?.clear(); this.watches.dispose(); this.dots.dispose(); this.schedules.dispose(); this.taskReports.dispose(); this.wakes.dispose() }
 }

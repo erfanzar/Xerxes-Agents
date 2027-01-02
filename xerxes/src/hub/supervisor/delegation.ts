@@ -15,7 +15,7 @@ export const DELEGATION_TOOLS: ReadonlySet<string> = new Set(['task_start', 'tas
 export const HANDS_ON_NOTE_AFTER = 6
 /** Once a worker owns the work, a course correction comes sooner. */
 export const OWNED_NOTE_AFTER = 2
-export const DELEGATION_NOTE_PREFIX = '[XERXES runtime note from the Hub loop, not from the tool]'
+export const DELEGATION_NOTE_PREFIX = '[Xerxes runtime note from the Hub loop, not from the tool]'
 
 export type DelegationOutcome = 'dispatched' | 'pending' | 'rejected' | 'unknown' | 'unavailable'
 type Owned = { readonly tool: string; readonly outcome: 'dispatched' | 'pending' | 'unknown'; readonly task?: string }

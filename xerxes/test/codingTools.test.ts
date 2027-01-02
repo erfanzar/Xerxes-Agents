@@ -166,8 +166,9 @@ test('runGit collects output even when a hook keeps the pipe open after git exit
     expect(out).toContain('hook-output')
   }))
 
+// These stubs ignore SIGTERM, so they also watch the test runner: an interrupted run must not leave one spinning forever.
 test('runGit rejects with the timeout error instead of hanging when the child ignores SIGTERM', () =>
-  withStubGit("trap '' TERM\n(sleep 3) &\necho out\nwhile :; do :; done\n", async (ws, stub) => {
+  withStubGit("trap '' TERM\n(sleep 3) &\necho out\nwhile kill -0 $PPID 2>/dev/null; do :; done\n", async (ws, stub) => {
     const t0 = Date.now()
     await expect(runGit(ws, [stub], undefined, 800, '/bin/sh')).rejects.toThrow('command timed out after 800ms')
     const elapsed = Date.now() - t0; expect(elapsed).toBeGreaterThan(700); expect(elapsed).toBeLessThan(15_000)
@@ -201,7 +202,7 @@ test.skipIf(process.platform === 'win32')('runGit takes down a hook helper forke
   const logPath = join(ws, 'ticks.log')
   await withTempDir(async stubDir => {
     const stub = join(stubDir, 'git')
-    await Bun.write(stub, `#!/bin/sh\ntrap '(while :; do echo tick >> "${logPath}"; sleep 0.05; done) &' TERM\necho out\nwhile :; do :; done\n`)
+    await Bun.write(stub, `#!/bin/sh\ntrap '(while kill -0 $PPID 2>/dev/null; do echo tick >> "${logPath}"; sleep 0.05; done) &' TERM\necho out\nwhile kill -0 $PPID 2>/dev/null; do :; done\n`)
     chmodSync(stub, 0o755)
     const t0 = Date.now()
     await expect(runGit(ws, [stub], undefined, 800, '/bin/sh')).rejects.toThrow('command timed out after 800ms')

@@ -43,6 +43,14 @@ test('field redaction rewrites only the secret, never the separator or the surro
   expect(redactString('set password = hunter2seventeen now')).toBe(`set password = ${REDACTED} now`)
 })
 
+test('both redactors mask Google keys in the older and the newer format', () => {
+  // Made-up keys, joined here so that no key-shaped text is stored in the repository.
+  for (const key of ['AIza' + 'b'.repeat(35), 'AQ.' + 'Ab1_-'.repeat(10)]) {
+    for (const redact of [redactString, redactCredentials]) expect(redact(`K='${key}'; curl example.com`)).toBe(`K='${REDACTED}'; curl example.com`)
+  }
+  for (const text of ['FAQ.md', 'see AQ.1 in the plan']) expect(redactCredentials(text)).toBe(text)
+})
+
 test('audit previews redact credentials before records reach collectors', () => {
   const collector = new InMemoryCollector()
   const emitter = new AuditEmitter({ collector })

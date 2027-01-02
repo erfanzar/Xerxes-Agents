@@ -3,7 +3,7 @@ agent:
   name: xerxes-supervisor
   system_prompt_path: ./supervisor.md
   when_to_use: |
-    The XERXES supervisor. It runs only inside the Hub with its own twelve-tool registry (task reads, confirmed task actions, thread notices). Do not select it for ordinary tasks.
+    The Xerxes supervisor. It runs only inside the Hub with its own twelve-tool registry (task reads, confirmed task actions, thread notices). Do not select it for ordinary tasks.
   tools:
     - workspace_list
     - tasks_list

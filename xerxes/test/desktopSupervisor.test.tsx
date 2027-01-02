@@ -25,10 +25,10 @@ const view = (state: HubState, extra: Partial<SupervisorViewProps> = {}): string
 const ready = (patch: Partial<HubState> = {}): HubState => ({ ...live, supervisor: { phase: 'ready', busy: false, messages: [], confirmations: [] }, supervisorConfig: configured, ...patch })
 const notContainsAll = (html: string, items: readonly string[]) => { for (const s of items) expect(html).not.toContain(s) }
 
-test('the sidebar offers Tasks, Agents and XERXES, with the selected one pressed', () => {
+test('the sidebar offers Tasks, Agents and Xerxes, with the selected one pressed', () => {
   const html = renderToStaticMarkup(createElement(SidebarViews, { page: 'xerxes', open: noop }))
-  expectMarkupContainsAll(html, ['>Tasks<', '>Agents<', '>XERXES<'])
-  expect(html).toMatch(/aria-pressed="true" class="is-selected">XERXES</)
+  expectMarkupContainsAll(html, ['>Tasks<', '>Agents<', '>Xerxes<'])
+  expect(html).toMatch(/aria-pressed="true" class="is-selected">Xerxes</)
 })
 
 test('with no Hub saved the tab says Connect a Hub, points at Settings, and has no address form', () => {
@@ -85,7 +85,7 @@ test('the model chip states: unconfigured, offline, loading, unavailable, no eff
   expect(modelChipText({ ...configured, config: { ...configured.config!, effort: null } })).toBe('model-a')
 })
 
-test('an unconfigured XERXES keeps logs unobstructed, opens the chooser via modal, disables the composer and never mentions env vars', () => {
+test('an unconfigured Xerxes keeps logs unobstructed, opens the chooser via modal, disables the composer and never mentions env vars', () => {
   const state = ready({ supervisorConfig: { ...initialSupervisorConfig(), phase: 'ready', status: 'unconfigured', canEdit: true } })
   const closedHtml = view(state)
   notContainsAll(closedHtml, ['aria-label="Superagent model"', 'class="supervisor__panel"', 'XERXES_HUB_SUPERVISOR'])
@@ -106,7 +106,7 @@ test('an unconfigured XERXES keeps logs unobstructed, opens the chooser via moda
   expect(machinesHtml.indexOf('MacBook')).toBeLessThan(machinesHtml.indexOf('Offline Box'))
 })
 
-test("while XERXES works the page shows the task view's Thinking row with a clock", () => {
+test("while Xerxes works the page shows the task view's Thinking row with a clock", () => {
   expectMarkupContainsAll(view(ready({ supervisor: { phase: 'ready', busy: true, messages: [], confirmations: [] } })), ['class="streamstatus supervisor__thinking"', 'Thinking…', 'class="streamstatus__clock"'])
   expect(view(ready())).not.toContain('Thinking…')
   expect(view(ready({ supervisor: { phase: 'ready', busy: false, working: true, messages: [], confirmations: [] } }))).toContain('Thinking…')
@@ -133,18 +133,18 @@ test('Superagent shares message dictation, shortcuts and stop control, and respe
   expect(view(ready({ supervisorConfig: { ...configured, status: 'unconfigured' } }))).not.toContain('aria-label="Dictate"')
 })
 
-test('a XERXES reply is never a scroll box inside the conversation', async () => {
+test('a Xerxes reply is never a scroll box inside the conversation', async () => {
   expect(await Bun.file(new URL('../src/desktop/renderer/atelier.css', import.meta.url)).text()).toContain('.supervisor__message--xerxes .md{max-height:none;overflow:visible;padding:0}')
 })
 
-test('the XERXES toolbar adapts to its content width with sidebars open', async () => {
+test('the Xerxes toolbar adapts to its content width with sidebars open', async () => {
   expectMarkupContainsAll(await Bun.file(new URL('../src/desktop/renderer/atelier.css', import.meta.url)).text(), [
     '.supervisor{display:flex;flex-direction:column;flex:1 1 auto;min-width:0;min-height:0;overflow:hidden;container-type:inline-size}',
     '@container (max-width:980px){.xpill__value{display:none}}',
   ])
 })
 
-test('XERXES replies render as Markdown and the page uses the task composer, not raw text in boxes', () => {
+test('Xerxes replies render as Markdown and the page uses the task composer, not raw text in boxes', () => {
   const html = view(ready({ supervisor: { phase: 'ready', busy: false, confirmations: [], messages: [{ id: 'u1', role: 'user', text: 'hi what can u do?', at: new Date().toISOString(), source: 'text' }, { id: 'x1', role: 'xerxes', text: '**Look**\n- List your tasks', at: new Date().toISOString(), source: 'text' }] } }))
   expectMarkupContainsAll(html, ['<strong>Look</strong>', 'class="msg msg--user"', 'class="composer__input"', 'class="supervisor__stream"'])
   expect(html).not.toContain('**Look**')

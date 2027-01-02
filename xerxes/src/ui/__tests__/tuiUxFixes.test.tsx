@@ -33,7 +33,7 @@ describe('OpenTUI terminal UI/UX rendering & interaction fixes', () => {
       <WorkspaceFooter cwdLabel="~/Documents/Projects/Xerxes-Agents" providerModel="anthropic/claude-opus-4-6" pulse={pulse} rightLabel="F6 · F7 · F8 · F9 · F10" t={DARK_THEME} />,
       async ({ screen }) => {
         const lines = frameText(screen).split('\n')
-        expectFrame(lines[0] ?? '', ['XERXES', 'Xerxes-Agents', 'claude-opus-4-6'])
+        expectFrame(lines[0] ?? '', ['Xerxes', 'Xerxes-Agents', 'claude-opus-4-6'])
         expect(lines[1]?.trim()).toBe('')
       },
       { width: 80, height: 4 },

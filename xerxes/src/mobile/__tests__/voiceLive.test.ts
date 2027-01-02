@@ -23,7 +23,7 @@ describe('live voice controller', () => {
   it('checks capabilities and the conversation before the microphone', async () => {
     const off = voiceRig({ caps: caps({ modes: ['push_to_talk'], realtime: { available: false } }) })
     await expect(live(off).start()).rejects.toThrow('not available'); expect(off.live.opens).toBe(0)
-    const none = voiceRig(); await expect(live(none, undefined).start()).rejects.toThrow('XERXES tab'); expect(none.live.opens).toBe(0)
+    const none = voiceRig(); await expect(live(none, undefined).start()).rejects.toThrow('Xerxes chat'); expect(none.live.opens).toBe(0)
   })
   it('permission denial fails the orb and leaves no socket open', async () => {
     const rig = voiceRig(); rig.live.denied = true

@@ -65,7 +65,7 @@ function makeHubCaller(client: InMemoryDaemonClient, privateKey: KeyObject, sess
       principal_kind: kind,
       ...(kind === 'user' ? { user_id: `user-${id}`, device_id: opts.deviceId ?? `${id}-phone` } : {}),
       ...(opts.owner !== undefined ? { hub_owner: opts.owner } : {}),
-      display_name: opts.name ?? (kind === 'agent' ? 'XERXES' : isOwner ? 'Erfan' : 'Bob'),
+      display_name: opts.name ?? (kind === 'agent' ? 'Xerxes' : isOwner ? 'Erfan' : 'Bob'),
       workspace_id: 'ws-1',
       session_id: sessionId,
       method,
@@ -422,7 +422,7 @@ describe('Antigravity background tasks & inflight tool context', () => {
       await client.call('turn.submit', { session_key: 'hg-s1', text: 'Start task' })
 
       const approvalId = String((await client.next(eventFrame('approval_request'))).params?.payload?.request_id)
-      expect(await signCall('permission_response', { request_id: approvalId, response: 'approve' }, { kind: 'agent', id: 'xerxes-supervisor', name: 'XERXES Supervisor', scopes: ['permission.delegated'] }))
+      expect(await signCall('permission_response', { request_id: approvalId, response: 'approve' }, { kind: 'agent', id: 'xerxes-supervisor', name: 'Xerxes Supervisor', scopes: ['permission.delegated'] }))
         .toMatchObject({ ok: false, code: 'antigravity-local-only' })
       expect(await signCall('permission_response', { request_id: approvalId, response: 'approve' }, { kind: 'user', id: 'bob', name: 'Bob', scopes: ['permission.respond'] }))
         .toMatchObject({ ok: false, code: 'antigravity-local-only' })
@@ -432,7 +432,7 @@ describe('Antigravity background tasks & inflight tool context', () => {
       expect((await client.call('permission_response', { request_id: approvalId, response: 'approve' })).ok).toBe(true)
 
       const questionId = String((await client.next(eventFrame('question_request'))).params?.payload?.id)
-      expect(await signCall('question_response', { request_id: questionId, answers: { choice: 'a' } }, { kind: 'agent', id: 'xerxes-supervisor', name: 'XERXES Supervisor', scopes: ['question.delegated'] }))
+      expect(await signCall('question_response', { request_id: questionId, answers: { choice: 'a' } }, { kind: 'agent', id: 'xerxes-supervisor', name: 'Xerxes Supervisor', scopes: ['question.delegated'] }))
         .toMatchObject({ ok: false, code: 'antigravity-local-only' })
       expect(await signCall('question_response', { request_id: questionId, answers: { choice: 'a' } }, { kind: 'user', id: 'bob', name: 'Bob', scopes: ['question.respond'] }))
         .toMatchObject({ ok: false, code: 'antigravity-local-only' })

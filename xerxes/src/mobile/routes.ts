@@ -1,20 +1,37 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-export type Route =
-  | { readonly name: 'inbox' | 'xerxes' | 'usage' | 'pair' }
-  | { readonly name: 'task'; readonly workspaceId?: string; readonly sessionId?: string }
+/** Screens with an address of their own. `inbox` is the home screen ("For you"). */
+const SIMPLE_ROUTES = ['tasks', 'you', 'xerxes', 'usage', 'devices', 'model', 'autopilot', 'watch', 'safety', 'pair'] as const
+type SimpleRouteName = (typeof SIMPLE_ROUTES)[number]
 
-export const TAB_ROUTES = ['inbox', 'task', 'xerxes', 'usage'] as const
+export type Route =
+  | { [N in 'inbox' | SimpleRouteName]: { readonly name: N } }['inbox' | SimpleRouteName]
+  | { readonly name: 'task'; readonly workspaceId: string; readonly sessionId: string }
+
+export const TAB_ROUTES = ['inbox', 'tasks', 'you'] as const
 export type TabName = (typeof TAB_ROUTES)[number]
 
-const SIMPLE_ROUTES: ReadonlySet<string> = new Set(['task', 'xerxes', 'usage', 'pair'])
+export const isTabRoute = (route: Route): boolean => (TAB_ROUTES as readonly string[]).includes(route.name)
+
+/** The tab a screen belongs to. The Xerxes chat belongs to none: it is one tap away from all of them. */
+export function tabOf(route: Route): TabName | undefined {
+  switch (route.name) {
+    case 'inbox': case 'tasks': case 'you': return route.name
+    case 'task': return 'tasks'
+    case 'usage': case 'devices': case 'model': case 'autopilot': case 'watch': case 'safety': return 'you'
+    case 'xerxes': case 'pair': return undefined
+  }
+}
 
 export function parseRoute(pathname: string): Route {
   const parts = pathname.split('/').filter(Boolean)
   const head = parts[0]
-  if (head === undefined) return { name: 'inbox' }
-  if (parts.length === 1) return SIMPLE_ROUTES.has(head) ? { name: head as Route['name'] } : { name: 'inbox' }
+  if (parts.length === 1) {
+    // `/task` was the address of the old Task tab before a task was picked.
+    const name = head === 'task' ? 'tasks' : SIMPLE_ROUTES.find(r => r === head)
+    return { name: name ?? 'inbox' }
+  }
   if (head === 'w' && parts.length === 4 && parts[2] === 's') {
     try {
       const workspaceId = decodeURIComponent(parts[1] ?? '')
@@ -27,11 +44,7 @@ export function parseRoute(pathname: string): Route {
 
 export function routeHref(route: Route): string {
   if (route.name === 'inbox') return '/'
-  if (route.name === 'task') {
-    return route.workspaceId !== undefined && route.sessionId !== undefined
-      ? `/w/${encodeURIComponent(route.workspaceId)}/s/${encodeURIComponent(route.sessionId)}`
-      : '/task'
-  }
+  if (route.name === 'task') return `/w/${encodeURIComponent(route.workspaceId)}/s/${encodeURIComponent(route.sessionId)}`
   return `/${route.name}`
 }
 
@@ -41,19 +54,27 @@ export interface Router {
   path(): string
   subscribe(listener: () => void): () => void
   navigate(route: Route, options?: { readonly replace?: boolean }): void
+  /** Return to the previous screen, or to `fallback` when this one was opened directly (a notification, a link). */
+  back(fallback: Route): void
 }
 
 export function createMemoryRouter(initial = '/'): Router {
-  let current = initial
+  const stack = [initial]
   const listeners = new Set<() => void>()
+  const notify = (): void => { for (const l of [...listeners]) l() }
+  const navigate: Router['navigate'] = (route, options = {}) => {
+    const next = routeHref(route)
+    if (next === stack.at(-1)) return
+    if (options.replace === true) stack.pop()
+    stack.push(next)
+    notify()
+  }
   return {
-    path: () => current,
+    path: () => stack.at(-1) ?? '/',
     subscribe: l => { listeners.add(l); return () => { listeners.delete(l) } },
-    navigate(route) {
-      const next = routeHref(route)
-      if (next === current) return
-      current = next
-      for (const l of [...listeners]) l()
+    navigate,
+    back(fallback) {
+      if (stack.length > 1) { stack.pop(); notify() } else navigate(fallback, { replace: true })
     },
   }
 }
@@ -62,6 +83,18 @@ export function createBrowserRouter(win: Window): Router {
   const listeners = new Set<() => void>()
   const notify = (): void => { for (const l of [...listeners]) l() }
   let attached = false
+  /** How many screens of this app are behind the current one. Kept in the history entry so a reload keeps it. */
+  const depth = (): number => {
+    const state: unknown = win.history.state
+    return typeof state === 'object' && state !== null && 'depth' in state && typeof state.depth === 'number' ? state.depth : 0
+  }
+  const navigate: Router['navigate'] = (route, options = {}) => {
+    const next = routeHref(route)
+    if (next === win.location.pathname) return
+    if (options.replace === true) win.history.replaceState({ depth: depth() }, '', next)
+    else win.history.pushState({ depth: depth() + 1 }, '', next)
+    notify()
+  }
   return {
     path: () => win.location.pathname,
     subscribe(listener) {
@@ -72,12 +105,10 @@ export function createBrowserRouter(win: Window): Router {
         if (listeners.size === 0 && attached) { attached = false; win.removeEventListener('popstate', notify) }
       }
     },
-    navigate(route, options = {}) {
-      const next = routeHref(route)
-      if (next === win.location.pathname) return
-      if (options.replace === true) win.history.replaceState(null, '', next)
-      else win.history.pushState(null, '', next)
-      notify()
+    navigate,
+    back(fallback) {
+      if (depth() > 0) win.history.back()
+      else navigate(fallback, { replace: true })
     },
   }
 }

@@ -28,6 +28,8 @@ export interface CaptureResult {
   readonly app?: string; readonly backend?: string; readonly elements?: readonly UIElement[]; readonly height: number
   readonly mediaType?: string; readonly mode: ComputerCaptureMode; readonly pngB64?: string; readonly pngBytesLength?: number
   readonly warning?: string; readonly width: number; readonly windowTitle?: string
+  /** IDs and titles of the app's other windows. */
+  readonly otherWindows?: string
 }
 export interface ActionResult {
   readonly action: string; readonly capture?: CaptureResult; readonly message?: string; readonly meta?: JsonObject; readonly ok: boolean
@@ -35,7 +37,8 @@ export interface ActionResult {
   /** The driver's own report: confirmed, unverifiable, suspected_noop, partial or refused. */
   readonly effect?: string
 }
-export interface CaptureRequest { readonly app?: string; readonly mode: ComputerCaptureMode }
+/** `window` is the ID or title of one window of `app`. */
+export interface CaptureRequest { readonly app?: string; readonly mode: ComputerCaptureMode; readonly window?: string }
 export interface ClickRequest { readonly button: ComputerMouseButton; readonly captureAfter: boolean; readonly clickCount: number; readonly element?: number; readonly x?: number; readonly y?: number }
 export interface DragRequest { readonly captureAfter: boolean; readonly endElement?: number; readonly endX?: number; readonly endY?: number; readonly startElement?: number; readonly startX?: number; readonly startY?: number }
 export interface ScrollRequest { readonly captureAfter: boolean; readonly dx: number; readonly dy: number; readonly element?: number; readonly x?: number; readonly y?: number }
@@ -59,7 +62,7 @@ export interface ComputerUsePort {
   cursorPosition?(signal?: AbortSignal): ActionResult | Promise<ActionResult>
   doubleClick(request: SecondaryClick, signal?: AbortSignal): ActionResult | Promise<ActionResult>
   drag(request: DragRequest, signal?: AbortSignal): ActionResult | Promise<ActionResult>
-  focusApp(app: string, signal?: AbortSignal, consentEpoch?: number): ActionResult | Promise<ActionResult>
+  focusApp(app: string, signal?: AbortSignal, consentEpoch?: number, window?: string): ActionResult | Promise<ActionResult>
   isAvailable(signal?: AbortSignal): boolean | Promise<boolean>
   key(request: KeyRequest, signal?: AbortSignal): ActionResult | Promise<ActionResult>
   listApps(signal?: AbortSignal): ActionResult | Promise<ActionResult>
@@ -146,7 +149,7 @@ export class ComputerUseSession {
   wait(ms: number, signal?: AbortSignal): Promise<ActionResult> { return this.action('wait', signal, p => p.wait(ms, signal)) }
   listApps(signal?: AbortSignal): Promise<ActionResult> { return this.action('list_apps', signal, p => p.listApps(signal)) }
   /** Bringing an app forward addresses no element or pixel, so it needs no prior observation. It does end the current one. */
-  focusApp(app: string, signal?: AbortSignal, consentEpoch?: number): Promise<ActionResult> {
+  focusApp(app: string, signal?: AbortSignal, consentEpoch?: number, window?: string): Promise<ActionResult> {
     const active = this.activeSignal(signal)
     return this.exclusive(async () => {
       this.decision = undefined
@@ -154,7 +157,7 @@ export class ComputerUseSession {
       active.throwIfAborted()
       const port = await this.requireStartedPort(active)
       active.throwIfAborted()
-      return normalizeActionResult(await port.focusApp(app, active, consentEpoch), 'focus_app')
+      return normalizeActionResult(await port.focusApp(app, active, consentEpoch, window), 'focus_app')
     })
   }
 
@@ -349,13 +352,14 @@ export function normalizeCaptureResult(source: CaptureResult): CaptureResult {
   const backend = source.backend === undefined ? undefined : portStr(source.backend, 'capture backend')
   const windowTitle = source.windowTitle === undefined ? undefined : portStr(source.windowTitle, 'capture window title')
   const warning = source.warning === undefined ? undefined : portStr(source.warning, 'capture warning')
+  const otherWindows = source.otherWindows === undefined ? undefined : portStr(source.otherWindows, 'capture window list')
   return Object.freeze({
     mode: source.mode, width: captureDim(source.width, 'capture width'), height: captureDim(source.height, 'capture height'),
     ...(source.pid === undefined || source.windowId === undefined ? {} : { pid: nonNegInt(source.pid, 'capture pid'), windowId: nonNegInt(source.windowId, 'capture window id') }),
     ...(pngB64 === undefined ? {} : { pngB64 }), ...(pngBytesLength === undefined ? {} : { pngBytesLength }), ...(mediaType === undefined ? {} : { mediaType }),
     elements: Object.freeze(source.elements === undefined ? [] : normalizeElements(source.elements)),
     ...(app === undefined ? {} : { app }), ...(backend === undefined ? {} : { backend }),
-    ...(windowTitle === undefined ? {} : { windowTitle }), ...(warning === undefined ? {} : { warning }),
+    ...(windowTitle === undefined ? {} : { windowTitle }), ...(otherWindows === undefined ? {} : { otherWindows }), ...(warning === undefined ? {} : { warning }),
   })
 }
 

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { HISTORY_REFRESH_MS } from '../../client/hubController.js'
 import { parseHistoryPage } from '../../client/hubParsers.js'
 import { reduceHub, type HubStore } from '../../client/hubStore.js'
-import { userInputOf } from '../../client/sessionFold.js'
+import { EMPTY_TAIL, foldSessionEvent, userInputOf } from '../../client/sessionFold.js'
 import { batch, ev, settle, type FakeSocket, type Reply } from './fakes.js'
 import { liveState, summary } from './helpers.js'
 import { createLiveMobileHarness } from './support/mobileHarness.js'
@@ -112,6 +112,30 @@ describe('authoritative history windows', () => {
     const wrapped = '<turn-context>\nCurrent goal: ship it\n<memory-context>notes</memory-context>\n</turn-context>\n\nY'
     expect(parseHistoryPage(page([msg('0:message', 'user', wrapped)])).blocks[0]).toMatchObject({ kind: 'user', text: 'Y' })
     expect([userInputOf(wrapped).text, userInputOf([{ type: 'text', text: wrapped }]).text, userInputOf('why does <turn-context> leak?').text]).toEqual(['Y', 'Y', 'why does <turn-context> leak?'])
+  })
+  it('never shows a message Xerxes wrote to itself as something the person said', () => {
+    const user = (id: string, content: unknown, extra: Record<string, unknown> = {}) => ({ id, messages: [{ role: 'user', content, ...extra }], executions: [], thinking: [] })
+    const { blocks } = parseHistoryPage(page([
+      user('0:message', 'Fix the tests'),
+      user('1:message', '<hook-feedback source="tools">\nFrom hooks the user has set up.\n</hook-feedback>', { origin: 'harness' }),
+      user('2:message', [{ type: 'text', text: 'Run the narrowest relevant check.' }], { origin: 'harness' }),
+      user('3:message', 'Goal round 2/10 — keep going'),
+      user('4:message', 'Immortals board #7 (@lint)', { origin: 'agent' }),
+      user('5:message', '[steer from user]\nUse the phone size'),
+      user('6:message', [{ type: 'text', text: '[image omitted: 12 KB]' }, { type: 'text', text: 'long prompt' }], { displayText: 'Look at this' }),
+    ]))
+    expect(blocks.map(b => [b.kind, 'text' in b ? b.text : ''])).toEqual([
+      ['user', 'Fix the tests'], ['notice', 'Immortals · #7 from @lint'], ['user', 'Use the phone size'], ['user', 'Look at this'],
+    ])
+    expect(blocks.at(-1)).toMatchObject({ images: 1 })
+    expect(parseHistoryPage(page([user('0:message', 'Long summary', { xerxes_compaction_summary: true })])).blocks).toMatchObject([{ kind: 'notice', text: 'Earlier messages were summarized' }])
+  })
+  it('applies the same rule to a turn that starts while the task is open', () => {
+    const begin = (payload: Record<string, unknown>) => foldSessionEvent(EMPTY_TAIL, { id: 'e1', type: 'turn_begin', payload })
+    expect(begin({ text: 'Keep going', origin: 'goal' })).toMatchObject({ blocks: [], status: 'working' })
+    expect(begin({})).toMatchObject({ blocks: [], status: 'working' })
+    expect(begin({ text: 'Continue after the runtime restart', origin: 'agent' }).blocks).toMatchObject([{ kind: 'notice', text: 'Continue after the runtime restart' }])
+    expect(begin({ text: 'Fix it' }).blocks).toMatchObject([{ kind: 'user', text: 'Fix it' }])
   })
   it('rejects unreadable pages rather than treating missing history as an empty conversation', () => {
     expect(() => parseHistoryPage({ history: null })).toThrow('did not return a history page'); expect(parseHistoryPage(page([]))).toMatchObject({ blocks: [], actionIds: [], hasMore: false })

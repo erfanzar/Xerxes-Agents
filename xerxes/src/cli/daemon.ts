@@ -121,6 +121,7 @@ import { parseChecksConfig } from '../runtime/resultChecks.js'
 import { RunHistory } from '../runtime/runHistory.js'
 import { RunSafetyRegistry } from '../runtime/runSafety.js'
 import { getActiveSession } from '../runtime/sessionContext.js'
+import { activeScratch, pruneScratch, sessionScratch } from '../runtime/sessionScratch.js'
 import { nativeSubagentWorktrees } from '../runtime/subagentWorktrees.js'
 import { TerminalMonitors } from '../runtime/terminalMonitors.js'
 import { TerminalRegistry } from '../runtime/terminalRegistry.js'
@@ -143,10 +144,11 @@ import { googleSearchFromEnv, registerGoogleSearchTool } from '../tools/googleSe
 import { createLlmPlanGenerator, extraToolOptions, mediaToolsFromEnv, parseExtraTools, registerClaudeAgentTools, registerClaudeSkillTool, registerClaudeWorkflowTools, registerCoreTools } from '../tools/index.js'
 import { MODEL_FACING_LEARNING_TOOLS, registerLessonTools } from '../tools/lessonTools.js'
 import { addLspToolToBuiltinAgents, registerConfiguredLspTool } from '../tools/lspTools.js'
-import { addMcpToolsToBuiltinAgents, registerMcpTools } from '../tools/mcpTools.js'
+import { addMcpToolsToBuiltinAgents, registerMcpReconnectTool, registerMcpTools } from '../tools/mcpTools.js'
 import { addModelInventoryToBuiltinAgents, type ModelInventoryHost } from '../tools/modelInventoryTools.js'
 import { registerMonitorTools } from '../tools/monitorTools.js'
 import { registerPluginManageTool } from '../tools/pluginManage.js'
+import { registerRememberTool } from '../tools/rememberTool.js'
 import { registerReflectionTools } from '../tools/reflectionTools.js'
 import { registerScheduleTools, type ScheduleToolHost } from '../tools/scheduleTools.js'
 import type { ChatMessage } from '../types/messages.js'
@@ -171,6 +173,8 @@ export interface ProfileClientBuilders {
 
 export interface DaemonRuntimeHost {
   readonly connectors?: HostedConnectors
+  /** This daemon serves the local Desktop, whose private chats can save personal notes. */
+  readonly personalNotes?: true
   readonly googleRequest?: GoogleRequest
   readonly remoteProviderBindings?: RemoteProviderBindings
   readonly learning?: ReturnType<typeof createLearningServices>
@@ -234,7 +238,7 @@ export function createLearningServices(workspaceRoot: string, registry?: SkillRe
   return { store, applier: createReflectionApplier({ skills, activeWorkspace: () => getActiveSession<{ cwd: string }>()?.cwd ?? workspaceRoot }), lessons, sharing, projectSync }
 }
 
-/** The runtime's single native computer-use host (one CuaDriver connection), shared with XERXES screen control. */
+/** The runtime's single native computer-use host (one CuaDriver connection), shared with Xerxes screen control. */
 let runtimeComputerUseHost: MacOSComputerUseHost | undefined
 
 export function prepareDaemonRuntimeState(
@@ -253,13 +257,16 @@ export function prepareDaemonRuntimeState(
     readonly getRuntime: () => InMemoryDaemonRuntime | undefined
   },
 ) {
-  const home = xerxesHome(), runSafetyRegistry = new RunSafetyRegistry(), workspaceRoot = projectDirectory ?? config.projectDirectory
+  const home = xerxesHome(), runSafetyRegistry = new RunSafetyRegistry(undefined, id => sessionScratch(home, id)), workspaceRoot = projectDirectory ?? config.projectDirectory
   const learning = host.learning ?? createLearningServices(workspaceRoot, host.skillRegistry)
   const lspManager = loadConfiguredLsp(home), lspSettingsStore = new LspSettingsStore(join(home, 'lsp.json')), pythonCompletion = createPythonCompletion(home)
   const autoHooks = autoHookOptions(home)
   const hooksForWorkspace = workspaceShellHooks({ home, ...(autoHooks ? { auto: autoHooks } : {}), allowWorkspace: /^(1|true|yes|on)$/i.test(process.env.XERXES_ALLOW_WORKSPACE_CONFIG ?? ''), reportError: e => console.error(`hooks: ${e}`) })
   const transcriptStore = new DaemonTranscriptStore({ currentProjectDirectory: workspaceRoot, directory: join(home, 'sessions'), workspaceRoot: join(home, 'agents'), compressSnapshots: true, reclaimCoveredJournal: true })
   setTimeout(() => { void runStorageHygiene({ homeDir: home, loadedSessionIds: hooks.getRuntime()?.listSessions().map(s => s.id) ?? [] }).catch(() => undefined) }, 5_000).unref?.()
+  const sweepScratch = () => { void pruneScratch(home, hooks.getRuntime()?.listSessions().map(s => s.id) ?? []).catch(e => console.error(`Scratch cleanup failed: ${errorMessage(e)}`)) }
+  setTimeout(sweepScratch, 5_000).unref?.()
+  setInterval(sweepScratch, 24 * 60 * 60 * 1000).unref?.()
   const agentMemories = new Map<string, AgentMemory>(), memoryToolContext = memoryToolContextResolver(workspaceRoot)
   const memoryForProject = (root: string) => { const k = resolve(root); let m = agentMemories.get(k); if (!m) { m = new AgentMemory({ projectRoot: k }); agentMemories.set(k, m) } return m }
   const initialConnection = runtimeConnection(config, profileStore.active(), { claudeCodeChosen: profileStore.activeIsExplicit() })
@@ -321,14 +328,16 @@ export function prepareDaemonRuntimeState(
     const computerUseTool = computerUseHost.toolOptions(mergedRuntime)
     if (host.monitors) registerMonitorTools(tools, host.monitors)
     const mcpTools = resources.mcpManager ? registerMcpTools(tools, resources.mcpManager) : []
+    if (resources.mcpManager) mcpTools.push(...registerMcpReconnectTool(tools, resources.mcpManager, () => { hooks.getRuntime()?.reload({}) }))
     if (host.connectors && !localOnlyActive()) mcpTools.push(...host.connectors.register(tools))
     if (host.googleRequest && !localOnlyActive()) registerGoogleTools(tools, host.googleRequest)
+    if (host.personalNotes) registerRememberTool(tools)
     registerConfiguredLspTool(tools, lspManager, activeWorkspace)
     if (host.schedules) registerScheduleTools(tools, host.schedules)
     const extraTools = parseExtraTools(mergedRuntime, process.env), mediaTools = localOnlyActive() ? undefined : mediaToolsFromEnv(process.env)
     const corePaths = registerCoreTools(tools, {
       ...extraToolOptions(extraTools), ...(mediaTools === undefined ? {} : { mediaTools }), ...(host.modelInventory ? { modelInventory: host.modelInventory } : {}),
-      workspaceRoot: wsRoot, activeWorkspaceRoot: () => getActiveSession<{ cwd: string }>()?.cwd, readOnlyRoots: [join(home, 'tool-results')],
+      workspaceRoot: wsRoot, activeWorkspaceRoot: () => getActiveSession<{ cwd: string }>()?.cwd, readOnlyRoots: [join(home, 'tool-results')], scratchRoot: activeScratch(home),
       backgroundCommands, ptySessions, ...(localOnlyActive() ? { includeWebTools: false } : { generateImageTool: generateImageToolOptions(wsRoot) }),
       ...(host.terminals === undefined ? {} : { terminals: host.terminals }),
       ...(host.monitors ? { completionWatch: (o: string, tid: string) => host.monitors!.start(o, { terminalId: tid, trigger: 'completion', durationMs: 86_400_000, maxEvents: 1, reaction: { maxReactions: 1 } }) } : {}),
@@ -390,7 +399,7 @@ export function prepareDaemonRuntimeState(
       ...(connection.reasoningEffort ? { reasoningEffort: connection.reasoningEffort } : {}), ...(resources.skillRegistry ? { skillRegistry: resources.skillRegistry } : {}),
       ...(host.remoteProviderBindings ? { resolveSourceClient: (id, m, p) => host.remoteProviderBindings!.sourceClient(requireSource(id), m, p) } : {}),
       resolveSourceProvider: (id, m) => { const s = requireSource(id); return !s.metadata.provider_profile && hasGlobalOverride ? undefined : agentProvider(profileStore, s, m)?.name },
-      resolveSourceWorkspace: id => requireSource(id).cwd, dataBoundaryFor: r => boundaryRegistry.boundaryFor(r, mergedRuntime),
+      resolveSourceWorkspace: id => requireSource(id).cwd, scratchFor: id => sessionScratch(home, id), dataBoundaryFor: r => boundaryRegistry.boundaryFor(r, mergedRuntime),
       trustOfProfile: p => deriveDataTrust((p ? profileStore.get(p) : undefined) ?? (connection.baseUrl ? { base_url: connection.baseUrl } : undefined)),
       sourceTrust: id => { const s = findSession(id); return s ? sessionDataTrust(s) : 'cloud' }, runSafetyFor: (id, f) => runSafetyRegistry.forSession(id, f),
       restoreModelCallScopes: snap => restoreRecoveredModelCallScopes(snap.modelCallBindings, snap.sourceAgentId, { readSession: findSession, ledger: host.goalTokenLedger, ownerId: host.goalTokenOwner }),
@@ -458,7 +467,7 @@ export function prepareDaemonRuntimeState(
       },
       providerOverrides: { ...(connection.provider ? { provider: connection.provider } : {}), ...(connection.baseUrl ? { base_url: connection.baseUrl } : {}) },
       agentDefinitions, agentMemory: s => memoryForProject(projectRootFor(s)), agentSelfMemory: s => getAgentSelfMemory(s.agentId, projectRootFor(s)),
-      gitInfoForSession: s => collectGitInfo(resolve(s.cwd)),
+      gitInfoForSession: s => collectGitInfo(resolve(s.cwd)), scratchForSession: s => sessionScratch(home, s.id),
       bootstrapSystemPrompt: ({ agentId, session, model, tools: rt, gitInfo }) => bootstrap({ cwd: session.cwd, ...(gitInfo === undefined ? {} : { gitInfo }), ...(resources.skillRegistry?.markdownIndex() ? { skills: resources.skillRegistry.markdownIndex() } : {}), model, subagents: bootstrapSubagentsForAgent(agentDefinitions, agentId), ...(rt === undefined ? {} : { tools: rt }) }).then(r => r.systemPrompt),
       llm, hookRunnerForSession: s => hooksForWorkspace(s.cwd), runSafetyForSession: (s, f, ...options) => runSafetyRegistry.forSession(s.id, f, ...options),
       recoverEngineFor: systemEngineRecoveryFor(config.runtime, process.env), replyBudgetFor: c => resolveReplyBudget(mergedRuntime, c),
@@ -631,6 +640,7 @@ export async function runDaemonProcess(
     const runtime = buildRuntime(config, projectDirectory, profileStore, interactions, browserManager, {
       ...(connectors ? { connectors } : {}),
       ...(google ? { googleRequest } : {}),
+      ...(localDesktop ? { personalNotes: true as const } : {}),
       ...(buildId ? { buildId } : {}), remoteProviderBindings, learning, reflection: i => daemon.reflectAfterTurn(i),
       onSessionModeChange: sid => announceModeChange?.(sid), exposePtySessions: m => { ptySessions = m },
       exposeSwarmToolHosts: h => { sharedBackgroundCommands = h.backgroundCommands; sharedLspManager = h.lspManager; sharedHooks = h.hooksForWorkspace },
@@ -694,7 +704,7 @@ export async function runDaemonProcess(
       ...(monitorWebhookHub ? { monitorWebhookServer: monitorWebhookHub } : {}), profileStore, autoDiscoverModelCapabilities: true,
       localWindowProbe: i => probeLoadedWindows(i, systemWindowFetch), skillRegistry, declarativeForge, agentPresetRoster, mcpManager,
       onRestart: finish, mcpSettingsStore: new McpSettingsStore(join(home, 'mcp.json')), onShutdown: finish, crashHandlers: true,
-      // XERXES screen control reuses the runtime's single native host under its own session key; it stays off until the owner opts in.
+      // Xerxes screen control reuses the runtime's single native host under its own session key; it stays off until the owner opts in.
       superagentComputerUse: () => {
         // Resolved lazily: buildRuntime has created the runtime's single host by now. No host means unavailable.
         try { return runtimeComputerUseHost?.toolOptions(config.runtime)?.resolveSession?.({ sessionId: 'xerxes-superagent', agentId: 'xerxes', metadata: {} }) }

@@ -120,7 +120,7 @@ test('built-in definitions are TypeScript-owned and retain resolved specialist p
     reviewer: { description: 'Independent read-only review when changed paths or diff context are supplied.' },
     tester: { description: 'Focused test authoring and verification for the current objective.' },
   })
-  expect(defs.get('reviewer')?.allowedTools).toEqual(['ReadFile', 'FileOutlineTool', 'GlobTool', 'GrepTool', 'ListDir'])
+  expect(defs.get('reviewer')?.allowedTools).toEqual(['ReadFile', 'FileOutlineTool', 'GlobTool', 'GrepTool', 'ListDir', 'ViewImage'])
   expect(defs.get('reviewer')?.excludeTools).toEqual(expect.arrayContaining(['AgentTool', 'SpawnAgents', 'WriteFile', 'FileEditTool', 'exec_command']))
   expect(defs.get('reviewer')?.systemPrompt).toContain('read-only code review specialist')
   expect(defs.get('tester')?.allowedTools).toEqual(expect.arrayContaining(['ReadFile', 'WriteFile', 'FileEditTool', 'exec_command', 'ListDir']))

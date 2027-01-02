@@ -31,7 +31,7 @@ export const HUB_METHODS = [
   'supervisor.thread.open', 'supervisor.message.submit', 'supervisor.turn.cancel', 'supervisor.confirmation.respond',
   'supervisor.action.status', 'hub.machines.list', 'supervisor.config.get', 'supervisor.config.options', 'supervisor.config.set',
   'supervisor.autopilot.get', 'supervisor.autopilot.set', 'supervisor.watch.list', 'supervisor.watch.set',
-  'supervisor.control.get', 'supervisor.control.set', 'supervisor.jobs.list', 'supervisor.memory.list',
+  'supervisor.control.get', 'supervisor.control.set', 'supervisor.needs.list', 'supervisor.needs.update', 'supervisor.jobs.list', 'supervisor.memory.list',
   'supervisor.schedules.list', 'supervisor.dots.list', 'supervisor.watches.list', 'supervisor.inbox.list',
   'supervisor.inbox.mark_read', 'supervisor.envelopes.list', 'supervisor.envelopes.grant', 'supervisor.envelopes.revoke',
   ...HUB_SLACK_METHODS,

@@ -103,8 +103,18 @@ export interface ThinkingRequest {
   readonly effort?: string
 }
 
+/** What the provider said when its safety checks declined a request. */
+export interface ModelDecline {
+  readonly category?: string
+  readonly explanation?: string
+}
+
 export interface LlmDelta {
+  /** Another model answered, because the requested one declined. */
+  readonly answeredBy?: string
   readonly content?: string
+  /** Everything sent before this was part of a declined attempt and is not an answer. */
+  readonly declined?: ModelDecline
   readonly finishReason?: string
   readonly thinking?: string
   readonly thinkingSignature?: string
@@ -113,7 +123,9 @@ export interface LlmDelta {
 }
 
 export interface LlmCompletion {
+  readonly answeredBy?: string
   readonly content: string
+  readonly declined?: ModelDecline
   readonly finishReason?: string
   readonly thinking?: string
   readonly thinkingSignature?: string
@@ -1053,7 +1065,16 @@ export async function collectLlmCompletion(stream: AsyncIterable<LlmDelta>, onTe
   let finishReason: string | undefined
   let thinkingSignature: string | undefined
   let usage: TokenUsage | undefined
+  let declined: ModelDecline | undefined
+  let answeredBy: string | undefined
   for await (const delta of stream) {
+    if (delta.declined) {
+      declined = delta.declined
+      answeredBy = undefined
+      content.length = 0; thinking.length = 0; thinkingSignature = undefined
+      toolCalls.clear(); occurrences.clear()
+    }
+    if (delta.answeredBy) answeredBy = delta.answeredBy
     if (delta.content) { content.push(delta.content); onText?.(delta.content) }
     if (delta.thinking) thinking.push(delta.thinking)
     if (delta.thinkingSignature) thinkingSignature = delta.thinkingSignature
@@ -1068,6 +1089,8 @@ export async function collectLlmCompletion(stream: AsyncIterable<LlmDelta>, onTe
   return {
     content: content.join(''),
     toolCalls: [...toolCalls.values()],
+    ...(answeredBy === undefined ? {} : { answeredBy }),
+    ...(declined === undefined ? {} : { declined }),
     ...(finishReason === undefined ? {} : { finishReason }),
     ...(thinking.length ? { thinking: thinking.join('') } : {}),
     ...(thinkingSignature === undefined ? {} : { thinkingSignature }),

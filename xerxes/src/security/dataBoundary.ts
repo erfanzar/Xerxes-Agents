@@ -274,6 +274,9 @@ export class DataBoundary {
       if (/[*?[{]/.test(t)) { const p = literalPrefix(t); if (p && this.isPrivatePath(p)) return p; if (this.overlapsPrivate(p || '.')) return `${t} overlaps private paths` }
       else if (isDirectory(resolve(this.root, expandHome(t))) && this.overlapsPrivate(t)) return `${t} contains private paths`
     }
+    if (Array.isArray(inputs.images)) {
+      for (const e of inputs.images) if (isRecord(e) && typeof e.path === 'string' && e.path.trim() && this.isPrivatePath(e.path)) return e.path
+    }
     if (Array.isArray(inputs.files)) {
       const repoBase = typeof inputs.repo_path === 'string' && inputs.repo_path.trim() ? inputs.repo_path : '.'
       for (const e of inputs.files) if (typeof e === 'string' && e.trim() && (this.isPrivatePath(e) || this.isPrivatePath(join(repoBase, e)))) return e

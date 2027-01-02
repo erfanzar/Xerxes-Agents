@@ -55,7 +55,7 @@ export function createLiveVoice(options: LiveVoiceOptions): LiveVoiceControl {
     if (!supportsLive(capabilities)) throw new Error('Live voice is not available on this Hub.')
     if (run !== undefined) throw new Error('A live session is already open.')
     const conversation = options.conversationId()
-    if (conversation === undefined) throw new Error('Open the XERXES tab first, then talk.')
+    if (conversation === undefined) throw new Error('Open the Xerxes chat first, then talk.')
     const target: LiveRun = { abort: new AbortController(), id: newId(), startedAt: now(), capture: undefined, generation: 0, sequence: 0, ready: false, preRoll: [], level: 0, loud: 0, levelTimer: undefined, offClosed: undefined }
     run = target; core.setLive(true); state.dispatch({ type: 'live', active: true }); core.unlockAudio()
     try {

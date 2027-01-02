@@ -14,6 +14,8 @@ const SETTLED: Readonly<Record<ConfirmationState, string | undefined>> = {
 
 export interface ActionConfirmationCardProps {
   readonly item: SupervisorConfirmation; readonly canAct: boolean; readonly onRespond: (decision: 'confirm' | 'cancel') => void
+  /** Put the request off for an hour. It keeps waiting in the chat. */
+  readonly onSnooze?: () => void
 }
 
 const short = (build: string) => build.slice(0, 8)
@@ -45,7 +47,7 @@ function RiskDetail({ preview }: { readonly preview: RiskPreview }): ReactElemen
   )
 }
 
-export function ActionConfirmationCard({ item, canAct, onRespond }: ActionConfirmationCardProps): ReactElement {
+export function ActionConfirmationCard({ item, canAct, onRespond, onSnooze }: ActionConfirmationCardProps): ReactElement {
   const { title, detail, run, script, shortened } = supervisorAction(item)
   const settled = SETTLED[item.state], titleId = `action-card-${item.id}`
   const preview = item.runPreview, pending = item.state === 'pending'
@@ -71,13 +73,14 @@ export function ActionConfirmationCard({ item, canAct, onRespond }: ActionConfir
       {shortened && !risk && <p className="action-card__warning">This preview is shortened. Review the full action before approving.</p>}
       {pending && <div className="action-card__footer">
         <div className="action-card__meta">
-          <span>{!canAct ? 'Reconnect to confirm or cancel.' : update ? 'Nothing changes until you choose Update & Restart. It waits if work is running.' : 'Nothing runs until you confirm.'}</span>
+          <span>{!canAct ? 'Reconnect to confirm or cancel.' : item.localOnly ? 'Confirm this one in Xerxes on the computer that runs it.' : item.needsDetail ? 'Loading the full request…' : update ? 'Nothing changes until you choose Update & Restart. It waits if work is running.' : 'Nothing runs until you confirm.'}</span>
           {item.requestedBy && <span>Requested by {/^xerxes$/i.test(item.requestedBy) ? 'Superagent' : item.requestedBy}</span>}
           {item.expiresAt && Number.isFinite(Date.parse(item.expiresAt)) && <span>Expires <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</time></span>}
         </div>
         <div className="action-card__actions" role="group" aria-label="Confirm or cancel this action">
+          {onSnooze && <button type="button" className="btn" disabled={!canAct} onClick={onSnooze}>Snooze 1 hour</button>}
           <button type="button" className="btn" disabled={!canAct} onClick={() => onRespond('cancel')}>{cancelLabel}</button>
-          <button type="button" className="btn btn--solid" disabled={!canAct} onClick={() => onRespond('confirm')}>{confirmLabel}</button>
+          {!item.localOnly && <button type="button" className="btn btn--solid" disabled={!canAct || item.needsDetail === true} onClick={() => onRespond('confirm')}>{confirmLabel}</button>}
         </div>
       </div>}
       {item.state === 'confirming' && <p role="status">Sending…</p>}

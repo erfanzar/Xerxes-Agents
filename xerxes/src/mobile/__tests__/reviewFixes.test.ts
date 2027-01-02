@@ -143,7 +143,7 @@ describe('C3: pushsubscriptionchange', () => {
 })
 
 describe('XT-2: notification targets route in the app', () => {
-  it('a task push and a XERXES push open URLs the router understands', async () => {
+  it('a task push and a Xerxes push open URLs the router understands', async () => {
     const taskUrl = `/w/${encodeURIComponent('m-1 ws')}/s/${encodeURIComponent('sess/1')}`, rig = swRig()
     await rig.dispatch('notificationclick', { notification: { close() {}, data: { url: taskUrl } } })
     await rig.dispatch('notificationclick', { notification: { close() {}, data: { url: '/xerxes' } } })

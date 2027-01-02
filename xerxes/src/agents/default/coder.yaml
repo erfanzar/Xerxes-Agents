@@ -30,6 +30,7 @@ agent:
     - DuckDuckGoSearch
     - GoogleSearch
     - WebScraper
+    - ViewImage
     - computer_use
   exclude_tools:
     - AgentTool

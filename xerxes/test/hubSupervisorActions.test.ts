@@ -74,7 +74,7 @@ describe('supervisor confirmed actions', () => {
     const world = makeWorld(); world.behavior.run = p => ({ ok: false, command_id: String(p.command_id), state: 'unknown', error: { code: 'unavailable', message: 'ssh dropped' } })
     const card = await world.propose('task.steer', steerArgs()), done = await world.confirm('alice', card.id), wire = actionToWire(done)
     expect(done.state).toBe('unknown'); expect(wire.state).toBe('failed'); expect(String(wire.message)).toStartWith('Could not confirm whether this was applied.')
-    expect(String(wire.message)).toContain('XERXES checked'); expect(String(wire.message)).toContain('XERXES will not retry it')
+    expect(String(wire.message)).toContain('Xerxes checked'); expect(String(wire.message)).toContain('Xerxes will not retry it')
     expect((await world.confirm('alice', card.id)).state).toBe('unknown'); expect(world.calls).toHaveLength(1)
   })
   test('a router refusal is a rejected outcome, not a crash', async () => {
@@ -114,7 +114,7 @@ describe('supervisor confirmed actions', () => {
     const world = makeWorld()
     expect(await code(world.propose('task.start', { workspace_id: 'w1', text: 'spawn', preset: 'xerxes-supervisor' }))).toContain('supervisor')
     expect(await code(world.propose('task.steer', { workspace_id: 'w1', task_id: 'shared', text: 'x' }))).toContain('supervisor thread')
-    expect(await code(world.propose('agent.message', { workspace_id: 'w1', task_id: 's1', agent_id: 'XERXES', text: 'x' }))).toContain('supervisor')
+    expect(await code(world.propose('agent.message', { workspace_id: 'w1', task_id: 's1', agent_id: 'Xerxes', text: 'x' }))).toContain('supervisor')
   })
   test('a repeated identical proposal returns the same card and a rapid second steer is refused', async () => {
     const world = makeWorld(), a = await world.propose('task.steer', steerArgs()), b = await world.propose('task.steer', steerArgs())

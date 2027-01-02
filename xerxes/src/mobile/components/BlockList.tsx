@@ -61,7 +61,7 @@ const COMMAND_HELPERS = new Set(['check_command', 'kill_command', 'pty_open', 'p
 const GROUP_FMT: Readonly<Record<GroupKind, (n: number) => string>> = {
   run: n => `ran ${plural(n, 'command')}`, check: n => plural(n, 'command check'), edit: n => `edited ${plural(n, 'file')}`,
   read: n => `read ${plural(n, 'file')}`, search: n => plural(n, 'search', 'searches'), web: n => plural(n, 'web fetch', 'web fetches'),
-  agents: n => plural(n, 'agent step'), plan: n => plural(n, 'plan update'), other: n => plural(n, 'other tool'),
+  agents: n => plural(n, 'agent step'), plan: n => plural(n, 'plan update'), other: n => `used ${plural(n, 'tool')}`,
 }
 
 export function groupLabel(tools: readonly ToolBlock[]): string {
@@ -90,7 +90,7 @@ export function BlockList({ blocks, prefix }: { blocks: readonly Block[]; prefix
         return (
           <li key={`${prefix}:group:${row[0]!.callId}`} data-block-id={`group:${row[0]!.callId}`} className="block block-tools">
             <details className="fold tool-group">
-              <summary>{groupLabel(row)}{running ? <span className="tool-state tool-working"> · running</span> : null}{failed > 0 ? <span className="tool-state tool-error"> · {failed} failed</span> : null}</summary>
+              <summary><span>{groupLabel(row)}{running ? <span className="tool-state tool-working"> · running</span> : null}{failed > 0 ? <span className="tool-state tool-error"> · {failed} failed</span> : null}</span></summary>
               <ol className="tool-rows" aria-label="Tool steps">{row.map(t => <li key={t.callId} data-block-id={blockKey(t)}><ToolRow tool={toolViewOf(t)} /></li>)}</ol>
             </details>
           </li>

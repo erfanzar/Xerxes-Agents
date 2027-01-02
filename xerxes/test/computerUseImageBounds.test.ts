@@ -54,7 +54,7 @@ test('formatCaptureResult emits the declared media type and surfaces capture war
   expect(res.text_summary).toContain('Warning: screenshot could not be downscaled')
 })
 
-test('supersedeScreenshotToolResults keeps only the latest capture inline', () => {
+test('supersedeScreenshotToolResults keeps only the latest capture when the budget is one image', () => {
   const first = screenshotPayload(1568, 1018, 'A'.repeat(400)); const second = screenshotPayload(800, 520, 'B'.repeat(200))
   const messages: ChatMessage[] = [
     { role: 'user', content: 'look at my screen' },
@@ -63,13 +63,14 @@ test('supersedeScreenshotToolResults keeps only the latest capture inline', () =
     { role: 'tool', content: second, name: 'computer_use', tool_call_id: 'call-3' },
   ]
   expect(isScreenshotToolResult(first)).toBe(true); expect(isScreenshotToolResult('plain text result')).toBe(false)
-  expect(supersedeScreenshotToolResults(messages)).toBe(1)
+  expect(supersedeScreenshotToolResults(messages)).toBe(0)
+  expect(supersedeScreenshotToolResults(messages, 1)).toBe(1)
   const [, sup, untouched, latest] = messages
   expect(sup?.role).toBe('tool'); if (sup?.role !== 'tool') throw new Error('unreachable')
   expect(sup.content).toBe('[screenshot omitted: 300 bytes, 1568x1018]')
   expect(sup.tool_call_id).toBe('call-1'); expect(sup.name).toBe('computer_use')
   expect(untouched?.content).toBe('plain text result'); expect(latest?.content).toBe(second)
-  expect(supersedeScreenshotToolResults(messages)).toBe(0); expect(latest?.content).toBe(second)
+  expect(supersedeScreenshotToolResults(messages, 1)).toBe(0); expect(latest?.content).toBe(second)
 })
 
 test('omittedScreenshotMarker degrades gracefully on unparseable payloads', () => {
@@ -77,7 +78,7 @@ test('omittedScreenshotMarker degrades gracefully on unparseable payloads', () =
   expect(omittedScreenshotMarker('[screenshot omitted: 1 bytes, 1x1]')).toBe('[screenshot omitted: 1 bytes, 1x1]')
 })
 
-test('streaming loop collapses superseded screenshots so only the latest capture stays inline', async () => {
+test('streaming loop keeps only the latest capture when the context window is small', async () => {
   const state = createAgentState()
   const requests: CompletionRequest[] = []
   const llm: LlmClient = {
@@ -91,7 +92,7 @@ test('streaming loop collapses superseded screenshots so only the latest capture
   const COMPUTER_USE: ToolDefinition = { type: 'function', function: { name: 'computer_use', description: 'Desktop control.', parameters: { type: 'object', properties: { action: { type: 'string' } } } } }
   let confirmations = 0
   for await (const _ of runTurn({ model: 'gpt-4o', permissionMode: 'accept-all', state, tools: [COMPUTER_USE], userMessage: 'watch the screen twice' }, {
-    llm, toolExecutor, permissionBroker: { request: async () => { confirmations++; return 'approve' } },
+    llm, toolExecutor, contextWindow: 16_000, permissionBroker: { request: async () => { confirmations++; return 'approve' } },
   })) { /* drain */ }
   expect(confirmations).toBe(2)
 

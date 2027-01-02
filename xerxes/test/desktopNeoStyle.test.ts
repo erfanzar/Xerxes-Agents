@@ -88,6 +88,8 @@ test('Neo text clears WCAG AA on every surface, in dark and light', async () => 
       }
     }
     expect(contrast(rgb('--x-on-accent'), rgb('--x-accent'))).toBeGreaterThanOrEqual(4.5)
+    const stop = block(css, `${selector} .atelier .railcard--status`)
+    for (const fill of ['--x-stop-bg', '--x-stop-hover']) expect(contrast(parseHex(stop['--x-stop-fg']!)!, parseHex(stop[fill]!)!)).toBeGreaterThanOrEqual(4.5)
   }
 })
 

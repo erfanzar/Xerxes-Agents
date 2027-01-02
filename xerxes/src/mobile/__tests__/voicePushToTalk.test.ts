@@ -37,7 +37,7 @@ describe('push-to-talk controller', () => {
   it('checks capabilities, the conversation and the format before opening the microphone', async () => {
     const off = voiceRig({ caps: caps({ enabled: false }) }); await expect(ptt(off).start()).rejects.toThrow('not available'); expect(off.mic.opened).toBe(0)
     const sttOff = voiceRig({ caps: caps({ stt: { available: false, reason: 'not configured' } }) }); await expect(ptt(sttOff).start()).rejects.toThrow('not available'); expect(sttOff.mic.opened).toBe(0)
-    const noThread = voiceRig(); await expect(ptt(noThread, { conversation: undefined }).start()).rejects.toThrow('XERXES tab'); expect(noThread.mic.opened).toBe(0)
+    const noThread = voiceRig(); await expect(ptt(noThread, { conversation: undefined }).start()).rejects.toThrow('Xerxes chat'); expect(noThread.mic.opened).toBe(0)
     const noFormat = voiceRig(); noFormat.mic.supported.clear()
     await expect(ptt(noFormat).start()).rejects.toMatchObject({ kind: 'format' })
     expect([noFormat.mic.opened, noFormat.hub.sockets.length]).toEqual([0, 0])

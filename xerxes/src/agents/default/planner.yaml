@@ -25,6 +25,7 @@ agent:
     - GlobTool
     - GrepTool
     - ListDir
+    - ViewImage
     - DuckDuckGoSearch
     - GoogleSearch
     - WebScraper

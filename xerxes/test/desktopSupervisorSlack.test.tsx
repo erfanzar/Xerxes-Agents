@@ -141,7 +141,7 @@ test('Slack navigation is owner-only; the isolated DM does not have a shared com
   expect(view(false)).not.toContain('>Slack</button>')
   const html = renderToStaticMarkup(<SlackDirectMessage contact={contact} client={client} onBack={() => {}} />)
   expectMarkupContainsAll(html, ['Private Slack direct message', `<code>${dest.team_id}</code>`, `<code>${dest.user_id}</code>`])
-  expect(html).not.toContain('Message to XERXES')
+  expect(html).not.toContain('Message to Xerxes')
   expect(html).not.toContain('Send to Slack')
   expect(calls).toEqual([])
 })
@@ -170,7 +170,7 @@ test('status accepts only the Hub Slack callback as the manifest redirect', asyn
 
 test('app setup is two in-app steps with a pre-filled user-scope manifest that points back at this Hub', () => {
   const html = renderToStaticMarkup(<SlackAppSetup redirectUrl={redirect} disabled={false} openApp={() => {}} openTokenPage={() => {}} onCreate={() => {}} onSave={() => {}} />)
-  expectMarkupContainsAll(html, ['Set up automatically', 'Open Slack token page', 'Set it up by hand instead', 'Create XERXES app in Slack', 'Copy manifest', 'Client ID', 'type="password"', 'xoxe.xoxp-'])
+  expectMarkupContainsAll(html, ['Set up automatically', 'Open Slack token page', 'Set it up by hand instead', 'Create Xerxes app in Slack', 'Copy manifest', 'Client ID', 'type="password"', 'xoxe.xoxp-'])
   expect(html).not.toContain('User OAuth Token')
   expect(html.match(/<li>/g)).toHaveLength(4)
   const url = new URL(slackCreateAppUrl(redirect))
@@ -184,7 +184,7 @@ test('app setup is two in-app steps with a pre-filled user-scope manifest that p
 })
 
 test('setupError avoids duplicate Try again copy while still adding retry guidance when absent', () => {
-  const alreadyActionable = 'Slack couldn’t create the XERXES app. Try again, or set it up by hand.'
+  const alreadyActionable = 'Slack couldn’t create the Xerxes app. Try again, or set it up by hand.'
   expect(setupError(new HubRequestError('unavailable', alreadyActionable))).toBe(alreadyActionable)
   expect(setupError(new HubRequestError('unavailable', 'Slack is temporarily unavailable.'))).toBe('Slack is temporarily unavailable. Try again in a moment.')
   expect(setupError(new HubRequestError('rate_limited', 'Slack rate limited the request.'))).toBe('Slack rate limited the request. Try again in a moment.')

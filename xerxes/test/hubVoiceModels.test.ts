@@ -17,7 +17,7 @@ afterEach(disposeAll)
 
 const bytes = new TextEncoder().encode('{"test":true}'), hash = createHash('sha256').update(bytes).digest('hex')
 const fixtureModel = (m: VoiceModel): VoiceModel => ({ ...m, files: m.files.map(f => ({ ...f, size: bytes.length, sha256: hash })) })
-const models: Record<VoiceModelId, VoiceModel> = { vad: fixtureModel(VOICE_MODELS.vad), stt_base: fixtureModel(VOICE_MODELS.stt_base), stt_tiny: fixtureModel(VOICE_MODELS.stt_tiny), tts: fixtureModel(VOICE_MODELS.tts) }
+const models: Record<VoiceModelId, VoiceModel> = { vad: fixtureModel(VOICE_MODELS.vad), tts: fixtureModel(VOICE_MODELS.tts) }
 const headers = { cookie: 'who=alice' }
 const relativeOf = (e: ResolvedVoiceModelFile, rev = e.model.revision) => `${e.model.repo}/resolve/${rev}/${e.file.path}`
 const publishedFiles = (stateDir: string) => readdir(join(stateDir, 'voice-models'), { recursive: true }).catch(() => [] as string[])
@@ -251,7 +251,7 @@ describe('Hub same-origin voice model HTTP', () => {
     const f = await fixtureStore(), hub = await startFixture({ server: { voiceModels: f.store } })
     expect(await (await fetch(hub.url('/api/hub/v1/voice/models'), { headers })).json()).toMatchObject({ enabled: true, models: { vad: { ready: false, bytes: bytes.length } } }); expect(f.calls).toHaveLength(0)
     await Promise.all(f.store.files('light').map(e => f.store.get(e)))
-    expect(await (await fetch(hub.url('/api/hub/v1/voice/models'), { headers })).json()).toMatchObject({ tiers: { standard: { ready: false }, light: { ready: true, bytes: f.store.files('light').length * bytes.length } }, models: { vad: { ready: true }, stt_tiny: { ready: true }, tts: { ready: false } } })
+    expect(await (await fetch(hub.url('/api/hub/v1/voice/models'), { headers })).json()).toMatchObject({ tiers: { standard: { ready: false }, light: { ready: true, bytes: f.store.files('light').length * bytes.length } }, models: { vad: { ready: true }, tts: { ready: false } } })
     await Bun.write(f.path, new Uint8Array(bytes.length)); expect((await f.store.status()).models.vad.ready).toBe(true)
   })
 

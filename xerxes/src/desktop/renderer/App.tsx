@@ -72,7 +72,7 @@ import { RelayBadge } from './RelayBadge.js'
 import { isVscodeHost } from './host.js'
 import { pageIsInactive } from './pageVisibility.js'
 import { RailJob } from './RailJob.js'
-import { RailStatus, currentActionOf, orbStateOf } from './RailStatus.js'
+import { RailStatus, currentActionOf, orbStateOf, todosOf } from './RailStatus.js'
 import { AgentOrb } from './AgentOrb.js'
 import { AgentsCard } from './AgentsCard.js'
 import { SectionsMenu } from './SectionsMenu.js'
@@ -959,7 +959,7 @@ function SessionMenu({ menu }: { menu: Snapshot['sessionMenu'] }): ReactElement 
 // ── Sidebar ─────────────────────────────────────────────────────────────
 
 export function SidebarViews({ page, open }: { page: DesktopPageName | null; open: (panel: DesktopPanel) => void }): ReactElement {
-  return <div className="studio-segment" role="group" aria-label="Sidebar view"><button type="button" aria-pressed={page === null} className={page === null ? 'is-selected' : ''} onClick={() => open(null)}>Tasks</button><button type="button" aria-pressed={page === 'agents'} className={page === 'agents' ? 'is-selected' : ''} onClick={() => open('agents')}>Agents</button><button type="button" aria-pressed={page === 'xerxes'} className={page === 'xerxes' ? 'is-selected' : ''} onClick={() => open('xerxes')}>XERXES</button></div>
+  return <div className="studio-segment" role="group" aria-label="Sidebar view"><button type="button" aria-pressed={page === null} className={page === null ? 'is-selected' : ''} onClick={() => open(null)}>Tasks</button><button type="button" aria-pressed={page === 'agents'} className={page === 'agents' ? 'is-selected' : ''} onClick={() => open('agents')}>Agents</button><button type="button" aria-pressed={page === 'xerxes'} className={page === 'xerxes' ? 'is-selected' : ''} onClick={() => open('xerxes')}>Xerxes</button></div>
 }
 
 const sidebarFields = [
@@ -1131,7 +1131,7 @@ const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
     <aside id="session-sidebar" className="side" aria-label="Sessions">
       <div className="side__head"><SidebarToggle />{vibes && <VibesModeSwitch page={page} />}</div>
       {vibes ? <div className="side__pad vibes-side"><VibesSideNav snap={snap} page={page} filter={filter} setFilter={setFilter} /></div> : <div className="side__pad">
-        <div className="sidebar-wordmark" aria-label="Xerxes">XERXES</div>
+        <div className="sidebar-wordmark" aria-label="Xerxes">Xerxes</div>
         <SidebarViews page={page} open={open} />
         <button className="newchat" disabled={!online} onClick={() => { if (!snap.turnActive) open(null); store.newChat() }} title={homeLabel(snap) ? `Start a new task in ${homeLabel(snap)} (⌘N, or ⌥⌘N to choose a preset and worktree)` : 'Start a new task (⌘N)'}><Icon name="plus" /><span>New task</span><kbd>⌘ N</kbd></button>
         <button className={`studio-nav${page === 'extensions' ? ' is-selected' : ''}`} aria-pressed={page === 'extensions'} onClick={() => open('extensions')}><Icon name="tools" /><span>{desktopPageTitle('extensions', snap)}</span><LearnedBadge snap={snap} /></button>
@@ -1960,9 +1960,9 @@ function PlanApprovalDecision({ approval, planId, policy, external = false }: Pl
   const askReview = async (): Promise<void> => {
     setReviewMessage('')
     try {
-      if (!await store.askPlanReview(approval.id)) setReviewMessage('XERXES left this decision to you.')
+      if (!await store.askPlanReview(approval.id)) setReviewMessage('Xerxes left this decision to you.')
     } catch (error) {
-      setReviewMessage(error instanceof Error ? error.message : 'XERXES could not review this plan.')
+      setReviewMessage(error instanceof Error ? error.message : 'Xerxes could not review this plan.')
     }
   }
   const choices = external ? PLAN_CHOICES.filter(opt => opt.value === 'current' || opt.value === 'keep') : PLAN_CHOICES
@@ -2015,8 +2015,8 @@ function PlanApprovalDecision({ approval, planId, policy, external = false }: Pl
       {reviewMessage && <div className="plancard__feedback" role="status">{reviewMessage}</div>}
       <div className="plancard__actions">
         {!external && approval.toolName === 'ExitPlanModeTool' && approval.canDelegatePlan && (
-          <button type="button" className="btn" disabled={reviewing} onClick={() => void askReview()} title="XERXES can continue with current permissions or send the plan back. You can still decide first.">
-            {reviewing ? 'XERXES is reviewing…' : 'Ask XERXES to review'}
+          <button type="button" className="btn" disabled={reviewing} onClick={() => void askReview()} title="Xerxes can continue with current permissions or send the plan back. You can still decide first.">
+            {reviewing ? 'Xerxes is reviewing…' : 'Ask Xerxes to review'}
           </button>
         )}
         <button type="button" className="plancard__submit" disabled={!canSubmit} onClick={submit}>{choice === 'keep' ? 'Send feedback' : 'Continue with the plan'} <kbd>⌘</kbd><kbd>↵</kbd></button>
@@ -2874,8 +2874,6 @@ export function FilesChangedCard({ group, changes, cwd }: { group: readonly Snap
 
 // ── Right rail ──────────────────────────────────────────────────────────
 
-const todosOf = (snap: Snapshot) => snap.todos ?? snap.plan?.items.map((item, i) => ({ id: String(i), content: item.text, status: item.done ? 'completed' : 'pending' })) ?? []
-
 export function ComposerTaskSummary({ snap }: { snap: Snapshot }): ReactElement | null {
   const open = useDesktopNavigation(), goal = parseGoal(snap.goal), activityVisible = useContext(ActivityVisible)
   const visibleGoal = goal && ['active', 'paused', 'blocked'].includes(goal.phase) ? goal : null
@@ -2907,16 +2905,6 @@ export function ComposerTaskSummary({ snap }: { snap: Snapshot }): ReactElement 
   </section>
 }
 
-function RailTodos({ snap }: { snap: Snapshot }): ReactElement | null {
-  const todos = todosOf(snap); if (!todos.length) return null
-  const done = todos.filter(i => i.status === 'completed').length
-  return <section className="railcard railcard--todos" aria-label="To-dos">
-    <header className="railcard__head"><span className="railcard__title">To-dos</span><span className="railcard__meta">{done}/{todos.length}</span></header>
-    <ol className="railtodos">{todos.map((item, i) => <li key={`${item.id}:${i}`} data-state={item.status}><span className="railtodos__mark" aria-hidden="true">{item.status === 'completed' ? <T3Icon name="check" size={12} /> : item.status === 'in_progress' ? <AgentOrb size={20} state={snap.turnActive ? orbStateOf(snap) : 'breathing'} live={snap.turnActive} /> : null}</span><span className="railtodos__text">{item.content}</span><span className="sr-only">{item.status === 'completed' ? 'completed' : item.status === 'in_progress' ? 'in progress' : 'pending'}</span></li>)}</ol>
-    {snap.plan && <button className="railtodos__plan" onClick={() => store.setTab('plan')}>Open the plan</button>}
-  </section>
-}
-
 function GoalObjective({ text }: { text: string }): ReactElement {
   const [expanded, setExpanded] = useState(false)
   return <><p className={`goal-objective${expanded ? ' is-expanded' : ''}`}>{text}</p>{text.length > 180 && <button className="goal-expand" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? 'Show less' : 'Show full goal'}</button>}</>
@@ -2935,7 +2923,6 @@ export function ActivityDetails({ snap, selectedAgent = '' }: { snap: Snapshot; 
       {openAgent && <AgentDetailsCard key={openAgent.id} row={openAgent} rows={fleet} sessionKey={snap.sessionKey} />}
       <RailStatus snap={railSnap} />
       {snap.factory?.run && <RailJob run={snap.factory.run} />}
-      <RailTodos snap={snap} />
       {goal ? (
         <section className="railcard railcard--goal" aria-label="Goal">
           <header className="railcard__head"><span className="railcard__title">Goal</span><span className="railcard__meta" data-phase={goal.phase}>{goal.phase}{goal.activation === 'armed' ? ' · armed' : ''}</span></header>

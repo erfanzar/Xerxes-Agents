@@ -9,8 +9,8 @@ export const PROFILE_NOTES_LIMIT = 10_000
 export const PROFILE_IMPORT_LIMIT = PROFILE_NOTES_LIMIT
 export const PROFILE_PASTE_LIMIT = 2_000_000
 export const PROFILE_BYTES_LIMIT = 12 * 1024 * 1024
-/** Most notes one request can recall, for a direct "what do you know about me?". */
-export const PROFILE_RECALL_LIMIT = 200
+/** Most sent notes listed for one chat. The recall budget runs out before a request can hold this many. */
+export const PROFILE_RECALL_LIMIT = 1_200
 export const PROFILE_CATEGORIES = ['background', 'communication', 'workflow', 'preference', 'experience'] as const
 export type ProfileCategory = typeof PROFILE_CATEGORIES[number]
 export type ProfileScope = 'global' | 'project'
@@ -51,16 +51,15 @@ export interface ProfileNote extends ProfileDraft {
   readonly createdAt: number
   readonly updatedAt: number
 }
-export interface ProfileSuggestion extends ProfileNote { readonly replacesId?: string }
 /** `excerpt` holds the relevant parts of a note too long to send whole. */
 export interface ProfileMatch { readonly id: string; readonly reason: string; readonly excerpt?: string }
 export interface ProfileSnapshot {
   readonly revision: number
   readonly enabled: boolean
+  /** Save facts the owner types without being asked. Always false while `enabled` is false. */
   readonly learning: boolean
   readonly chatOff: boolean
   readonly notes: readonly ProfileNote[]
-  readonly suggestions: readonly ProfileSuggestion[]
   readonly used: readonly ProfileMatch[]
 }
 export interface ProfileImportEntry {
@@ -71,8 +70,7 @@ export interface ProfileImportEntry {
 export type ProfileMutation =
   | { readonly action: 'configure'; readonly enabled: boolean; readonly learning: boolean }
   | { readonly action: 'chat'; readonly off: boolean }
-  | { readonly action: 'save'; readonly note: ProfileDraft; readonly id?: string }
+  /** `enable` turns recall on in the same write, only when the owner chose it on screen. */
+  | { readonly action: 'save'; readonly note: ProfileDraft; readonly id?: string; readonly enable?: true }
   | { readonly action: 'forget'; readonly id: string }
-  | { readonly action: 'accept'; readonly id: string; readonly note: ProfileDraft; readonly replaceId?: string }
-  | { readonly action: 'dismiss'; readonly id: string }
-  | { readonly action: 'import'; readonly entries: readonly ProfileImportEntry[] }
+  | { readonly action: 'import'; readonly entries: readonly ProfileImportEntry[]; readonly enable?: true }

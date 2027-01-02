@@ -22,7 +22,7 @@ const READ_ONLY_OBJECTIVE_TOOL_NAMES = new Set(['file_outline', 'file_outline_to
 const MUTATING_TOOL_NAMES = new Set([
   'agent_memory_append', 'agent_memory_journal', 'agent_memory_learn', 'agent_memory_write', 'agent_tool', 'append_file', 'apply_patch', 'apply_patch_tool',
   'copy_file', 'delete_file', 'enter_worktree_tool', 'exit_worktree_tool', 'file_edit_tool', 'find_and_replace', 'generate_image', 'git_add', 'git_apply_patch',
-  'handoff_tool', 'move_file', 'notebook_edit_tool', 'remote_trigger_tool', 'reset_agent', 'schedule_cron_tool', 'send_input', 'send_message_tool', 'spawn_agent',
+  'handoff_tool', 'move_file', 'notebook_edit_tool', 'remember_about_user', 'remote_trigger_tool', 'reset_agent', 'schedule_cron_tool', 'send_input', 'send_message_tool', 'spawn_agent',
   'spawn_agents', 'task_create_tool', 'task_stop_tool', 'task_update_tool', 'web_click', 'write', 'write_file', 'xlsx_convert', 'xlsx_writer',
 ])
 const VERIFICATION_SCRIPT_NAMES = /^(?:bench(?:mark)?|build|check|compile|lint|test|tests|typecheck|verify)(?::[\w.-]+)?$/

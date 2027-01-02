@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureHubDirectories, hubPaths } from '../src/hub/paths.js'
@@ -65,6 +65,18 @@ describe('Hub workspace registry', () => {
     expect(imported.workspaces).toHaveLength(1); expect(imported.workspaces[0]).toMatchObject({ label: 'Build', projectDir: '/srv/build', endpoint: { kind: 'ssh', sshAlias: 'user@build:2222', remoteProjectDir: '/srv/build' }, connection: { autoConnect: false }, consent: { bootstrap: false, update: false } })
     expect((await registry.importMachines(1, paths.machinesPath)).workspaces).toHaveLength(1); expect(await readFile(paths.machinesPath, 'utf8')).toBe(source)
     await expect(registry.importMachines(0, paths.machinesPath)).rejects.toBeInstanceOf(HubRegistryConflictError)
+  })
+  test('closed Desktop connections cannot fill the route list or leave a dead copy of a machine linked over SSH', async () => {
+    const { home, registry } = await fixture(), closed = (n: number) => join(home, `xd-dead0${n}`, 'rpc.sock')
+    const { id } = await registry.upsertSshMachine({ label: 'box', sshAlias: 'box', remoteSocketPath: '/srv/alice/daemon.sock' })
+    const route = (socketPath: string) => ({ via: 'mac', endpoint: { kind: 'local', socketPath } }), relay = '/srv/hub/.xerxes/tunnels/mac-relay-box.sock', live = join(home, 'xd-live00', 'rpc.sock')
+    await mkdir(join(home, 'xd-live00')); await writeFile(live, '')
+    for (const path of [relay, live, ...Array.from({ length: 10 }, (_, n) => closed(n))]) expect((await registry.addRoute(id, route(path))).added).toBe(true)
+    await registry.upsertMachine({ label: 'box', socketPath: closed(1) }); await registry.upsertMachine({ label: 'other', socketPath: closed(2) })
+    const { workspaces, revision } = await registry.dropClosedDesktopLinks()
+    expect(workspaces.map(w => [w.label, w.endpoint.kind])).toEqual([['box', 'ssh'], ['other', 'local']])
+    expect(workspaces[0]!.routes?.map(r => r.endpoint)).toEqual([route(relay).endpoint, route(live).endpoint] as never)
+    expect((await registry.dropClosedDesktopLinks()).revision).toBe(revision)
   })
   test('machine routes: idempotent by endpoint, sorted hub before mac, only on machine entries, validated', async () => {
     const { registry } = await fixture(), { id } = await registry.upsertMachine({ label: 'TPU', socketPath: '/srv/xerxes/.xerxes/tunnels/tpu-daemon.sock' })

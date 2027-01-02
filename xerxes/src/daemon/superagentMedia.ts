@@ -57,12 +57,12 @@ export function mediaVisionStatus(profile: ProviderProfile, model: string): Medi
 
 export const mediaVision = (profile: ProviderProfile, model: string): boolean => mediaVisionStatus(profile, model) === 'supported'
 
-/** Name the model XERXES really uses: it can differ from the workspace chat's model. */
+/** Name the model Xerxes really uses: it can differ from the workspace chat's model. */
 function visionRefusal(status: Exclude<MediaVisionStatus, 'supported'>, profile: ProviderProfile, model: string): string {
   const label = `${model || 'no model'} on ${profile.name}`
-  if (status === 'route') return `XERXES uses ${label}, but that profile can't serve this model, so images can't be sent. Choose the model again with /model.`
-  if (status === 'text-only') return `XERXES uses ${label}, which doesn't accept images (no vision input). Choose an image-capable model with /model.`
-  return `XERXES uses ${label} and can't confirm it accepts images (vision support unknown). Choose an image-capable model with /model, or try again once the provider's model list loads.`
+  if (status === 'route') return `Xerxes uses ${label}, but that profile can't serve this model, so images can't be sent. Choose the model again with /model.`
+  if (status === 'text-only') return `Xerxes uses ${label}, which doesn't accept images (no vision input). Choose an image-capable model with /model.`
+  return `Xerxes uses ${label} and can't confirm it accepts images (vision support unknown). Choose an image-capable model with /model, or try again once the provider's model list loads.`
 }
 
 export interface SelectedMedia {
@@ -87,7 +87,7 @@ export function createLocalMediaTurn(options: MediaOptions): LocalMediaTurn {
     && sha256Hex(JSON.stringify(options.profile() ?? null)) === revision
   async function access(input: MediaInput, native: boolean, signal?: AbortSignal) {
     signal?.throwIfAborted()
-    if (!profile) throw new Error("XERXES's model profile is missing, so images can't be sent. Choose a model with /model.")
+    if (!profile) throw new Error("Xerxes's model profile is missing, so images can't be sent. Choose a model with /model.")
     if (options.refresh && mediaVisionStatus(profile, model) === 'unknown') {
       try { await options.refresh() } catch { /* Stays unknown and is refused below. */ }
       signal?.throwIfAborted()

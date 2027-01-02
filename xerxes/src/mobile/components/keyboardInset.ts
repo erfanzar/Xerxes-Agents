@@ -13,6 +13,7 @@ export function keyboardInset(innerHeight: number, viewport: VisualViewportLike 
 
 export interface KeyboardInsetHost {
   readonly innerHeight: number
+  readonly innerWidth?: number | undefined
   readonly visualViewport: (VisualViewportLike & Pick<EventTarget, 'addEventListener' | 'removeEventListener'>) | null
   readonly addEventListener?: EventTarget['addEventListener'] | undefined
   readonly removeEventListener?: EventTarget['removeEventListener'] | undefined
@@ -31,11 +32,14 @@ const KEYBOARD_OPEN_THRESHOLD_PX = 100
 export function trackKeyboardInset(host: KeyboardInsetHost, root: KeyboardInsetRoot): () => void {
   const viewport = host.visualViewport
   if (viewport === null) return () => {}
-  let rafHandle: number | undefined
+  let rafHandle: number | undefined, tallest = 0, width = host.innerWidth
   const apply = (): void => {
+    // Some phones shrink the page together with the visible area, so compare with the tallest page seen at this width.
+    if (host.innerWidth !== width) { width = host.innerWidth; tallest = 0 }
+    tallest = Math.max(tallest, host.innerHeight)
     root.style.setProperty('--keyboard-inset', `${keyboardInset(host.innerHeight, viewport)}px`)
     if (Number.isFinite(viewport.height) && viewport.height > 0) root.style.setProperty('--visual-height', `${Math.round(viewport.height)}px`)
-    const shrunk = host.innerHeight - viewport.height
+    const shrunk = tallest - viewport.height
     if (Number.isFinite(shrunk) && shrunk > KEYBOARD_OPEN_THRESHOLD_PX) root.setAttribute?.('data-keyboard', 'open')
     else root.removeAttribute?.('data-keyboard')
   }

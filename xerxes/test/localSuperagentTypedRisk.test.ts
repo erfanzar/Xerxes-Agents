@@ -47,7 +47,7 @@ test('a live private owner message reaches the typed risk path end to end; Confi
     await agent.send({ text: 'Look at Notes for me.' })
     await waitUntil(() => events.some(e => e.kind === 'message' && (e.message as { text?: string }).text === 'Off.'))
     expect(cards()).toHaveLength(0)
-    expect(toolOutputs.some(o => o.includes('Screen control for XERXES is off'))).toBe(true)
+    expect(toolOutputs.some(o => o.includes('Screen control for Xerxes is off'))).toBe(true)
 
     expect((await agent.setComputerUse(true)).ok).toBe(true)
     script = [propose('c1'), reply('Waiting for you.')]

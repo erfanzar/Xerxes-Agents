@@ -1,74 +1,49 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { AutoTokenizer, StyleTextToSpeech2Model, pipeline, type AutomaticSpeechRecognitionPipeline, type ProgressCallback } from '@huggingface/transformers'
+/** Kokoro, the voice that speaks replies. Speech recognition runs on the Mac, never here. */
+
+import { AutoTokenizer, StyleTextToSpeech2Model, type ProgressCallback } from '@huggingface/transformers'
 import { KokoroTTS } from 'kokoro-js'
 
-import { VOICE_CALL_TTS_VOICE, VOICE_MODELS, tierDownloadBytes, type VoiceModelTier } from '../../../client/voiceModelManifest.js'
-import { padToSttFrames } from './logic.js'
+import { VOICE_CALL_TTS_VOICE, VOICE_MODELS, tierDownloadBytes } from '../../../client/voiceModelManifest.js'
 import { workerFailureMessage, type CallWorkerRequest, type CallWorkerResponse } from './protocol.js'
 import { configureCallWorker, workerErrorDetail } from './workerEnvironment.js'
 
 const scope = configureCallWorker(), queue: CallWorkerRequest[] = [], liveIds = new Set<number>(), cancelled = new Set<number>()
-let stt: AutomaticSpeechRecognitionPipeline | undefined, sttDevice: 'webgpu' | 'wasm' = 'wasm', tier: VoiceModelTier = 'standard'
 let tts: KokoroTTS | undefined, stopping = false, running = false
 const yieldToMessages = (): Promise<void> => new Promise(r => setTimeout(r, 0))
 const emit = (res: CallWorkerResponse, transfer?: Transferable[]): void => {
   if (!cancelled.has(res.id) && (!stopping || res.type === 'done')) scope.postMessage(res, transfer)
 }
 
-async function load(request: Extract<CallWorkerRequest, { type: 'load' }>): Promise<void> {
-  tier = request.tier
-  let notice: string | undefined
+async function load(id: number): Promise<void> {
+  const spec = VOICE_MODELS.tts, total = tierDownloadBytes('standard')
   const totals = new Map<string, number>(), vadBytes = VOICE_MODELS.vad.files.reduce((sum, f) => sum + f.size, 0)
   const progress: ProgressCallback = value => {
-    if (value.status === 'progress') totals.set(`${value.name}/${value.file}`, value.loaded)
+    if (value.status === 'progress') totals.set(value.file, value.loaded)
     else if (value.status === 'done') {
-      const file = Object.values(VOICE_MODELS).find(m => m.repo === value.name)?.files.find(f => f.path === value.file)
-      if (file) totals.set(`${value.name}/${value.file}`, file.size)
+      const file = spec.files.find(f => f.path === value.file)
+      if (file) totals.set(value.file, file.size)
     }
-    const total = tierDownloadBytes(tier)
-    emit({ id: request.id, type: 'progress', progress: { loaded: Math.min(total, vadBytes + [...totals.values()].reduce((a, b) => a + b, 0)), total } })
+    emit({ id, type: 'progress', progress: { loaded: Math.min(total, vadBytes + [...totals.values()].reduce((a, b) => a + b, 0)), total } })
   }
-  if (tier === 'standard' && !request.recognitionOnly) {
-    const spec = VOICE_MODELS.tts
-    let model: StyleTextToSpeech2Model | undefined
-    try {
-      model = await StyleTextToSpeech2Model.from_pretrained(spec.repo, { revision: spec.revision, dtype: spec.dtype, device: 'wasm', progress_callback: progress })
-      tts = new KokoroTTS(model, await AutoTokenizer.from_pretrained(spec.repo, { revision: spec.revision, progress_callback: progress }))
-      await tts.generate('Ready.', { voice: VOICE_CALL_TTS_VOICE })
-    } catch {
-      await model?.dispose(); tts = undefined; tier = 'light'
-      notice = 'Kokoro could not load. Using Light with the phone’s built-in English voice for this call.'
-    }
-  }
-  if (stopping) return
-  const sttSpec = tier === 'standard' ? VOICE_MODELS.stt_base : VOICE_MODELS.stt_tiny
-  const useGpu = sttSpec.dtype === 'fp32' && scope.navigator.gpu !== undefined && request.forceWasm !== true
-  const device = useGpu ? 'webgpu' : 'wasm'
+  let model: StyleTextToSpeech2Model | undefined
   try {
-    stt = await pipeline<'automatic-speech-recognition'>('automatic-speech-recognition', sttSpec.repo, { revision: sttSpec.revision, dtype: sttSpec.dtype, device, progress_callback: progress })
-    sttDevice = device
-  } catch (error) {
-    if (!useGpu) throw error
-    emit({ id: request.id, type: 'retry-wasm' }); return
+    model = await StyleTextToSpeech2Model.from_pretrained(spec.repo, { revision: spec.revision, dtype: spec.dtype, device: 'wasm', progress_callback: progress })
+    tts = new KokoroTTS(model, await AutoTokenizer.from_pretrained(spec.repo, { revision: spec.revision, progress_callback: progress }))
+    await tts.generate('Ready.', { voice: VOICE_CALL_TTS_VOICE })
+    emit({ id, type: 'loaded', tier: 'standard' })
+  } catch {
+    await model?.dispose(); tts = undefined
+    emit({ id, type: 'loaded', tier: 'light', notice: 'Kokoro could not load. Using Light with the phone’s built-in English voice for this call.' })
   }
-  emit({ id: request.id, type: 'loaded', tier, ...(notice ? { notice } : {}) })
 }
 
 async function handle(request: CallWorkerRequest): Promise<void> {
-  if (request.type === 'dispose') { await Promise.all([stt?.dispose(), tts?.model.dispose()]); stt = tts = undefined; emit({ id: request.id, type: 'done' }) }
-  else if (request.type === 'load') await load(request)
-  else if (request.type === 'transcribe') {
-    if (!stt || request.samples.length > 480_000) throw new Error('Transcription not ready or audio too long.')
-    let result
-    try { result = await stt(padToSttFrames(request.samples), { max_new_tokens: 256 }) } catch (error) {
-      if (cancelled.has(request.id) || stopping) throw error
-      await yieldToMessages(); emit({ id: request.id, type: sttDevice === 'webgpu' ? 'retry-wasm' : 'restart-speech' }); return
-    }
-    await yieldToMessages()
-    emit({ id: request.id, type: 'transcript', text: (Array.isArray(result) ? result.map(i => i.text).join(' ') : result.text).trim() })
-  } else if (request.type === 'synthesize') {
+  if (request.type === 'dispose') { await tts?.model.dispose(); tts = undefined; emit({ id: request.id, type: 'done' }) }
+  else if (request.type === 'load') await load(request.id)
+  else if (request.type === 'synthesize') {
     if (!tts || request.text.length > 300) throw new Error('Speech output not ready or sentence too long.')
     const audio = await tts.generate(request.text, { voice: VOICE_CALL_TTS_VOICE })
     await yieldToMessages()

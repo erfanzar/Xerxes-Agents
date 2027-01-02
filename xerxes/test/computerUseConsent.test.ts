@@ -83,10 +83,10 @@ test.each(['confirm', 'autonomous', 'no-owner', 'lost-owner', 'subagent'] as con
     totalOutputTokens: 0, turnCount: 0, workspace: cwd,
   }
   let eligible = true, prompts = 0, rounds = 0
-  const profile = { enabled: false, learning: false, revision: 1, chatOff: false, used: [], notes: [], suggestions: [] }
+  const profile = { enabled: false, learning: false, revision: 1, chatOff: false, used: [], notes: [] }
   const personalization: PersonalTurn = {
     context: { projectRoot: cwd, sessionId: chat.id }, text: 'list apps', eligible: () => eligible,
-    store: { get: async () => profile, suggest: async () => profile, recordUsed: async () => {} },
+    store: { get: async () => profile, learn: async () => [], recordUsed: async () => {}, remember: async () => 'saved' },
   }
   const runner = new AgentTurnRunner({
     model: 'offline', permissionMode: 'accept-all', interactions: board, computerUseGate: gate,

@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { afterEach, expect, test } from 'bun:test'
-import { rm } from 'node:fs/promises'
+import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { ProfileStore } from '../src/bridge/profiles.js'
@@ -175,6 +175,59 @@ test('native appends preserve multiple batches on the same segment and restart f
   const root = await directory(); const journal = new TransportEventJournal({ directory: root, fsync: 'batch' }); await journal.start()
   for (let i = 0; i < 4; i++) { journal.append({ project_dir: root, type: 'text_part', payload: { text: String(i) } }); journal.append({ project_dir: root, type: 'think_part', payload: { text: String(i) } }); await journal.flush() }
   await journal.close(); const restart = new TransportEventJournal({ directory: root }); await restart.start(); expect(restart.available).toBe(true); expect(restart.read(restart.cursor(0)).events.map(e => e.sequence)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]); await restart.close()
+})
+
+/** Writes one event per file and returns the files in order. */
+async function journalFiles(root: string, count: number): Promise<{ readonly files: string[]; readonly streamId: string; readonly runtimeId: string }> {
+  const journal = new TransportEventJournal({ directory: root, segmentBytes: 1 }); await journal.start()
+  for (let i = 1; i <= count; i++) { journal.append({ project_dir: root, type: 'text_part', payload: { text: `event ${i}` } }); await journal.flush() }
+  await journal.close()
+  const files = (await readdir(root)).filter(name => name.startsWith('events-')).sort().map(name => join(root, name))
+  expect(files).toHaveLength(count)
+  return { files, streamId: journal.streamId, runtimeId: journal.runtimeId }
+}
+
+test('a leftover older file does not turn live events off', async () => {
+  const root = await directory(); const { files, streamId } = await journalFiles(root, 5); await rm(files[1]!); await rm(files[2]!)
+  const journal = new TransportEventJournal({ directory: root }); await journal.start()
+  expect(journal.available).toBe(true); expect(journal.streamId).toBe(streamId); expect(journal.sequence).toBe(5)
+  expect(journal.read(journal.cursor(0))).toMatchObject({ reset_required: true, reason: 'retention' })
+  expect(journal.read(journal.cursor(3)).events.map(e => e.sequence)).toEqual([4, 5])
+  journal.append({ project_dir: root, type: 'turn_end', payload: {} }); await journal.flush(); await journal.close()
+  const again = new TransportEventJournal({ directory: root }); await again.start()
+  expect(again.available).toBe(true); expect(again.read(again.cursor(3)).events.map(e => e.sequence)).toEqual([4, 5, 6]); await again.close()
+})
+
+test('an unreadable older line is skipped and reported as a gap, never replayed', async () => {
+  const root = await directory(); const { files, streamId } = await journalFiles(root, 4)
+  await Bun.write(files[1]!, `${'\0'.repeat(64)}${await Bun.file(files[1]!).text()}`)
+  const journal = new TransportEventJournal({ directory: root }); await journal.start()
+  expect(journal.available).toBe(true); expect(journal.streamId).toBe(streamId)
+  expect(journal.read(journal.cursor(0))).toMatchObject({ reset_required: true, reason: 'retention' })
+  expect(journal.read(journal.cursor(2)).events.map(e => e.sequence)).toEqual([3, 4]); await journal.close()
+})
+
+test('a damaged or missing newest event starts a new stream so no cursor is reused', async () => {
+  for (const damage of ['unreadable', 'missing'] as const) {
+    const root = await directory(); const { files, streamId, runtimeId } = await journalFiles(root, 3)
+    if (damage === 'missing') await rm(files[2]!); else await Bun.write(files[2]!, `${'\0'.repeat(64)}\n`)
+    const journal = new TransportEventJournal({ directory: root }); await journal.start()
+    expect(journal.available).toBe(true); expect(journal.runtimeId).toBe(runtimeId); expect(journal.streamId).not.toBe(streamId)
+    expect(journal.read(`${streamId}:2`)).toMatchObject({ reset_required: true, reason: 'stream_replaced' })
+    journal.append({ project_dir: root, type: 'turn_end', payload: {} }); await journal.flush()
+    expect(journal.read(journal.cursor(journal.sequence - 1)).events).toMatchObject([{ type: 'turn_end' }]); const current = journal.streamId; await journal.close()
+    const again = new TransportEventJournal({ directory: root }); await again.start()
+    expect(again.available).toBe(true); expect(again.streamId).toBe(current); await again.close()
+  }
+})
+
+test('a large event is saved without padding', async () => {
+  // Bun.write on an append descriptor pads writes over 256 KiB with zero bytes on Linux.
+  const root = await directory(); const journal = new TransportEventJournal({ directory: root }); await journal.start()
+  journal.append({ project_dir: root, type: 'tool_result', payload: { text: 'x'.repeat(600_000) } }); await journal.flush(); await journal.close()
+  const [name] = (await readdir(root)).filter(n => n.startsWith('events-')); const text = await Bun.file(join(root, name!)).text()
+  expect(text.includes('\0')).toBe(false); expect(text.length).toBeLessThan(601_000)
+  const again = new TransportEventJournal({ directory: root }); await again.start(); expect(again.available).toBe(true); expect(again.sequence).toBe(1); await again.close()
 })
 
 test('time retention and foreign cursors return explicit reset gaps', async () => {

@@ -7,12 +7,12 @@ import { CallStepError } from './protocol.js'
 
 export const CALL_SAMPLE_RATE = 16_000, VAD_FRAME_SAMPLES = 512, REPLY_TIMEOUT_MS = 120_000, REPLY_SEND_TIMEOUT_MS = 30_000
 export const BARGE_IN_PROBABILITY = 0.85, BARGE_IN_SECONDS = 0.5, VAD_MIN_SPEECH_SECONDS = 0.15, VAD_MIN_SPEECH_WHILE_SPEAKING_SECONDS = 0.25
-export const VAD_START_HANGOVER_FRAMES = 3, REPLY_IDLE_GRACE_MS = 3000, STT_FRAME_SAMPLES = 80
-export const CALL_TURN_STOPPED_PREFIX = 'XERXES stopped'
-export const CALL_SEND_REFUSED = 'The message was not accepted. Check the XERXES thread before trying again.'
+export const VAD_START_HANGOVER_FRAMES = 3, REPLY_IDLE_GRACE_MS = 3000
+export const CALL_TURN_STOPPED = /^xerxes stopped/i
+export const CALL_SEND_REFUSED = 'The message was not accepted. Check the Xerxes thread before trying again.'
 export const CALL_SEND_FAILED = 'The message could not be sent. Check the thread before trying again.'
-export const CALL_SEND_UNCONFIRMED = 'The Hub did not confirm your message in time. Check the XERXES thread before saying it again.'
-export const CALL_FINISHED_WITHOUT_REPLY = 'XERXES finished without a reply to that. Check the thread for details.'
+export const CALL_SEND_UNCONFIRMED = 'The Hub did not confirm your message in time. Check the Xerxes thread before saying it again.'
+export const CALL_FINISHED_WITHOUT_REPLY = 'Xerxes finished without a reply to that. Check the thread for details.'
 
 export function linkAbort(parent: AbortSignal, child: AbortController): () => void {
   const abort = (): void => child.abort()
@@ -25,12 +25,6 @@ export function rmsLevel(samples: Float32Array): number {
   let energy = 0
   for (const s of samples) energy += s * s
   return Math.min(1, Math.sqrt(energy / Math.max(1, samples.length)) * 4)
-}
-
-export function padToSttFrames(samples: Float32Array, frame = STT_FRAME_SAMPLES): Float32Array {
-  const length = Math.ceil(samples.length / frame) * frame
-  if (length === samples.length) return samples
-  const padded = new Float32Array(length); padded.set(samples); return padded
 }
 
 export const chooseCallTier = (memory: number | undefined, requested?: VoiceModelTier): VoiceModelTier =>
@@ -181,7 +175,7 @@ export interface CallReply { readonly id: string; readonly role: string; readonl
 
 export const matchCallReply = (messages: readonly CallReply[], baseline: ReadonlySet<string>, messageId: string, threadId?: string): CallReply | undefined =>
   messages.find(m =>
-    ((m.role === 'xerxes' && m.origin !== 'wake') || (m.role === 'system' && m.text.startsWith(CALL_TURN_STOPPED_PREFIX)))
+    ((m.role === 'xerxes' && m.origin !== 'wake') || (m.role === 'system' && CALL_TURN_STOPPED.test(m.text)))
     && !baseline.has(m.id)
     && (threadId === undefined || m.threadId === undefined || m.threadId === threadId)
     && (m.causalMessageId === undefined || m.causalMessageId === messageId))
@@ -218,7 +212,7 @@ export function waitForCallReply(input: {
         else if (input.working?.() === false) finish(new CallStepError(CALL_FINISHED_WITHOUT_REPLY))
       }, input.idleGraceMs ?? REPLY_IDLE_GRACE_MS)
     }
-    const timer = setTimeout(() => { if (input.onTimeout) input.onTimeout(); else finish(new Error('XERXES did not reply within 120 seconds. The message remains in your thread.')) }, input.timeoutMs ?? REPLY_TIMEOUT_MS)
+    const timer = setTimeout(() => { if (input.onTimeout) input.onTimeout(); else finish(new Error('Xerxes did not reply within 120 seconds. The message remains in your thread.')) }, input.timeoutMs ?? REPLY_TIMEOUT_MS)
     const sendTimer = setTimeout(() => { if (!accepted) finish(new CallSendError(CALL_SEND_UNCONFIRMED, 'unconfirmed')) }, input.sendTimeoutMs ?? REPLY_SEND_TIMEOUT_MS)
     input.signal.addEventListener('abort', abort, { once: true })
     if (input.signal.aborted) { abort(); return }

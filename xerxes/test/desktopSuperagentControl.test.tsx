@@ -44,6 +44,15 @@ test('Pause and Resume remain separate targets when admission state changes', as
   }
 })
 
+test('when only one part of Xerxes is paused, the panel says so and keeps both buttons usable', async () => {
+  for (const [paused, text] of [[true, 'can still start work'], [false, 'on the Hub are paused']] as const) {
+    const client = mkClient(async () => ({ ...raw, control: { ...raw.control, paused }, partial: true })); await client.load()
+    const html = renderToStaticMarkup(createElement(SuperagentControlPanel, { client, online: true }))
+    expect(html).toContain('Partly paused'); expect(html).toContain(text)
+    for (const label of ['Pause', 'Resume new work']) expect(html.match(new RegExp(`<button[^>]*>${label}</button>`))?.[0]).not.toContain('disabled')
+  }
+})
+
 test('offline owner controls disable changes and do not mutate while rendering', async () => {
   let writes = 0
   const client = mkClient(async m => { if (m.endsWith('.set')) writes++; return raw }); await client.load()

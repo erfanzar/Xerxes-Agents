@@ -4,16 +4,16 @@
 import type { SupervisorConfirmation, SupervisorMessage } from './hubParsers.js'
 import { clip } from './wireSchema.js'
 
-/** XERXES action cards in the conversation timeline (open cards vs settled event lines). Browser-safe. */
+/** Xerxes action cards in the conversation timeline (open cards vs settled event lines). Browser-safe. */
 
 export const isOpenCard = (card: Pick<SupervisorConfirmation, 'state'>): boolean => card.state === 'pending' || card.state === 'confirming'
 
 export function recordLine(card: SupervisorConfirmation, fallbackAt: string): SupervisorMessage {
   const what = clip(`${card.tool}: ${card.summary}`, 220)
-  const text = card.state === 'failed' ? `XERXES failed: ${what}${card.message ? ` (${clip(card.message, 160)})` : ''}`
+  const text = card.state === 'failed' ? `Xerxes failed: ${what}${card.message ? ` (${clip(card.message, 160)})` : ''}`
     : card.state === 'cancelled' ? `Cancelled: ${what}`
     : card.state === 'expired' ? `Expired: ${what}`
-    : card.auto === true ? `XERXES did: ${what}` : `Confirmed: ${what}`
+    : card.auto === true ? `Xerxes did: ${what}` : `Confirmed: ${what}`
   return { id: `card:${card.id}`, role: 'system', text, at: card.createdAt ?? fallbackAt, source: 'text' }
 }
 

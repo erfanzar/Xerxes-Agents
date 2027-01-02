@@ -17,7 +17,8 @@ export interface PoolWorkspace {
   readonly id: string; readonly label: string; readonly endpoint: PoolEndpoint; readonly routes?: readonly PoolRoute[]
   readonly projectDir: string; readonly autoConnect: boolean; readonly bootstrapConsent?: boolean; readonly updateConsent?: boolean; readonly discover?: boolean
 }
-export interface PoolHealth { readonly state: WorkspaceHealth; readonly degraded: boolean; readonly message?: string; readonly runtimeId?: string; readonly instanceId?: string }
+/** `stale` means the last refresh got no answer, so the task list may be old or empty although the state is still online. */
+export interface PoolHealth { readonly state: WorkspaceHealth; readonly degraded: boolean; readonly stale?: boolean; readonly message?: string; readonly runtimeId?: string; readonly instanceId?: string }
 export interface PoolGapNotice { readonly runtimeId: string; readonly workspaceIds: readonly string[]; readonly reason: string; readonly watermark?: string }
 export interface PoolInterruptedNotice { readonly runtimeId: string; readonly workspaceIds: readonly string[]; readonly previousInstanceId: string; readonly instanceId: string }
 export type PoolCallResult =
@@ -42,6 +43,9 @@ export type HubDaemonMethod = (typeof HUB_DAEMON_METHODS)[number]
 export const HUB_MODEL_DAEMON_METHODS = ['hub.models.catalog', 'hub.models.options', 'hub.model.complete'] as const
 export const HUB_LESSON_DAEMON_METHODS = ['lessons.shared.list', 'lessons.shared.apply'] as const
 export type HubLessonDaemonMethod = (typeof HUB_LESSON_DAEMON_METHODS)[number]
+/** The owner's private Superagent chat, kept by the runtime on the Hub's own computer. */
+export const HUB_OWNER_CHAT_DAEMON_METHODS = ['superagent.open', 'superagent.send', 'superagent.cancel', 'superagent.respond', 'superagent.config', 'superagent.safety', 'superagent.needs'] as const
+export type HubOwnerChatDaemonMethod = (typeof HUB_OWNER_CHAT_DAEMON_METHODS)[number]
 export const LESSON_CALL_TIMEOUT_MS = 30_000
 export const MAX_DERIVED_WORKSPACES = 100
 export const READ_ONLY_MESSAGE = 'This workspace runs a Xerxes version that cannot verify signed Hub commands, so the Hub only reads it. Update Xerxes on that machine to send, steer, approve or change it from here.'
@@ -58,6 +62,10 @@ const SUMMARIES: ReadonlySet<string> = new Set(['session.active_list', 'session.
 const ATTACH_ONLY: ReadonlySet<string> = new Set(['session.open'])
 const MODEL_CALL_TIMEOUT_MS = Number.POSITIVE_INFINITY, DISCOVERY_SESSION_LIMIT = 300, MACHINE_POLL_MS = 10_000
 const DELTA_PROJECTION_INTERVAL_MS = 5000, COALESCE_MAX_CHARS = 16_000, BETTER_ROUTE_PROBE_MS = 30_000, BAD_ROUTE_MS = 5 * 60_000
+/** A confirmed command may run for 5 minutes before the runtime answers. */
+const OWNER_CONFIRM_TIMEOUT_MS = 330_000
+/** Slow enough that repeated SSH sign-in failures do not get this computer banned by the host. */
+const OPERATOR_RETRY_MS = 5 * 60_000
 
 export const derivedWorkspaceId = (machineId: string, projectDir: string): string =>
   `m-${machineId.slice(0, 8)}-${createHash('sha256').update(projectDir).digest('hex').slice(0, 12)}`
@@ -79,6 +87,9 @@ export interface HubRuntimePoolOptions {
   readonly onInterrupted?: (notice: PoolInterruptedNotice) => void
   readonly onSetupError?: (workspaceIds: readonly string[], error: Error) => void
   readonly betterRouteProbeMs?: number; readonly coalesceMs?: number
+  /** Socket of the runtime on the Hub's own computer. Only that runtime keeps the owner's chat. */
+  readonly ownSocketPath?: string
+  readonly onOwnerChatEvent?: (payload: Readonly<Record<string, unknown>>) => void
 }
 
 interface DeltaKind { readonly type: 'text_part' | 'think_part'; readonly field: 'text' | 'think'; readonly sources: readonly string[] }
@@ -106,7 +117,7 @@ interface Lane {
   readonly client: HubDaemonClient; readonly controls: Map<string, SessionLane>; socketPath: string | undefined
   readonly workspaces: Map<string, PoolWorkspace>; readonly workspacesByDir: Map<string, PoolWorkspace[]>
   readonly abort: AbortController; readonly endpointKeys: Set<string>; active: boolean; everOnline: boolean
-  runtimeId: string; verified: boolean; signedCommands: boolean; modelsSupported: boolean; lessonsSupported: boolean
+  runtimeId: string; verified: boolean; signedCommands: boolean; modelsSupported: boolean; lessonsSupported: boolean; ownerChatSupported: boolean
   health: PoolHealth | undefined; subscribedKey: string | undefined; instanceId: string | undefined; subscriptionId: string | undefined
   streamId: string | undefined; degraded: boolean; tail: Promise<void>; poll: ReturnType<typeof setTimeout> | undefined
   tunnel: HubTunnel | undefined; generation: number; queuedEventBytes: number; configuring: boolean
@@ -220,7 +231,7 @@ export class HubRuntimePool {
     const abort = new AbortController(), routed = (ws.routes?.length ?? 0) > 0
     let lane: Lane
     const client = new HubDaemonClient({
-      ...this.options.clientOptions, deferBackoffReset: true, projectDir: ws.projectDir,
+      operatorRetryMs: OPERATOR_RETRY_MS, ...this.options.clientOptions, deferBackoffReset: true, projectDir: ws.projectDir,
       ...(ws.endpoint.kind === 'local' && !routed ? { socketPath: ws.endpoint.socketPath } : {
         resolveSocketPath: async () => {
           if (routed) return this.pickRoute(lane, ws, abort.signal)
@@ -233,7 +244,7 @@ export class HubRuntimePool {
     lane = {
       client, controls: new Map(), socketPath: ws.endpoint.kind === 'local' && !routed ? ws.endpoint.socketPath : undefined,
       workspaces: new Map(), workspacesByDir: new Map(), abort, endpointKeys: new Set([endpointKey]), active: true,
-      everOnline: false, runtimeId: `unverified:${ws.id}`, verified: false, signedCommands: false, modelsSupported: false, lessonsSupported: false,
+      everOnline: false, runtimeId: `unverified:${ws.id}`, verified: false, signedCommands: false, modelsSupported: false, lessonsSupported: false, ownerChatSupported: false,
       health: undefined, subscribedKey: undefined, instanceId: undefined, subscriptionId: undefined, streamId: undefined,
       degraded: true, tail: Promise.resolve(), poll: undefined, tunnel: undefined, generation: 0, queuedEventBytes: 0, configuring: false,
       deltas: undefined, deltaTimer: undefined, entry: ws, routeIndex: 0, routeConfirmed: true, badRoutes: new Map(), betterProbeAt: 0,
@@ -249,6 +260,7 @@ export class HubRuntimePool {
     })
     client.onHandshake(hs => { const gen = lane.generation; this.enqueue(lane, async () => { if (gen === lane.generation) await this.handshake(lane, hs) }) })
     client.onEvent((type, payload) => {
+      if (type === 'superagent_event') { if (this.ownLane() === lane) this.options.onOwnerChatEvent?.(payload); return }
       if ((type !== 'event_batch' && type !== 'event_gap') || lane.configuring) return
       const gen = lane.generation, bytes = Buffer.byteLength(JSON.stringify(payload))
       if (lane.queuedEventBytes + bytes > (this.options.maxQueuedEventBytes ?? 4 * HUB_LIMITS.maxFrameBytes)) {
@@ -395,6 +407,7 @@ export class HubRuntimePool {
     }
     lane.instanceId = instance; lane.signedCommands = hs.status.principal_auth_v1_supported === true
     lane.modelsSupported = hs.status.hub_models_v1_supported === true; lane.lessonsSupported = hs.status.lessons_sync_v1_supported === true
+    lane.ownerChatSupported = hs.status.owner_chat_v1_supported === true
     lane.degraded = hs.status.event_stream_supported !== true || !lane.verified
     await this.configure(lane)
   }
@@ -543,11 +556,58 @@ export class HubRuntimePool {
     if (!MODEL_METHODS.has(method)) return rejectCall('forbidden', `Daemon method is not a Hub model method: ${method}`)
     const lane = this.owners.get(machineId)
     if (!lane || this.stopped || !lane.client.online || this.health(machineId)?.state !== 'online') return rejectCall('unavailable', 'The machine is not online')
-    if (!lane.modelsSupported) return rejectCall('unsupported', "This machine runs a Xerxes version that cannot run XERXES's model calls. Update Xerxes there.")
+    if (!lane.modelsSupported) return rejectCall('unsupported', "This machine runs a Xerxes version that cannot run Xerxes's model calls. Update Xerxes there.")
     try {
       const res = await lane.client.call(method, params, { timeoutMs: MODEL_CALL_TIMEOUT_MS, ...options })
       return res.ok === false ? rejectCall(typeof res.code === 'string' ? res.code : 'daemon_rejected', typeof res.error === 'string' ? res.error : 'The daemon refused the model request') : { state: 'accepted', result: res }
     } catch (e) { return rejectCall(e instanceof DaemonRpcError ? 'daemon_rejected' : 'unavailable', e instanceof Error ? e.message : String(e)) }
+  }
+
+  private ownLane(): Lane | undefined {
+    const socketPath = this.options.ownSocketPath
+    return socketPath === undefined ? undefined : this.endpoints.get(JSON.stringify({ kind: 'local', socketPath } satisfies PoolEndpoint))
+  }
+
+  /** The machine that keeps the owner's chat, or undefined when this Hub has no such runtime registered. */
+  ownerChatMachine(): PoolMachine | undefined {
+    const lane = this.ownLane()
+    return lane === undefined ? undefined : this.machines().find(m => this.owners.get(m.id) === lane)
+  }
+
+  /** Projects on the other linked machines, so the owner's chat can see and steer them too. */
+  ownerChatRemotes(): readonly Readonly<Record<string, string>>[] {
+    const own = this.ownLane(), clean = (text: string, max: number): string => text.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, max)
+    const rows: Record<string, string>[] = []
+    for (const machine of this.machines()) {
+      const lane = this.owners.get(machine.id)
+      if (!lane || lane === own || !lane.verified || !lane.client.online || lane.socketPath === undefined) continue
+      const host = clean(machine.label, 64) || 'remote'
+      for (const ws of lane.workspaces.values()) {
+        if (ws.discover !== true && !/[\x00-\x1f\x7f]/.test(ws.projectDir)) rows.push({ id: ws.id, label: `${clean(basename(ws.projectDir), 80) || ws.projectDir.slice(0, 80)} (${host})`, host, project_dir: ws.projectDir, socket_path: lane.socketPath })
+      }
+    }
+    return rows.slice(0, 32)
+  }
+
+  async callOwnerChat(method: HubOwnerChatDaemonMethod, params: Readonly<Record<string, unknown>>): Promise<PoolCallResult> {
+    const lane = this.ownLane()
+    if (!lane || this.stopped || !lane.verified || !lane.client.online) return rejectCall('unavailable', 'Xerxes on the computer that runs this Hub is not connected. Try again in a moment.')
+    if (!lane.signedCommands || !lane.ownerChatSupported) return rejectCall('unsupported', 'Update Xerxes on the computer that runs this Hub to open this chat here.')
+    if (!isRecord(params.hub_auth)) return rejectCall('invalid_request', 'Owner chat requests must be signed')
+    // A connection answers in order, and confirming waits for the whole command. On the shared connection that
+    // would hold up polling and Stop, and then time out every project on this computer.
+    const own = method !== 'superagent.respond' ? undefined : new HubDaemonClient({
+      ...this.options.clientOptions, projectDir: lane.entry.projectDir, socketPath: lane.socketPath ?? this.options.ownSocketPath ?? '',
+    })
+    let sent = own === undefined
+    try {
+      if (own) { await own.connect(); sent = true }
+      const res = own ? await own.call(method, params, { timeoutMs: OWNER_CONFIRM_TIMEOUT_MS, signal: lane.abort.signal }) : await lane.client.call(method, params)
+      return res.ok === false ? rejectCall(typeof res.code === 'string' ? res.code : 'daemon_rejected', typeof res.error === 'string' ? res.error : 'Xerxes refused the request') : { state: 'accepted', result: res }
+    } catch (e) {
+      if (sent && e instanceof DaemonTransportError && e.written && method !== 'superagent.open') return { state: 'unknown', error: { code: 'outcome_unknown', message: 'The connection dropped before Xerxes answered. Check the chat before you send this again.' } }
+      return rejectCall(e instanceof DaemonRpcError ? 'daemon_rejected' : 'unavailable', e instanceof Error ? e.message : String(e))
+    } finally { own?.close() }
   }
 
   lessonWorkspaces(): readonly PoolLessonWorkspace[] {
@@ -605,6 +665,8 @@ export class HubRuntimePool {
       for (const ws of targets) await this.storeRun(lane, ws, [ev])
     }
     for (const value of payload.events) {
+      // The owner's private chat. Older runtimes still journal it; it must never reach the log other people can read.
+      if (isRecord(value) && value.type === 'superagent_event') continue
       if (isRecord(value) && typeof value.type === 'string' && (isPrivateProviderType(value.type) || (isRecord(value.payload) && value.payload.flow === 'provider'))) continue
       const ev = parseUpstreamEvent(value)
       if (!ev) throw new Error('Malformed daemon journal event; refusing to advance the upstream cursor')

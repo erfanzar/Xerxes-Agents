@@ -39,8 +39,34 @@ export const workingUsage = {
 export const workingBackground = (cwd: string) => ({ rows: [
   { id: 'live-shell', kind: 'shell', title: 'bun run bench --devices 8 --output results/track-4.json', state: 'running', detail: cwd, startedAt: now - 1_240_000 },
   { id: 'live-timer', kind: 'schedule', title: 'Check track 4', state: 'scheduled', nextRunAt: new Date(now + 540_000).toISOString() },
+  { id: 'watch-finish', kind: 'watcher', title: 'bun run bench', state: 'watching', detail: 'Waiting for command completion' },
+  ...['bun scripts/collect.ts --from results/track-1 --to results/track-4 --include-raw-logs', 'bun - < stdin (606 chars)', 'bun run verify', 'bun scripts/watch-queue.ts --once'].map((title, i) => ({ id: `failed-${i}`, kind: 'shell', title, state: i === 2 ? 'completed' : i === 3 ? 'interrupted' : 'failed', detail: cwd, exitCode: i === 2 ? 0 : 1, startedAt: now - (i + 2) * 900_000, endedAt: now - (i + 2) * 900_000 + [400, 800, 341_000, 2_000][i]! })),
   ...Array.from({ length: 39 }, (_, i) => ({ id: `fired-${i}`, kind: 'schedule', title: `Check track ${i % 4 + 1} progress`, state: 'scheduled', nextRunAt: new Date(now - (i + 2) * 600_000).toISOString() })),
 ] })
+const watch = (id: string, state: string, source: Record<string, unknown>, trigger: string, rest: Record<string, unknown> = {}) => ({ id, terminalId: String(source.terminalId ?? ''), match: '', state, trigger, source, expiresAt: now + 5_400_000, stopAction: state === 'watching' ? 'stop-watch' : null, events: [], ...rest })
+export const workingMonitors = { ok: true, monitors: [
+  watch('watch-finish', 'watching', { kind: 'terminal', terminalId: 'live-shell' }, 'completion'),
+  watch('watch-results', 'watching', { kind: 'file', path: 'results/track-4-eight-devices-summary.json', workspace: '/fixture/project' }, 'change', { reactionHealth: { state: 'waiting', attempts: 0, maxReactions: 3, policy: { revision: '1', maxReactions: 3, maxDurationMs: 3_600_000, maxTotalTokens: null } } }),
+  watch('watch-old', 'expired', { kind: 'websocket', url: 'wss://example.com/build-events' }, 'output', { match: 'DONE' }),
+] }
+
+const contextText = 'Keep the saved conversation when the connection drops.\nRetry once, then tell the user what happened.\n\nRun the narrowest test first, and the full check before handing work over.'
+const contextParts: Record<string, readonly (readonly [title: string, tokens: number, scope?: 'global' | 'project', state?: 'pinned' | 'excluded'])[]> = {
+  instructions: [['bootstrap', 11_205], ['agent', 556], ['tool_guidance', 379], ['deferred_catalog', 14_923], ['mode_hint', 66], ['subagent_join', 40], ['delegation_models', 285], ['delegation_mode', 111], ['compaction', 46]],
+  memory: [['USER.md', 412, 'global'], ['MEMORY.md', 238, 'project'], ['topics/desktop-design-preferences.md', 690, 'project', 'pinned'], ['topics/old-release-notes.md', 14, 'project', 'excluded'], ['memory · assembled reference', 1_340]],
+  conversation: Array.from({ length: 318 }, (_, i) => [`${i + 1} · ${['user', 'assistant', 'tool'][i % 3]}`, 300 + i * 7] as const),
+  tools: Array.from({ length: 41 }, (_, i) => [`Tool schema ${i + 1}`, 420 + i * 11] as const),
+  compaction: [],
+}
+export const workingContext = (params: Readonly<Record<string, unknown>>) => {
+  const section = String(params.section ?? 'instructions'), offset = Number(params.offset ?? 0), all = contextParts[section] ?? []
+  return {
+    ok: true, generation: 'working-1', controls_revision: 1, section, offset, next_offset: offset + 20 < all.length ? offset + 20 : null,
+    note: 'Approximate token contributions, not billing. Instructions, memory and schemas are the latest assembled scaffold; conversation is the currently retained transcript. Tool results also appear in conversation, so section estimates overlap and must not be summed.',
+    sections: Object.entries(contextParts).map(([id, rows]) => ({ id, count: rows.length, available: true, estimated_tokens: rows.reduce((sum, row) => sum + (row[2] ? 0 : row[1]), 0), provenance: 'Sample' })),
+    entries: all.slice(offset, offset + 20).map(([title, tokens, scope, state], i) => ({ index: offset + i, title: scope ? `[${scope}] ${title}` : title, text: contextText, truncated: false, estimated_tokens: tokens, ...(scope ? { control: { scope, path: title, pinned: state === 'pinned', excluded: state === 'excluded' } } : {}) })),
+  }
+}
 export const workingTerminal = '\x1b[32m➜\x1b[0m  project \x1b[34mgit:(\x1b[31mmain\x1b[34m)\x1b[0m bun test src/runtime\r\nbun test v1.4.5\r\n\r\n\x1b[32m✓\x1b[0m reconnect keeps the saved session \x1b[2m[4.2ms]\x1b[0m\r\n\x1b[32m✓\x1b[0m a cancelled attempt never replaces it \x1b[2m[1.1ms]\x1b[0m\r\n\x1b[31m✗\x1b[0m two writers do not overlap \x1b[2m[12.7ms]\x1b[0m\r\n\r\n 2 pass\r\n 1 fail\r\n\r\n\x1b[32m➜\x1b[0m  project \x1b[34mgit:(\x1b[31mmain\x1b[34m)\x1b[0m '
 
 /** Block letters, boxes, bars, wide emoji and true colour: the shapes a terminal has to draw itself to look right. */

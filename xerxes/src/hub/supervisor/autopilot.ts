@@ -32,7 +32,7 @@ export type AutopilotMode = 'auto' | 'observe'
 export type AutopilotChangeReason = 'set' | 'expired' | 'owner_lost'
 const rowMode = (v: unknown): AutopilotMode => (v === 'auto' ? 'auto' : 'observe')
 
-interface AutopilotRow { workspace_id: string; enabled: number; instruction: string; expires_at: number | null; enabled_by_id: string | null; enabled_by_name: string | null; updated_at: number; mode: string }
+interface AutopilotRow { workspace_id: string; enabled: number; instruction: string; expires_at: number | null; enabled_by_id: string | null; enabled_by_name: string | null; updated_at: number; mode: string; auto_after: number }
 export interface AutopilotActive { readonly workspaceId: string; readonly ownerId: string; readonly ownerName: string; readonly instruction: string; readonly mode: AutopilotMode }
 export interface AutopilotSettingsOptions {
   readonly db: Database; readonly workspaces: Pick<HubWorkspaceView, 'list'>; readonly isHubOwner: (userId: string) => boolean
@@ -40,6 +40,8 @@ export interface AutopilotSettingsOptions {
   readonly broadcast?: (workspaceId: string, payload: Readonly<Record<string, unknown>>) => void
   readonly onChange?: (change: { readonly workspaceId: string; readonly label: string; readonly active: boolean; readonly reason: AutopilotChangeReason; readonly by?: UserPrincipal; readonly ownerId?: string }) => void
   readonly clock?: () => number; readonly onError?: (error: unknown, context: string) => void
+  /** The newest chat message, recorded when Auto is turned on. */
+  readonly latestMessageSeq?: () => number
 }
 
 function prepareAutopilotQueries(db: Database) {
@@ -47,9 +49,9 @@ function prepareAutopilotQueries(db: Database) {
     load: db.query<AutopilotRow, [string]>('SELECT * FROM hub_supervisor_autopilot WHERE workspace_id = ?'),
     enabled: db.query<AutopilotRow, []>('SELECT * FROM hub_supervisor_autopilot WHERE enabled = 1'),
     disable: db.query<unknown, [number, string]>('UPDATE hub_supervisor_autopilot SET enabled = 0, updated_at = ? WHERE workspace_id = ? AND enabled = 1'),
-    upsert: db.query<unknown, [string, number, string, number | null, string, string, number, string]>(`INSERT INTO hub_supervisor_autopilot (workspace_id, enabled, instruction, expires_at, enabled_by_id, enabled_by_name, updated_at, mode)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET enabled = excluded.enabled, instruction = excluded.instruction,
-      expires_at = excluded.expires_at, enabled_by_id = excluded.enabled_by_id, enabled_by_name = excluded.enabled_by_name, updated_at = excluded.updated_at, mode = excluded.mode`),
+    upsert: db.query<unknown, [string, number, string, number | null, string, string, number, string, number]>(`INSERT INTO hub_supervisor_autopilot (workspace_id, enabled, instruction, expires_at, enabled_by_id, enabled_by_name, updated_at, mode, auto_after)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET enabled = excluded.enabled, instruction = excluded.instruction,
+      expires_at = excluded.expires_at, enabled_by_id = excluded.enabled_by_id, enabled_by_name = excluded.enabled_by_name, updated_at = excluded.updated_at, mode = excluded.mode, auto_after = excluded.auto_after`),
   }
 }
 
@@ -63,6 +65,9 @@ export class AutopilotSettings {
     options.db.exec(`CREATE TABLE IF NOT EXISTS hub_supervisor_autopilot (workspace_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, instruction TEXT NOT NULL, expires_at INTEGER, enabled_by_id TEXT, enabled_by_name TEXT, updated_at INTEGER NOT NULL, mode TEXT NOT NULL DEFAULT 'auto');`)
     if (!options.db.query<{ name: string }, []>('PRAGMA table_info(hub_supervisor_autopilot)').all().some(c => c.name === 'mode')) {
       options.db.exec("ALTER TABLE hub_supervisor_autopilot ADD COLUMN mode TEXT NOT NULL DEFAULT 'auto'")
+    }
+    if (!options.db.query<{ name: string }, []>('PRAGMA table_info(hub_supervisor_autopilot)').all().some(c => c.name === 'auto_after')) {
+      options.db.exec('ALTER TABLE hub_supervisor_autopilot ADD COLUMN auto_after INTEGER NOT NULL DEFAULT 0')
     }
     this.q = prepareAutopilotQueries(options.db)
     this.handlers = { 'supervisor.autopilot.get': ctx => this.getHandler(ctx.context, ctx.grants), 'supervisor.autopilot.set': (ctx, params) => this.setHandler(ctx.context, params) }
@@ -81,6 +86,8 @@ export class AutopilotSettings {
     const r = this.effective(ws)
     return r === undefined || !this.options.workspaces.list().some(w => w.id === ws) ? undefined : { workspaceId: ws, ownerId: r.enabled_by_id, ownerName: r.enabled_by_name ?? r.enabled_by_id, instruction: r.instruction, mode: rowMode(r.mode) }
   }
+  /** The newest chat message when Auto last went from off to on for this workspace. Editing a running Auto does not move it. */
+  autoAfter(ws: string): number { return this.effective(ws)?.auto_after ?? 0 }
   activeWorkspaces(): AutopilotActive[] { return this.options.workspaces.list().flatMap(w => { const a = this.active(w.id); return a === undefined ? [] : [a] }) }
 
   wire(ws: string, label: string): Record<string, unknown> {
@@ -151,7 +158,11 @@ export class AutopilotSettings {
     const now = this.clock(), expiresAt = parseOptionalExpiry(params.expires_at, existing?.expires_at ?? null, enabled, now, AUTOPILOT_MAX_EXPIRY_MS)
     const label = this.label(ws); if (label === undefined) throw new HubProtocolError('not_found', 'unknown workspace')
     try { await this.options.audit(record('allowed', 'n/a', ws)) } catch (e) { this.options.onError?.(e, 'audit autopilot'); throw new HubProtocolError('unavailable', 'the audit log is unavailable; Autopilot was not changed') }
-    this.q.upsert.run(ws, enabled ? 1 : 0, instruction, expiresAt, p.id, p.displayName, now, mode)
+    // Auto may already be running here through All workspaces. Giving this workspace its own row does not turn it on again.
+    const running = this.effective(ws)
+    const autoAfter = !enabled || mode !== 'auto' ? existing?.auto_after ?? 0
+      : running !== undefined && rowMode(running.mode) === 'auto' ? running.auto_after : this.options.latestMessageSeq?.() ?? 0
+    this.q.upsert.run(ws, enabled ? 1 : 0, instruction, expiresAt, p.id, p.displayName, now, mode, autoAfter)
     await this.options.audit(record('allowed', 'accepted', ws)).catch(e => this.options.onError?.(e, 'audit autopilot outcome'))
     this.changed(ws, 'set', p)
     return { workspace: this.wire(ws, label) }
@@ -237,6 +248,8 @@ export interface AutopilotWakerOptions {
   readonly audience: (workspaceId: string, sessionId: string) => readonly string[]; readonly pending?: (workspaceId: string, sessionId: string) => PendingInteractions | undefined
   readonly push?: AutopilotPush; readonly ready?: () => boolean; readonly clock?: () => number; readonly checkInMs?: number
   readonly checkInChanged?: (workspaceId: string, ownerId: string, commit: boolean) => boolean
+  /** True while the chat that started this task handles its outcome, so Autopilot does not act on the same ending. */
+  readonly reportedElsewhere?: (workspaceId: string, sessionId: string) => boolean
   readonly cooldownMs?: number; readonly maxWakesPerHour?: number; readonly onError?: (error: unknown, context: string) => void
 }
 
@@ -332,7 +345,7 @@ export class AutopilotWaker {
     this.options.threads.emit('shared', 'supervisor.thread_event', { message: messageToWire(message) }, audience)
   }
   private pushOwner(ownerId: string, body: string, url: string, dedupeKey?: string): void {
-    void this.options.push?.(ownerId, { title: 'XERXES', body, url, ...(dedupeKey === undefined ? {} : { dedupeKey }) })?.catch(e => this.options.onError?.(e, 'autopilot push'))
+    void this.options.push?.(ownerId, { title: 'Xerxes', body, url, ...(dedupeKey === undefined ? {} : { dedupeKey }) })?.catch(e => this.options.onError?.(e, 'autopilot push'))
   }
   private prune(now: number): void { for (const m of [this.lastWake, this.permissionNoticeAt, this.limitNoticeAt]) for (const [k, at] of m) if (now - at > 2 * HOUR_MS) m.delete(k) }
 
@@ -350,6 +363,8 @@ export class AutopilotWaker {
   wake(ws: string, s: string, reason: AutopilotWakeReason, options: { readonly otherTasks?: readonly string[]; readonly requestIds?: readonly string[] } = {}): boolean {
     const active = this.options.settings.active(ws)
     if (active === undefined || (this.options.ready !== undefined && !this.options.ready())) return false
+    // A task cut off by a restart ('blocked') may never send the ending that a report waits for, so it still wakes Autopilot.
+    if ((reason === 'failed' || reason === 'goal_blocked' || reason === 'goal_complete') && this.options.reportedElsewhere?.(ws, s) === true) return false
     const now = this.clock(); this.prune(now)
     const cooldown = this.options.cooldownMs ?? DEFAULT_AUTOPILOT_COOLDOWN_MS, base = `${ws}\u0000${s}\u0000${reason}`
     const planRequestId = reason === 'plan' ? options.requestIds?.[0] : undefined

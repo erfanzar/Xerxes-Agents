@@ -27,8 +27,10 @@ import {
   type HubSupervisor, type PushLike, type SupervisorModelPort, type SupervisorQuotas,
 } from './supervisor/index.js'
 import { SupervisorModelControl } from './supervisor/modelControl.js'
+import { OwnerChat } from './supervisor/ownerChat.js'
 import { messageToWire } from './supervisor/threads.js'
 import { allowedModes, type VoiceRuntimeConfig } from './voice/config.js'
+import type { HubSpeech } from './voice/builtInSpeech.js'
 import { HubVoiceModelStore } from './voice/modelStore.js'
 import { createHubVoiceRoute, type HubVoiceRoute } from './voice/route.js'
 import { WorkspaceRegistry, type HubWorkspace } from './workspaceRegistry.js'
@@ -48,12 +50,14 @@ export interface HubServiceOptions {
   readonly subscriptions?: Omit<SubscriptionManagerOptions, 'grantsForPrincipal'>; readonly store?: HubEventStoreOptions
   readonly supervisor?: HubServiceSupervisorConfig
   readonly slack?: Pick<HubSlackOptions, 'oauth' | 'brokerOrigin' | 'brokerEnrollmentToken' | 'fetch'>
-  readonly voice?: VoiceRuntimeConfig; readonly voiceModels?: HubVoiceModelStore
+  readonly voice?: VoiceRuntimeConfig; readonly voiceModels?: HubVoiceModelStore; readonly speech?: HubSpeech
   readonly voiceModelsEnvironment?: Readonly<Record<string, string | undefined>>; readonly prefetchVoiceModels?: boolean
   readonly sendPush?: PushLike; readonly isHubOwner?: (userId: string) => boolean
   readonly autopilot?: { readonly checkInMs?: number; readonly cooldownMs?: number; readonly maxWakesPerHour?: number }
   readonly watch?: { readonly stallMs?: number; readonly maxAnomalyWakesPerHour?: number; readonly maxReviewWakesPerHour?: number; readonly updateIntervalMs?: number; readonly maxHubWakesPerHour?: number; readonly anomalyCooldownMs?: number }
   readonly registryPollMs?: number; readonly onError?: (error: unknown, context: string) => void
+  /** Links the owner's saved SSH machines and returns the ids of those that answered. Receives the SSH targets already online. */
+  readonly linkMachines?: (online: ReadonlySet<string>) => Promise<readonly string[]>; readonly linkMachinesMs?: number
 }
 export interface HubServiceInfo { readonly port: number; readonly hostname: string; readonly origins: readonly string[]; readonly publicOrigin?: string }
 export interface HubServiceStatus {
@@ -131,10 +135,11 @@ export function createHubService(options: HubServiceOptions): HubService {
   let state: 'created' | 'running' | 'stopped' = 'created', registryRevision = -1
   let store: HubEventStore | undefined, subscriptions: SubscriptionManager | undefined, pool: HubRuntimePool | undefined
   let router: HubCommandRouter | undefined, server: HubServer | undefined, supervisor: HubSupervisor | undefined
-  let modelControl: SupervisorModelControl | undefined, slack: HubSlackIntegration | undefined, lessonSync: HubLessonSync | undefined
+  let modelControl: SupervisorModelControl | undefined, slack: HubSlackIntegration | undefined, lessonSync: HubLessonSync | undefined, ownerChat: OwnerChat | undefined
   let tunnel: HubTunnelHandle | undefined, relayConnector: HubRelayConnector | undefined
   let settled: Promise<void> = Promise.resolve(), stopping: Promise<void> | undefined
   let registryTimer: ReturnType<typeof setInterval> | undefined, registrySync: Promise<void> = Promise.resolve()
+  let linkTimer: ReturnType<typeof setInterval> | undefined, linking = false
   const known = new Map<string, { readonly id: string; readonly label: string; readonly projectDir: string; readonly machine: boolean }>()
   const signatures = new Map<string, string>()
 
@@ -169,8 +174,26 @@ export function createHubService(options: HubServiceOptions): HubService {
     if (added.length) await runtimePool.addWorkspaces(added.map(toPoolWorkspace))
   }
 
+  const queueRegistrySync = (runtimePool: HubRuntimePool): Promise<void> =>
+    (registrySync = registrySync.then(() => settled).then(() => syncRegistry(runtimePool)).catch(e => report(e, 'workspace registry reload')))
+
+  async function linkSavedMachines(runtimePool: HubRuntimePool, link: NonNullable<HubServiceOptions['linkMachines']>): Promise<void> {
+    if (linking || state !== 'running') return
+    linking = true
+    try {
+      const online = (id: string): boolean => runtimePool.health(id)?.state === 'online'
+      const answered = await link(new Set((await registry.load()).workspaces.flatMap(w => w.connection.discover === true && w.endpoint.kind === 'ssh' && online(w.id) ? [w.endpoint.sshAlias] : [])))
+      if (service.status().state !== 'running') return
+      await registry.dropClosedDesktopLinks()
+      await queueRegistrySync(runtimePool)
+      // A machine that answered is reachable now, so do not wait for its slow retry.
+      await Promise.all(answered.filter(id => !online(id)).map(id => runtimePool.connectWorkspace(id)))
+    } catch (e) { report(e, 'saved machine linking') } finally { linking = false }
+  }
+
   async function teardown(): Promise<void> {
     const errors: unknown[] = []
+    clearInterval(linkTimer); linkTimer = undefined
     clearInterval(registryTimer); registryTimer = undefined
     for (const step of [
       () => registrySync, ...(options.voiceModels === undefined ? [() => voiceModels.close()] : []),
@@ -223,7 +246,8 @@ export function createHubService(options: HubServiceOptions): HubService {
         })
         const runtimePool = new HubRuntimePool({
           ...options.pool, sink: storeSink(store),
-          onHealth: (wsId, h) => { append(wsId, { health: h.state, degraded: h.degraded }); if (h.state === 'online') { lessonSync?.workspaceOnline(); supervisor?.availability.notify() } },
+          onHealth: (wsId, h) => { append(wsId, { health: h.state, degraded: h.degraded }); if (h.state === 'online') { lessonSync?.workspaceOnline(); supervisor?.availability.notify(); ownerChat?.reconnected(wsId) } },
+          onOwnerChatEvent: payload => { ownerChat?.event(payload) },
           onGap: n => { for (const id of n.workspaceIds) append(id, { gap_reason: n.reason }) },
           onInterrupted: n => { for (const id of n.workspaceIds) append(id, { interrupted: true }) },
           onSetupError: (ids, e) => report(e, `workspace setup ${ids.join(',')}`),
@@ -240,10 +264,10 @@ export function createHubService(options: HubServiceOptions): HubService {
           modelControl = new SupervisorModelControl({
             databasePath: options.paths.databasePath, signer: options.signer, machines: runtimePool, audit: r => identity.audit(r),
             ...(supCfg?.kind === 'configured' ? { fallback: supCfg.model } : {}),
-            broadcast: build => { hubServerRef?.sendEventToAll('supervisor.config_changed', build) },
+            broadcast: build => { hubServerRef?.sendEventToAll('supervisor.config_changed', r => ownerChat?.configView(r, build(r)) ?? build(r)) },
             onFailover: c => {
               if (!supervisor) return
-              const { message } = supervisor.threads.append({ threadId: 'shared', role: 'system', text: c.to === undefined ? `${c.from} is back; XERXES answers there again.` : `${c.from} is offline; XERXES is answering on ${c.to} with the same model.` })
+              const { message } = supervisor.threads.append({ threadId: 'shared', role: 'system', text: c.to === undefined ? `${c.from} is back; Xerxes answers there again.` : `${c.from} is offline; Xerxes is answering on ${c.to} with the same model.` })
               supervisor.threads.emit('shared', 'supervisor.thread_event', { message: messageToWire(message) })
             },
             ...(clock ? { clock } : {}), onError: report,
@@ -258,6 +282,7 @@ export function createHubService(options: HubServiceOptions): HubService {
                 workspaceReconnect: async ctx => { const o = await runtimePool.call(ctx.workspaceId, 'acp.reconnect', {}, ctx.signal ? { signal: ctx.signal } : {}); if (o.state !== 'accepted') throw new Error(o.error.message); return o.result },
               },
             }),
+            timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
             resolveWorkspaceRoot: projectDirOf, workspaces: { list: listed, health: id => runtimePool.health(id), projection: id => runtimePool.projection(id) },
             backend, journal, events: { read: (a, f, l, m, t) => journal.read(a, f, l, m, t), watermark: () => journal.watermark(), onEvents: o => journal.onEvents(o) },
             model: control.port, ...(slack?.tools ? { slack: slack.tools } : {}), configStatus: () => control.describe(), diskPolling: {},
@@ -270,19 +295,24 @@ export function createHubService(options: HubServiceOptions): HubService {
             broadcastWatch: (wsId, tId, p) => { hubServerRef?.sendEventToAll('supervisor.watch_update', r => hasScope(r.principal, identity.grantsFor(r.principal.id), { workspaceId: wsId, sessionId: tId }, 'session.read', Date.now()) ? p : undefined) },
             ...(clock ? { clock } : {}), onError: report,
           })
-          supervisorHandlers = { ...supervisor.handlers, ...control.handlers, 'hub.machines.list': ctx => machinesList(ctx.context, ctx.grants) }
+          const chat = new OwnerChat({
+            pool: runtimePool, signer: options.signer, grantsFor: id => identity.grantsFor(id), audit: r => identity.audit(r),
+            broadcast: (type, build) => { hubServerRef?.sendEventToAll(type, build) }, ...(clock ? { clock } : {}), onError: report,
+          })
+          ownerChat = chat
+          supervisorHandlers = { ...chat.handlers({ ...supervisor.handlers, ...control.handlers }), 'hub.machines.list': ctx => machinesList(ctx.context, ctx.grants) }
         } catch (e) {
           report(e, 'supervisor start'); try { modelControl?.close() } catch { /* reported */ }
           modelControl = undefined; supervisor = undefined
-          supervisorHandlers = createUnsupportedSupervisorHandlers(`XERXES could not start on this Hub: ${e instanceof Error ? e.message : String(e)}`)
+          supervisorHandlers = createUnsupportedSupervisorHandlers(`Xerxes could not start on this Hub: ${e instanceof Error ? e.message : String(e)}`)
         } else supervisorHandlers = createUnsupportedSupervisorHandlers(supCfg?.kind === 'unconfigured' && supCfg.reason !== undefined ? supCfg.reason : SUPERVISOR_SETUP_HINT)
 
         const voiceRoute: HubVoiceRoute | undefined = identity && supervisor && options.voice && allowedModes(options.voice).length > 0
-          ? createHubVoiceRoute({ identity, supervisor: supervisor.voice, config: options.voice, ...(clock ? { clock } : {}), onError: report }) : undefined
+          ? createHubVoiceRoute({ identity, supervisor: ownerChat?.voice(supervisor.voice) ?? supervisor.voice, config: options.voice, ...(clock ? { clock } : {}), onError: report }) : undefined
         const identityAdmin = identity && 'admin' in identity ? (identity as { readonly admin?: HubIdentityAdmin }).admin : undefined
         const staticRoot = options.staticRoot ?? defaultStaticRoot()
         server = new HubServer({
-          ...options.server, ...(voiceRoute ? { voice: voiceRoute } : {}), ...(slack ? { slack } : {}), voiceModels,
+          ...options.server, ...(voiceRoute ? { voice: voiceRoute } : {}), ...(slack ? { slack } : {}), voiceModels, ...(options.speech ? { speech: options.speech } : {}),
           methodHandlers: { ...(identityAdmin ? buildDeviceHandlers(identityAdmin) : {}), ...options.server?.methodHandlers, ...supervisorHandlers },
           hubId: options.signer.hubId, exposure, store, subscriptions,
           workspaces: { list: listed, health: id => runtimePool.health(id), projection: id => runtimePool.projection(id), readOnly: id => runtimePool.readOnly(id) },
@@ -309,8 +339,14 @@ export function createHubService(options: HubServiceOptions): HubService {
         settled = runtimePool.start(snap.workspaces.map(toPoolWorkspace)).catch(e => report(e, 'workspace start'))
         const pollMs = options.registryPollMs ?? 3000
         if (pollMs > 0) {
-          registryTimer = setInterval(() => { registrySync = registrySync.then(() => settled).then(() => syncRegistry(runtimePool)).catch(e => report(e, 'workspace registry reload')) }, pollMs)
+          registryTimer = setInterval(() => { void queueRegistrySync(runtimePool) }, pollMs)
           registryTimer.unref?.()
+        }
+        const link = options.linkMachines
+        if (link) {
+          void settled.then(() => linkSavedMachines(runtimePool, link))
+          linkTimer = setInterval(() => { void linkSavedMachines(runtimePool, link) }, options.linkMachinesMs ?? 5 * 60_000)
+          linkTimer.unref?.()
         }
         return { ...listening, ...(publicOrigin === undefined ? {} : { publicOrigin }) }
       } catch (e) { try { await teardown() } catch (c) { report(c, 'startup cleanup') } state = 'stopped'; throw e }

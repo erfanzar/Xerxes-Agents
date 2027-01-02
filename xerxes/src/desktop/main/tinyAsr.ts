@@ -28,6 +28,14 @@ export interface TinyAsrOptions extends Omit<SpeechModelOptions, 'files'> {
  */
 const HELPER_ENV = { MallocSpaceEfficient: '1' }
 
+/** Half a second of silence on each side of 16 kHz, 16-bit audio. Without it a lone short word such as "Stop" comes back empty. */
+const QUIET_BYTES = 16_000
+export function withQuietEdges(pcm: Uint8Array): Uint8Array {
+  const padded = new Uint8Array(pcm.length + 2 * QUIET_BYTES)
+  padded.set(pcm, QUIET_BYTES)
+  return padded
+}
+
 const isBuiltIn = (pack: TinyAsrPack): boolean => BUILT_IN_PACKS.includes(pack)
 
 export class TinyAsr {
@@ -105,6 +113,21 @@ export class TinyAsr {
       this.stores.set(pack, store)
     }
     return store
+  }
+}
+
+export const NO_CALL_SPEECH = 'This build does not include Built-In ASR, so live voice cannot hear you. Reinstall Xerxes to restore it.'
+const MAX_CALL_CLIP_BYTES = 30 * 16_000 * 2, CALL_CLIP_TIMEOUT_MS = 30_000
+
+/** One clip of a live call. A language that automatic cannot write is an answer, not a fault: the call goes on. */
+export async function transcribeCallClip(asr: Pick<TinyAsr, 'transcribe'> | null, bytes: unknown, signal: AbortSignal): Promise<string | { readonly otherLanguage: string }> {
+  if (!asr) throw new Error(NO_CALL_SPEECH)
+  if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length % 2 || bytes.length > MAX_CALL_CLIP_BYTES) throw new Error('Invalid call audio')
+  try { return (await asr.transcribe('', withQuietEdges(bytes), AbortSignal.any([signal, AbortSignal.timeout(CALL_CLIP_TIMEOUT_MS)]))).trim() }
+  catch (error) {
+    const heard = error instanceof Error ? /^This sounds like [^.]{1,60}\./u.exec(error.message)?.[0] : undefined
+    if (heard) return { otherLanguage: `${heard} Download that language in Voice settings to use it in calls.` }
+    throw error
   }
 }
 

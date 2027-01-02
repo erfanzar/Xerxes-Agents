@@ -31,8 +31,8 @@ describe('a turn whose model is unavailable waits instead of failing', () => {
     const result = await pending
     expect(result.stop).toBe('completed'); expect(result.reply?.text).toBe('All good.'); expect(attempts).toBe(3)
     const msgs = world.threads.messagesFor('shared', 'alice')
-    expect(msgs.filter(m => m.role === 'system' && m.text.startsWith('XERXES is waiting for its model'))).toHaveLength(1)
-    expect(msgs.some(m => m.text.startsWith('XERXES stopped'))).toBe(false)
+    expect(msgs.filter(m => m.role === 'system' && m.text.startsWith('Xerxes is waiting for its model'))).toHaveLength(1)
+    expect(msgs.some(m => m.text.startsWith('Xerxes stopped'))).toBe(false)
   })
 
   test('the owner can stop a waiting turn', async () => {
@@ -48,7 +48,7 @@ describe('a turn whose model is unavailable waits instead of failing', () => {
   })
 })
 
-describe('XERXES model availability wait', () => {
+describe('Xerxes model availability wait', () => {
   test('notify() wakes every waiting turn at once', async () => {
     const availability = new ModelAvailability({ retryMs: 60_000 }), woke: number[] = []
     const waits = [1, 2].map(n => availability.wait().then(() => woke.push(n)))

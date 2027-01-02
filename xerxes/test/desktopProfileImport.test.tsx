@@ -9,7 +9,7 @@ import { previewImport, reviewSelection, type ImportCandidate } from '../src/des
 import { readImportFiles } from '../src/desktop/renderer/profileImportFiles.js'
 
 const signal = new AbortController().signal
-const empty: ProfileSnapshot = { revision: 1, notes: [], suggestions: [], used: [], enabled: false, learning: false, chatOff: false }
+const empty: ProfileSnapshot = { revision: 1, notes: [], used: [], enabled: false, learning: false, chatOff: false }
 const note: ProfileDraft = { scope: 'project', category: 'communication', text: 'I prefer concise answers.' }
 const old = { ...note, text: 'I prefer long answers.', id: 'existing', source: 'manual' as const, createdAt: 0, updatedAt: 0 }
 const candidate: ImportCandidate = { note, source: 'chatgpt', selected: true, replacement: null }

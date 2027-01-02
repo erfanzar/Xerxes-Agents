@@ -66,7 +66,7 @@ export function createSupervisorHandlers(core: SupervisorHandlerCore): Superviso
       const principal = requireUser(ctx)
       exactKeys(params, ['message_id', 'text', 'source', 'thread_id'])
       const config = core.configStatus?.()
-      if (config?.status === 'unconfigured') throw new HubProtocolError('unconfigured', config.message ?? "Choose XERXES's model in XERXES settings")
+      if (config?.status === 'unconfigured') throw new HubProtocolError('unconfigured', config.message ?? "Choose Xerxes's model in Xerxes settings")
       const clientMessageId = readId(params.message_id, 'message_id')
       const text = typeof params.text === 'string' ? params.text.trim() : ''
       if (text === '' || [...text].length > MAX_MESSAGE_CHARS) throw new HubProtocolError('invalid_request', `text must be 1 to ${MAX_MESSAGE_CHARS} characters`)
@@ -99,6 +99,7 @@ const UNSUPPORTED_METHODS: readonly HubMethod[] = [
   'supervisor.autopilot.get', 'supervisor.autopilot.set',
   'supervisor.watch.list', 'supervisor.watch.set',
   'supervisor.control.get', 'supervisor.control.set',
+  'supervisor.needs.list', 'supervisor.needs.update',
   'supervisor.jobs.list', 'supervisor.memory.list', 'supervisor.schedules.list',
   'supervisor.dots.list', 'supervisor.watches.list',
   'supervisor.inbox.list', 'supervisor.inbox.mark_read',

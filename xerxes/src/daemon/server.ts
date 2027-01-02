@@ -265,6 +265,7 @@ const HUB_SESSIONLESS_METHODS: ReadonlySet<string> = new Set([
   "permission_response", "question_response", "plan_response", "superagent.observe", "runtime.status", "session.active_list",
   "session.list", "learning.list", "hub.models.catalog", "hub.models.options", "hub.model.complete",
   "lessons.shared.list", "lessons.shared.apply",
+  "superagent.open", "superagent.send", "superagent.cancel", "superagent.respond", "superagent.config", "superagent.safety", "superagent.needs",
 ]);
 
 const PRODUCTIVE_TURN_EVENTS: ReadonlySet<string> = new Set(["text_part", "think_part", "tool_call", "tool_result"]);
@@ -387,9 +388,11 @@ export interface DaemonServerOptions {
   readonly hubModelTimeoutMs?: number;
   readonly hubModelAuthorizeImages?: HubModelsOptions['authorizeImages'];
   readonly localSuperagentDbPath?: string;
+  /** Signing key of the Hub on this computer, the only Hub that may open the owner's Superagent chat. */
+  readonly ownHubKeyPath?: string;
   readonly localSuperagentPersona?: string;
   readonly localSuperagentTaskPollMs?: number;
-  /** Native computer-use session for XERXES (undefined when the host has none or it is disabled in settings). */
+  /** Native computer-use session for Xerxes (undefined when the host has none or it is disabled in settings). */
   readonly superagentComputerUse?: () => import("../tools/computerUse/backend.js").ComputerUseSession | undefined | Promise<import("../tools/computerUse/backend.js").ComputerUseSession | undefined>;
   /** Enables owner-confirmed local app updates (packaged macOS runtime only). */
   readonly appUpdates?: boolean;
@@ -594,6 +597,7 @@ export class DaemonServer {
   private localSuperagentPromise: Promise<LocalSuperagent> | undefined;
   private readonly localSuperagentConnections = new WeakSet<DaemonTransportConnection>();
   private readonly localSuperagentDbPath: string;
+  private readonly ownHubKeyPath: string | undefined;
   private readonly localSuperagentPersona: string | undefined;
   private readonly localSuperagentTaskPollMs: number | undefined;
   private readonly superagentComputerUse: DaemonServerOptions["superagentComputerUse"];
@@ -744,6 +748,7 @@ export class DaemonServer {
     this.workspaceRelease = options.workspaceRelease;
     this.customObservationHosts = options.observationHosts;
     this.localSuperagentDbPath = options.localSuperagentDbPath ?? join(mD_paths().xerxesHome(), 'local-superagent.sqlite');
+    this.ownHubKeyPath = options.ownHubKeyPath;
     this.localSuperagentPersona = options.localSuperagentPersona;
     this.localSuperagentTaskPollMs = options.localSuperagentTaskPollMs;
     this.superagentComputerUse = options.superagentComputerUse;
@@ -1162,12 +1167,12 @@ export class DaemonServer {
   private async ensureHubModels(): Promise<HubModelService> {
     if (this.hubModels) return this.hubModels;
     return (this.hubModelsPromise ??= (async () => {
-      const { HubModelService } = await import("./hubModels.js");
+      const { HUB_MODEL_SILENT_MS, HubModelService } = await import("./hubModels.js");
       const svc = new HubModelService({
         profiles: this.profileStore,
         fetchModels: name => this.fetchModels({ profile_name: name }),
         reasoningLevels: (model, profile, signal) => this.reasoningLevels(model, profile, signal),
-        createClient: (model, profile) => createCompactionClient(model, profile, this.runtime.status()),
+        createClient: (model, profile) => createCompactionClient(model, profile, this.runtime.status(), { silentMs: HUB_MODEL_SILENT_MS }),
       }, this.hubModelsOptions);
       this.hubModels = svc;
       return svc;
@@ -1275,13 +1280,27 @@ export class DaemonServer {
 
   private startCronSchedulerIfOwned(): void {
     if (this.cronSchedulerStarted) { this.clearCronLeaseProbe(); return; }
-    if (this.acquireCronLease()) { this.cronSchedulerStarted = true; this.clearCronLeaseProbe(); this.cronScheduler.start(); return; }
+    if (this.acquireCronLease()) { this.cronSchedulerStarted = true; this.clearCronLeaseProbe(); this.cronScheduler.start(); void this.startSuperagentForSavedWork(); return; }
     if (this.cronLeaseProbe) return;
     this.cronLeaseProbe = setInterval(() => {
       if (this.cronSchedulerStarted) { this.clearCronLeaseProbe(); return; }
       this.startCronSchedulerIfOwned();
     }, this.cronLeaseRetryInterval);
     this.cronLeaseProbe.unref?.();
+  }
+
+  /**
+   * Superagent loads on first use, but its saved schedules, watchers and Autopilot must not wait for an app to open.
+   * Runtimes share its data, so only the one that owns scheduled work starts it this way.
+   */
+  private async startSuperagentForSavedWork(): Promise<void> {
+    if (this.localSuperagent || !existsSync(this.localSuperagentDbPath)) return;
+    try {
+      const { hasSavedBackgroundWork } = await import('../hub/supervisor/abilities/backgroundWork.js');
+      if (!this.runtimeShutdown && hasSavedBackgroundWork(this.localSuperagentDbPath)) await this.ensureLocalSuperagent();
+    } catch (error) {
+      if (!this.runtimeShutdown) console.error("Could not start Superagent's saved background work:", errorMessage(error));
+    }
   }
 
   private holdsCronLease(): boolean {
@@ -1453,6 +1472,9 @@ export class DaemonServer {
     this.reflectionLifetime.abort();
     for (const u of this.learningSubscriptions) u();
     this.stoppingGoalWakes = true;
+    // Before any turn is cancelled: a turn cut off by closing Xerxes must not look like one the owner stopped.
+    try { this.localSuperagent?.close(); } catch (e) { console.error(`Could not close Superagent: ${errorMessage(e)}`); }
+    this.localSuperagent = undefined;
     this.providerRelays?.close();
     this.remoteProviderBindings?.close();
     for (const u of this.activityUnsubscribe.splice(0)) u();
@@ -2134,6 +2156,8 @@ export class DaemonServer {
     ["superagent.config", (s, _c, p, m) => s.rpcSuperagent(m, p)],
     ["superagent.list", (s, _c, p, m) => s.rpcSuperagent(m, p)],
     ["superagent.control", (s, _c, p, m) => s.rpcSuperagent(m, p)],
+    ["superagent.safety", (s, _c, p, m) => s.rpcSuperagent(m, p)],
+    ["superagent.needs", (s, _c, p, m) => s.rpcSuperagent(m, p)],
     ["superagent.computer_use", (s, c, p, m) => s.connections.has(c as Connection) ? s.rpcSuperagent(m, p) : { ok: false, error: "Local Desktop required" }],
     ["superagent.remotes.sync", (s, _c, p, m) => s.rpcSuperagent(m, p)],
     ["workspace.filePreview", (s, c, p) => s.rpcFilePreview(c, p)],
@@ -2537,8 +2561,47 @@ export class DaemonServer {
     return { ok: true, observation: await (await this.ensureObservations()).read(connection, root, params) };
   }
 
+  /** The owner's own chat from their phone. Only the Hub on this computer, and only the owner in person. */
+  private async rpcOwnerChat(hub: VerifiedHubContext, method: string, params: JsonRpcPayload): Promise<JsonRpcPayload> {
+    if (!mSecurityHubIdentityVerifier().OWNER_CHAT_METHODS.has(method) || !this.isHubOwnerHuman(hub)) return { ok: false, code: 'forbidden', error: 'local superagent is only available to local clients' };
+    if (!(await this.isOwnHub(hub.hub_id))) return { ok: false, code: 'forbidden', error: 'This chat opens only through the Hub on the same computer.' };
+    const device = `hub:${hub.device_id ?? 'unknown'}`;
+    // From here Superagent acts as itself. Its turns and timers outlive this request and must not keep the
+    // caller's Hub identity. `device` carries the limits on what the phone may ask for.
+    return this.hubContexts.exit(async () => {
+      const agent = await this.ensureLocalSuperagent();
+      // The Hub reaches machines Desktop may not have open. Its list travels with the owner's own signed request.
+      if ((method === 'superagent.open' || method === 'superagent.send') && params.remotes !== undefined) {
+        try { agent.syncRemoteWorkspaces({ workspaces: params.remotes }, 'hub'); } catch (e) { console.error("Could not use the Hub's machine list:", errorMessage(e)); }
+      }
+      if (method === 'superagent.open') return agent.open({}, device);
+      if (method === 'superagent.send') return agent.send({ text: params.text, source: params.source, message_id: params.message_id }, undefined, device);
+      if (method === 'superagent.cancel') return agent.cancel({});
+      if (method === 'superagent.safety') return agent.safety(params);
+      if (method === 'superagent.needs') return agent.needs(params, device);
+      if (method === 'superagent.config') return agent.config({ profile: params.profile, model: params.model, effort: params.effort });
+      return agent.respond({ confirmation_id: params.confirmation_id, decision: params.decision }, device);
+    });
+  }
+
+  /** Everything a session waits for, including questions from external agents, which are kept apart from the board. */
+  private waitingInteractions(sessionId: string) {
+    const acp = [...this.pendingAcpQuestions].filter(([, p]) => p.sessionId === sessionId).map(([id, p]) => ({ id, kind: "question" as const, title: p.title.slice(0, 240) }));
+    return [...this.interactions.pendingAttention(sessionId).filter(item => !this.factoryInteractions.has(item.id)), ...acp];
+  }
+
+  /** A Hub id is only a name, so compare the enrolled key with the key of the Hub installed here. */
+  private async isOwnHub(hubId: string): Promise<boolean> {
+    const enrolled = this.hubVerifier.list().find(r => r.hub_id === hubId);
+    if (!enrolled) return false;
+    const [{ createHubSigner, HUB_KEY_FILENAME }, { hubPaths }] = await Promise.all([import('../hub/signer.js'), import('../hub/paths.js')]);
+    const pem = await readFile(this.ownHubKeyPath ?? join(hubPaths().stateDir, HUB_KEY_FILENAME), 'utf8').catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return undefined; throw e; });
+    return pem !== undefined && createHubSigner(pem).fingerprint === enrolled.fingerprint;
+  }
+
   private async rpcSuperagent(method: string, params: JsonRpcPayload, connection?: DaemonTransportConnection, onAdmission?: () => void): Promise<JsonRpcPayload> {
-    if (this.hubContexts.getStore()) return { ok: false, error: "local superagent is only available to local clients" };
+    const hub = this.hubContexts.getStore();
+    if (hub) return this.rpcOwnerChat(hub, method, params);
     const agent = await this.ensureLocalSuperagent();
     if (method === "superagent.open") return agent.open(params);
     if (method === "superagent.attach") {
@@ -2566,7 +2629,7 @@ export class DaemonServer {
         void raceWithTimeout(review.catch(error => console.error('Plan review failed', errorMessage(error))), 45_000).finally(() => {
           this.reviewingPlans.delete(id);
           if (!this.runtimeShutdown && this.interactions.pendingPermissionInfo(id)?.sessionId === session.id) {
-            this.emit(this.approvalOwners.get(id) ?? owner, 'notification', { category: 'plan_review', request_id: id, session_id: session.id, level: 'info', message: 'XERXES left this decision to you.' });
+            this.emit(this.approvalOwners.get(id) ?? owner, 'notification', { category: 'plan_review', request_id: id, session_id: session.id, level: 'info', message: 'Xerxes left this decision to you.' });
           }
         });
       }
@@ -2588,6 +2651,8 @@ export class DaemonServer {
     if (method === "superagent.cancel") return agent.cancel(params);
     if (method === "superagent.respond") return agent.respond(params);
     if (method === "superagent.config") return agent.config(params);
+    if (method === "superagent.safety") return agent.safety(params);
+    if (method === "superagent.needs") return agent.needs(params);
     if (method === "superagent.list") return agent.list(params);
     if (method === "superagent.computer_use") {
       // Owner switch only: the local Desktop proves the request with a method-bound proof; a model or remote client cannot.
@@ -3215,8 +3280,7 @@ export class DaemonServer {
       const filters = { ...(state ? { state: state as "running" | "succeeded" | "failed" | "cancelled" | "interrupted" } : {}), limit: 101, ...(typeof beforeAt === "number" && typeof beforeId === "string" ? { before: { startedAt: beforeAt, id: beforeId } } : {}), unreadOnly: params.unread_only === true, ...(sourceId ? { sourceId } : {}), ...(kind ? { kind: kind as "schedule" | "terminal" | "agent" | "monitor" } : {}) };
       const rows = ws ? history.listWorkspace(workspace!, filters) : history.list(owner, filters);
       const upcoming = ws ? this.cronStore.listJobs().filter(j => !j.paused && j.projectRoot && mD_paths().resolveProjectDirectory(j.projectRoot) === mD_paths().resolveProjectDirectory(workspace!) && j.nextRunAt && Number.isFinite(Date.parse(j.nextRunAt))).sort((a, b) => Date.parse(a.nextRunAt!) - Date.parse(b.nextRunAt!) || a.id.localeCompare(b.id)) : [];
-      const acpAttention = [...this.pendingAcpQuestions].filter(([, p]) => p.sessionId === owner).map(([id, p]) => ({ id, kind: "question" as const, title: p.title.slice(0, 240) }));
-      const attention = [...this.interactions.pendingAttention(owner).filter(item => !this.factoryInteractions.has(item.id)), ...acpAttention];
+      const attention = this.waitingInteractions(owner);
       return {
         ok: true, attention_total: attention.length, attention: attention.slice(0, 3), has_more: rows.length > 100,
         runs: rows.slice(0, 100).map(({ output: _output, ...row }) => row),
@@ -4411,7 +4475,7 @@ export class DaemonServer {
     this.noteQuestionForOwner(agent, session, requestId);
   }
 
-  /** Typed risk targets for XERXES: screen control (off until the owner opts in) and owner-confirmed app update. */
+  /** Typed risk targets for Xerxes: screen control (off until the owner opts in) and owner-confirmed app update. */
   private async superagentTargets(): Promise<{
     computerUse?: import("./superagentComputerUse.js").SuperagentComputerUseTarget; computerUseConsent?: import("./superagentComputerUse.js").ComputerUseConsentStore;
     appUpdate?: import("../update/appUpdateTarget.js").AppUpdateTarget; takeUpdateReport?: () => Promise<string | undefined>;
@@ -4442,15 +4506,21 @@ export class DaemonServer {
 
   private async ensureLocalSuperagent(): Promise<LocalSuperagent> {
     if (this.localSuperagent) return this.localSuperagent;
+    if (this.stopPromise) throw new Error('Xerxes is shutting down');
     return (this.localSuperagentPromise ??= (async () => {
       const { LocalSuperagent } = await import('./localSuperagent.js');
       const { permissionDetails } = await import('../hub/supervisor/autopilot.js');
+      const { isLocalProfile } = await import('./runMode.js');
+      const targets = await this.superagentTargets();
+      // Nothing below waits, so a load that overlaps shutdown either stops here or is closed by it.
+      if (this.stopPromise || this.runtimeShutdown) throw new Error('Xerxes is shutting down');
       const internalConn: DaemonTransportConnection = { activeSessionKey: 'local-superagent', send: () => {} };
       const isoTs = (v: unknown, fb: string): string =>
         typeof v === 'number' && Number.isFinite(v) ? new Date(v > 1e12 ? v : v * 1000).toISOString()
         : typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : fb;
       this.localSuperagent = new LocalSuperagent({
         databasePath: this.localSuperagentDbPath, profiles: this.profileStore,
+        onError: (error, context) => console.error(`Superagent problem (${context}):`, errorMessage(error)),
         activeSessionModel: key => {
           const s = key ? this.runtime.sessionStatus(key) : this.runtime.listSessions()[0];
           if (!s) return undefined;
@@ -4470,7 +4540,7 @@ export class DaemonServer {
           return [...byDir.entries()].map(([dir, sessions]): LocalSuperagentWorkspaceInfo => ({
             id: this.localSuperagentWorkspaceId(dir), label: basename(dir) || 'local', projectDir: dir,
             sessions: sessions.map(s => {
-              const pending = this.interactions.pendingAttention(s.id).filter(item => !this.factoryInteractions.has(item.id));
+              const pending = this.waitingInteractions(s.id);
               let activity: string | undefined = pending[0]?.title;
               if (!activity && (s.activeTurnId || s.status === 'working')) {
                 const last = s.toolExecutions.at(-1);
@@ -4535,7 +4605,8 @@ export class DaemonServer {
           // This one-shot RPC has no reader. Keep the turn, its approval requests
           // and its answers on the task so attached windows can follow it.
           this.sessionOwnedClients.add(conn);
-          const run = () => this.dispatch(conn, { jsonrpc: '2.0', id: 'local-superagent', method, params: { ...rpcParams } });
+          // Superagent's own call, whichever request happened to start it.
+          const run = () => this.hubContexts.exit(() => this.dispatch(conn, { jsonrpc: '2.0', id: 'local-superagent', method, params: { ...rpcParams } }));
           const cwd = projectDir ?? this.projectDirectory;
           if (cwd && this.workspaceResources) {
             const resolved = mD_paths().resolveProjectDirectory(cwd);
@@ -4546,14 +4617,19 @@ export class DaemonServer {
         },
         mediaRuntime: () => this.runtimeSettings(),
         completeModel: async (p, sig, media, onText) => (await this.ensureHubModels()).complete(internalConn, p, sig, media, onText),
+        priceCall: (name, model, u) => {
+          const profile = this.profileStore.get(name);
+          if (!profile) return undefined;
+          return isLocalProfile(profile) || profileCostBasis(profile) === 'subscription' ? 0 : this.priceTokens(profile, model, u.input, u.output, u.cacheRead, u.cacheWrite);
+        },
         reasoningLevels: (m, p) => this.reasoningLevels(m, p),
         broadcast: (_t, p) => this.broadcast('superagent_event', p),
-        ...(await this.superagentTargets()),
+        ...targets,
         ...(this.localSuperagentPersona === undefined ? {} : { persona: this.localSuperagentPersona }),
         ...(this.localSuperagentTaskPollMs === undefined ? {} : { taskPollMs: this.localSuperagentTaskPollMs }),
       });
       return this.localSuperagent;
-    })());
+    })().catch((error: unknown) => { this.localSuperagentPromise = undefined; throw error; }));
   }
 
   private boundLocalProvider(session: DaemonSession, model: string): LlmClient | undefined {
@@ -5791,14 +5867,20 @@ export class DaemonServer {
     return { ok: true, reasoning_effort: resolved, levels: offered };
   }
 
-  private contextBreakdown(connection: DaemonTransportConnection, params: JsonRpcPayload): JsonRpcPayload {
+  private async contextBreakdown(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
+    const { contextParts, runStartOf } = await import("../context/breakdown.js");
     const session = this.runtime.sessionStatus(sessionKey(connection, params));
     if (!session) return { ok: false, error: "no active session" };
     const model = session.model || stringValue(this.runtime.status().model) || "";
     const scaffold = sessionContextScaffold(session), ratio = mContextWindowUsage().contextCalibrationRatio(session.metadata, model);
-    const messages = sessionContextMessages(session);
+    // `session.messages` only catches up when a turn ends, so a running turn is measured from its own list.
+    const live = session.activeTurnId ? session.liveContext : undefined, runStart = runStartOf(live);
+    const messages = sessionContextMessages(session, live?.messages);
     return {
       ok: true, model,
+      ...contextParts(session, { model, messages, ...(runStart === undefined ? {} : { runStart }) }),
+      external: this.isExternalAcpSession(session),
+      compact_at_tokens: this.isExternalAcpSession(session) ? 0 : mContextCompactionThreshold().compactionThresholdTokens(this.promptBudget(model, session), this.resolvedAutoCompactThreshold()),
       system_prompt_tokens: scaffold.systemPrompt ? Math.ceil(ratio * mContextWindowUsage().estimateContextTokens([], { model, systemPrompt: scaffold.systemPrompt })) : 0,
       tools_tokens: scaffold.toolSchemas?.length ? Math.ceil(ratio * mContextWindowUsage().estimateContextTokens([], { model, toolSchemas: scaffold.toolSchemas })) : 0,
       messages_tokens: Math.ceil(ratio * mContextWindowUsage().estimateContextTokens(messages, { model })),
@@ -7601,7 +7683,7 @@ export class DaemonServer {
     const resolution = this.recordResolution(id, 'permission', permissionDecisionName(response), hub, session.id, info.toolCallId, info.toolName);
     this.emit(frame.owner, 'approval_response', { request_id: id, session_id: session.id, response, ...mD_collaboration().resolutionEventFields(resolution),
       decided_by: 'xerxes', plan_decision: decision, ...(decision === 'revise' ? { feedback } : {}) });
-    this.emit(frame.owner, 'notification', { session_id: session.id, level: 'info', message: decision === 'continue' ? 'XERXES continued with the plan' : `XERXES sent the plan back: ${feedback}` });
+    this.emit(frame.owner, 'notification', { session_id: session.id, level: 'info', message: decision === 'continue' ? 'Xerxes continued with the plan' : `Xerxes sent the plan back: ${feedback}` });
     return { ok: true };
   }
 
@@ -7703,7 +7785,7 @@ export class DaemonServer {
     const userAuthored = input.userAuthoredOverride ?? (!hub || this.isHubOwnerHuman(hub));
     let entry: SteerEntry;
     try {
-      entry = mD_collaboration().enqueueSteer(state, { text: input.text, image_count: input.images.length, display_name: hub?.display_name ?? "user", principal_id: hub?.principal_id ?? "local", ...(actor ? { actor } : {}), ...(userAuthored ? { user_authored: true } : {}), ...(submissionId ? { submission_id: submissionId } : {}) });
+      entry = mD_collaboration().enqueueSteer(state, { text: input.text, image_count: input.images.length, display_name: this.steerAuthorName(hub), principal_id: hub?.principal_id ?? "local", ...(actor ? { actor } : {}), ...(userAuthored ? { user_authored: true } : {}), ...(submissionId ? { submission_id: submissionId } : {}) });
     } catch (error) {
       if (error instanceof mD_collaboration().SteerQueueFullError) return { ok: false, code: "steer-queue-full", error: "steer-queue-full" };
       throw error;
@@ -7719,6 +7801,9 @@ export class DaemonServer {
   private async steerExternalAcpSession(input: { readonly connection: DaemonTransportConnection; readonly key: string; readonly session: DaemonSession; readonly content: string; readonly images: readonly TurnImage[]; readonly clientSteerId: string | undefined; readonly submissionId: string | undefined; readonly params: JsonRpcPayload; readonly hub: VerifiedHubContext | undefined }): Promise<JsonRpcPayload> {
     return (await this.loadAcp()).steerExternalAcpSession(this.host(), input);
   }
+
+  /** The owner is the user on every device; only other people and agents are named. */
+  private steerAuthorName(hub: VerifiedHubContext | undefined): string { return hub === undefined || this.isHubOwnerHuman(hub) ? "user" : hub.display_name; }
 
   private isHubOwnerHuman(hub: VerifiedHubContext | undefined): boolean { return hub !== undefined && hub.principal_kind === "user" && hub.hub_owner === true; }
 
@@ -7795,7 +7880,7 @@ export class DaemonServer {
     }
     if (this.sessionBusy(key, session)) return this.queueDurableSteer({ session, text, images, hub, submissionId, digest });
     const actor = mD_collaboration().actorFromContext(hub, "steer", submissionId ? { submission_id: submissionId } : {});
-    if (!this.runtime.steerTurn(key, text, images, { display_name: hub.display_name, actor })) return { ok: false, error: "No session or steering text to apply" };
+    if (!this.runtime.steerTurn(key, text, images, { display_name: this.steerAuthorName(hub), actor })) return { ok: false, error: "No session or steering text to apply" };
     const outcome: JsonRpcPayload = { ok: true, ...(submissionId ? { submission_id: submissionId } : {}), disposition: "appended" };
     if (submissionId) mD_collaboration().recordSubmission(state, hub.principal_id, submissionId, digest, outcome);
     return outcome;
@@ -7835,7 +7920,8 @@ export class DaemonServer {
       }
       mD_collaboration().settleSteers(state, new Set(entries.map((e) => e.steer_id)), "applied");
       this.publishSteerStatus(live, entries);
-      emit({ type: "steer_applied", payload: { session_id: live.id, contents: entries.map((e) => e.text), count: entries.length } });
+      const attachments = mStreamingSteer().steerAttachments(entries.map((e) => mD_collaboration().steerInputOf(e, this.queuedSteerImages.get(e.steer_id))));
+      emit({ type: "steer_applied", payload: { session_id: live.id, contents: entries.map((e) => e.text), count: entries.length, ...(attachments.length ? { attachments } : {}) } });
       const images = entries.flatMap((e) => this.queuedSteerImages.get(e.steer_id) ?? []);
       for (const e of entries) this.queuedSteerImages.delete(e.steer_id);
       const agent = entries.some((e) => e.actor?.principal_kind === "agent"), externalAcp = this.isExternalAcpSession(live);
@@ -8341,7 +8427,7 @@ export class DaemonServer {
     const status = this.runtimeStatusWithChannels(), last = mD_exitLog().lastDaemonExit(this.exitLogPath);
     return {
       ...status, runtime_ready: status.ok === true, runtime_id: this.eventJournal.runtimeId, instance_id: this.eventJournal.instanceId, event_stream_supported: this.eventJournal.available,
-      principal_auth_v1_supported: true, hub_models_v1_supported: true, provider_account_isolation_v1_supported: true, lessons_sync_v1_supported: true,
+      principal_auth_v1_supported: true, hub_models_v1_supported: true, owner_chat_v1_supported: true, provider_account_isolation_v1_supported: true, lessons_sync_v1_supported: true,
       collaboration_v1_supported: true, attributed_steer_supported: true, ok: true, pid: typeof status.pid === "number" ? status.pid : process.pid,
       daemon_protocol: mD_runtime().DAEMON_PROTOCOL_VERSION, daemon_build_id: this.daemonBuildId(), daemon_version: mD_runtime().XERXES_VERSION,
       channels: Array.isArray(status.channels) ? status.channels : [], channels_available: status.channels_available === true, channels_configured: status.channels_configured === true,
@@ -8358,7 +8444,7 @@ export class DaemonServer {
 
   /** The only public-event persistence choke point; private provider requests never call it. */
   private publishEvent(type: string, payload: JsonRpcPayload, connection: DaemonTransportConnection | undefined, deliver: () => void, projectDirectory?: string): void {
-    if ((connection && type === 'question_response' && this.providerFlows.has(connection)) || (type === 'swarm_event' && payload.kind === 'member_activity') || type === 'session_attention') {
+    if ((connection && type === 'question_response' && this.providerFlows.has(connection)) || (type === 'swarm_event' && payload.kind === 'member_activity') || type === 'session_attention' || type === 'superagent_event') {
       this.eventJournal.deliverPrivate(deliver);
       return;
     }
@@ -8368,7 +8454,7 @@ export class DaemonServer {
     if (type === 'init_done' && Object.hasOwn(journalPayload, 'skill_descriptions')) { const { skill_descriptions: _omitted, ...compactInit } = journalPayload; journalPayload = compactInit; }
     const eventProjectDir = projectDirectory ?? session?.cwd ?? this.projectDirectory ?? process.cwd(), eventSessionId = id ?? session?.id;
     this.eventJournal.append({ type, payload: journalPayload, project_dir: eventProjectDir, ...(eventSessionId ? { session_id: eventSessionId } : {}) }, deliver);
-    if (!this.localSuperagent && !this.runtimeShutdown && session && ((type === 'question_request' && payload.can_delegate === true) || (type === 'approval_request' && payload.can_delegate_plan === true)) && existsSync(this.localSuperagentDbPath)) {
+    if (!this.localSuperagent && !this.stopPromise && !this.runtimeShutdown && session && ((type === 'question_request' && payload.can_delegate === true) || (type === 'approval_request' && payload.can_delegate_plan === true)) && existsSync(this.localSuperagentDbPath)) {
       // Autopilot settings persist across restarts, even before the desktop opens Superagent.
       const requestId = optionalString(payload.id);
       if (requestId) void this.ensureLocalSuperagent().then(agent => {

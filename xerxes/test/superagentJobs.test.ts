@@ -3,7 +3,7 @@
 
 import { Database } from 'bun:sqlite'
 import { afterEach, expect, test } from 'bun:test'
-import { JOB_STRATEGY_LADDER, SupervisorJobs, jobTaskFact, parseVerifierReport, verifierPrompt, VERIFIER_PRESET } from '../src/hub/supervisor/abilities/jobs.js'
+import { JOB_STRATEGY_LADDER, SupervisorJobs, parseVerifierReport, verifierPrompt, VERIFIER_PRESET } from '../src/hub/supervisor/abilities/jobs.js'
 import { SuperagentAbilities } from '../src/hub/supervisor/abilities/service.js'
 import { createSupervisorToolRegistry, TURN_METADATA_KEY } from '../src/hub/supervisor/tools.js'
 import type { JsonObject } from '../src/types/toolCalls.js'
@@ -61,12 +61,19 @@ test('a task event asks for one review per attempt and role, ignores unrelated t
   } finally { db.close() }
 })
 
-test('typed journal events map to job facts; prose and session-less events do not', () => {
-  expect(jobTaskFact({ workspace_id: 'w1', session_id: 't1', type: 'turn_end', payload: {} })).toEqual({ workspace: 'w1', taskId: 't1', kind: 'ended' })
-  expect(jobTaskFact({ workspace_id: 'w1', session_id: 't1', type: 'turn_end', payload: { error: 'boom' } })?.kind).toBe('failed')
-  expect(jobTaskFact({ workspace_id: 'w1', session_id: 't1', type: 'status_update', payload: { goal_phase: 'blocked' } })?.kind).toBe('blocked')
-  expect(jobTaskFact({ workspace_id: 'w1', session_id: 't1', type: 'text_part', payload: { text: 'job done!' } })).toBeUndefined()
-  expect(jobTaskFact({ workspace_id: 'w1', type: 'turn_end', payload: {} })).toBeUndefined()
+test('only typed events of a linked task count for a job; prose, session-less and unrelated events do not', () => {
+  const db = new Database(':memory:')
+  try {
+    const jobs = new SupervisorJobs(db, () => 1)
+    jobs.attachTask(scope, jobs.create(scope, { objective: 'Do', criteria: ['c'] }).id, 't1', 'worker')
+    const follow = (type: string, payload: Readonly<Record<string, unknown>>, session: { session_id?: string } = { session_id: 't1' }) => jobs.follow({ workspace_id: 'w1', ...session, type, payload })
+    expect(follow('turn_end', {})).toBe('ended')
+    expect(follow('turn_end', { error: 'boom' })).toBe('failed')
+    expect(follow('status_update', { goal_phase: 'blocked' })).toBe('blocked')
+    expect(follow('text_part', { text: 'job done!' })).toBeUndefined()
+    expect(follow('turn_end', {}, {})).toBeUndefined()
+    expect(follow('turn_end', {}, { session_id: 'other' })).toBeUndefined()
+  } finally { db.close() }
 })
 
 test('verifier reports parse only a well-formed final json block, and a contradictory pass is a fail', () => {

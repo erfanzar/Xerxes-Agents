@@ -51,11 +51,11 @@ export function SlackAppSetup({ redirectUrl, disabled, openApp, openTokenPage, o
   return (
     <div className="xslack__card xslack__setup">
       <form className="xslack__auto" aria-label="Set up Slack automatically" onSubmit={e => { e.preventDefault(); if (!disabled && tokOk) { setConfigToken(''); onCreate(tok) } }}>
-        <p>One-time setup. XERXES creates its Slack app for you, then you approve it in Slack.</p>
+        <p>One-time setup. Xerxes creates its Slack app for you, then you approve it in Slack.</p>
         <ol className="xslack__steps">
           <li><strong>Get a configuration token from Slack.</strong><span>On the page that opens, scroll to <em>Your App Configuration Tokens</em>, choose <em>Generate Token</em>, pick your workspace, then copy the <em>Access Token</em>.</span><div className="xslack__actions"><button type="button" className="btn" disabled={disabled} onClick={openTokenPage}>Open Slack token page</button></div></li>
           <li>
-            <strong>Paste it and let XERXES do the rest.</strong><span>It starts with <code>xoxe.xoxp-</code>. It’s used once to create the app and isn’t stored.</span>
+            <strong>Paste it and let Xerxes do the rest.</strong><span>It starts with <code>xoxe.xoxp-</code>. It’s used once to create the app and isn’t stored.</span>
             <label className="sr-only" htmlFor={`${baseId}-token`}>Slack configuration token</label>
             <div className="xslack__fields">
               <input id={`${baseId}-token`} type="password" aria-label="Slack configuration token" value={configToken} placeholder="xoxe.xoxp-…" autoComplete="off" spellCheck={false} aria-invalid={tokBad ? true : undefined} {...(tokBad ? { 'aria-describedby': `${baseId}-token-err` } : {})} disabled={disabled} onChange={e => setConfigToken(e.target.value)} />
@@ -67,11 +67,11 @@ export function SlackAppSetup({ redirectUrl, disabled, openApp, openTokenPage, o
       </form>
       <details className="xslack__manual">
         <summary>Set it up by hand instead</summary>
-        <form aria-label="Set up your XERXES Slack app by hand" onSubmit={e => { e.preventDefault(); if (!disabled && ok) { setSecret(''); onSave({ clientId: id, clientSecret: val }) } }}>
+        <form aria-label="Set up your Xerxes Slack app by hand" onSubmit={e => { e.preventDefault(); if (!disabled && ok) { setSecret(''); onSave({ clientId: id, clientSecret: val }) } }}>
           <ol className="xslack__steps">
             <li>
-              <strong>Create your XERXES app in Slack.</strong><span>Slack opens with everything filled in. Pick your workspace, choose <em>Next</em>, then <em>Create</em>.</span>
-              <div className="xslack__actions"><button type="button" className="btn" disabled={disabled} onClick={openApp}>Create XERXES app in Slack</button><button type="button" className="btn" disabled={disabled} onClick={() => void copyToClipboard(slackAppManifest(redirectUrl)).then(c => setCopied(c ? 'Manifest copied.' : 'Could not copy the manifest.'))}>Copy manifest</button></div>
+              <strong>Create your Xerxes app in Slack.</strong><span>Slack opens with everything filled in. Pick your workspace, choose <em>Next</em>, then <em>Create</em>.</span>
+              <div className="xslack__actions"><button type="button" className="btn" disabled={disabled} onClick={openApp}>Create Xerxes app in Slack</button><button type="button" className="btn" disabled={disabled} onClick={() => void copyToClipboard(slackAppManifest(redirectUrl)).then(c => setCopied(c ? 'Manifest copied.' : 'Could not copy the manifest.'))}>Copy manifest</button></div>
               <span className="studio-muted">If Slack opens without the details, choose <em>From a manifest</em> and paste the copied manifest.</span>
               {copied && <span className="studio-muted" role="status">{copied}</span>}
             </li>
@@ -86,7 +86,7 @@ export function SlackAppSetup({ redirectUrl, disabled, openApp, openTokenPage, o
           </ol>
         </form>
       </details>
-      <p className="studio-muted">XERXES acts as you in Slack (no bot), only in direct messages with people you approve, and replies start as drafts for your review. The app’s secret stays on your Hub.</p>
+      <p className="studio-muted">Xerxes acts as you in Slack (no bot), only in direct messages with people you approve, and replies start as drafts for your review. The app’s secret stays on your Hub.</p>
     </div>
   )
 }
@@ -168,7 +168,7 @@ export function SupervisorSlack({ client, openOAuth }: { readonly client: Superv
           <div>
             <h3>{account !== null ? account.team_name || 'Connected to Slack' : pending !== undefined ? 'Awaiting confirmation' : 'Not connected'}</h3>
             {account !== null && <ExactIds contact={account} />}
-            {account === null && pending === undefined && <p>{browserSignIn ? 'Sign in with Slack to connect XERXES as you.' : appSource === 'none' ? (redirectUrl === undefined ? NO_HTTPS : 'Set up your XERXES Slack app once. After that, connecting is one click.') : HUB_TOO_OLD}</p>}
+            {account === null && pending === undefined && <p>{browserSignIn ? 'Sign in with Slack to connect Xerxes as you.' : appSource === 'none' ? (redirectUrl === undefined ? NO_HTTPS : 'Set up your Xerxes Slack app once. After that, connecting is one click.') : HUB_TOO_OLD}</p>}
           </div>
           {account !== null ? <button type="button" className="btn" disabled={locked} onClick={() => setChange({ kind: 'disconnect' })}>Disconnect</button>
             : pending === undefined && browserSignIn ? <button type="button" className="btn btn--solid" disabled={locked || oauthUntil > 0} onClick={() => { if (browserSignIn && idleApp) run(async cur => { setError(undefined); setOAuthNote(undefined); await beginSignIn(cur) }, r => { setOAuthUntil(0); setPairing(undefined); setError(connectError(r)) }) }}>Sign in with Slack</button> : null}
@@ -177,10 +177,10 @@ export function SupervisorSlack({ client, openOAuth }: { readonly client: Superv
           <SlackAppSetup redirectUrl={redirectUrl} disabled={locked}
             openApp={() => openExt(slackCreateAppUrl(redirectUrl), 'Could not open Slack in your browser. Use Copy manifest and create the app at api.slack.com/apps.')}
             openTokenPage={() => openExt(SLACK_CONFIG_TOKEN_PAGE, 'Could not open Slack in your browser. Open api.slack.com/apps and generate a configuration token there.')}
-            onCreate={tok => runApp(() => client.createApp(tok), async cur => { try { await beginSignIn(cur) } catch { if (cur()) clearOAuth('Your XERXES Slack app is ready. Click Sign in with Slack to connect.') } })}
+            onCreate={tok => runApp(() => client.createApp(tok), async cur => { try { await beginSignIn(cur) } catch { if (cur()) clearOAuth('Your Xerxes Slack app is ready. Click Sign in with Slack to connect.') } })}
             onSave={app => runApp(() => client.saveApp(app))} />
         )}
-        {idleApp && appSource === 'saved' && <p className="studio-muted xslack__appnote">Using your XERXES Slack app.{' '}<button type="button" className="btn btn--link" disabled={locked} onClick={() => setChange({ kind: 'remove_app' })}>Remove saved app</button></p>}
+        {idleApp && appSource === 'saved' && <p className="studio-muted xslack__appnote">Using your Xerxes Slack app.{' '}<button type="button" className="btn btn--link" disabled={locked} onClick={() => setChange({ kind: 'remove_app' })}>Remove saved app</button></p>}
         {account === null && change?.kind === 'remove_app' && <ConfirmSlack title="Remove saved Slack app?" action="Remove saved app" destructive disabled={busy} onCancel={() => setChange(undefined)} onConfirm={() => { setChange(undefined); runApp(() => client.removeApp()) }}><p>This removes the saved Slack app credentials from the Hub. You can connect another app afterward.</p></ConfirmSlack>}
         {pending !== undefined && (
           <section className="xslack__card xslack__confirm" aria-label="Confirm your Slack account">
@@ -191,7 +191,7 @@ export function SupervisorSlack({ client, openOAuth }: { readonly client: Superv
         )}
         {pairing !== undefined && <section className="xslack__card" aria-label="Slack pairing code"><h4>Slack pairing code</h4><p>Enter this code only on <strong>{pairing.origin}</strong> in the browser. Do not share it.</p><code>{pairing.code}</code></section>}
         {oauthNote && <p className="notice" role="status">{oauthNote}</p>}
-        {account !== null && change?.kind === 'disconnect' && <ConfirmSlack title="Disconnect this Slack account?" action="Disconnect Slack" destructive disabled={busy} onCancel={() => setChange(undefined)} onConfirm={() => mutate(() => client.disconnect(account))}><ExactIds contact={account} /><p>XERXES will stop replying and drafting in this workspace.</p></ConfirmSlack>}
+        {account !== null && change?.kind === 'disconnect' && <ConfirmSlack title="Disconnect this Slack account?" action="Disconnect Slack" destructive disabled={busy} onCancel={() => setChange(undefined)} onConfirm={() => mutate(() => client.disconnect(account))}><ExactIds contact={account} /><p>Xerxes will stop replying and drafting in this workspace.</p></ConfirmSlack>}
         {account !== null && <>
           <div className="xslack__list">
             <h3>Approved contacts</h3>
@@ -210,7 +210,7 @@ export function SupervisorSlack({ client, openOAuth }: { readonly client: Superv
               <ConfirmSlack title={change.kind === 'remove' ? 'Remove this contact?' : 'Allow automatic Slack replies?'} action={change.kind === 'remove' ? 'Remove contact' : 'Enable auto-reply'} destructive={change.kind === 'remove'} disabled={busy}
                 onCancel={() => setChange(undefined)} onConfirm={() => mutate(() => change.kind === 'remove' ? client.remove(change.contact) : client.mode(change.contact, 'auto'))}>
                 <strong>{change.contact.display_name || change.contact.user_id}</strong><ExactIds contact={change.contact} />
-                <p>{change.kind === 'remove' ? 'XERXES will stop replying to this contact.' : 'XERXES can send replies to this contact without asking you to review them.'}</p>
+                <p>{change.kind === 'remove' ? 'Xerxes will stop replying to this contact.' : 'Xerxes can send replies to this contact without asking you to review them.'}</p>
               </ConfirmSlack>
             )}
           </div>
@@ -243,14 +243,14 @@ export function SlackDirectMessage({ client, contact, onBack }: { readonly clien
   return (
     <section className="xslack" aria-label="Private Slack direct message" aria-busy={busy}>
       <header className="xslack__head"><div><h2>{who}</h2><ExactIds contact={contact} /></div><div className="xslack__actions"><button type="button" className="btn" onClick={onBack} disabled={busy}>Back to Slack</button><button type="button" className="btn" onClick={refresh} disabled={busy}>Refresh DM</button></div></header>
-      <p className="studio-muted">Private direct message · Separate from XERXES Chat and Activity</p>
+      <p className="studio-muted">Private direct message · Separate from Xerxes Chat and Activity</p>
       {error && <p role="alert" className="notice is-error">{error}</p>}
       {sent && <p role="status" className="notice">Draft sent to Slack.</p>}
       {dm === undefined ? (!error && <p role="status">Opening Slack DM…</p>) : <>
         <div className="xslack__list" aria-label="Slack messages">
           <h3>Messages</h3>
           {!dm.messages.length ? <p className="studio-muted">No messages yet.</p> : dm.messages.map(m => (
-            <article className="xslack__card" key={m.id}><div className="xslack__message-meta"><strong>{m.direction === 'inbound' ? who : 'XERXES'}</strong>{Number.isFinite(Date.parse(m.created_at)) && <time dateTime={m.created_at}>{new Date(m.created_at).toLocaleString()}</time>}</div><p className="xslack__text">{m.text}</p></article>
+            <article className="xslack__card" key={m.id}><div className="xslack__message-meta"><strong>{m.direction === 'inbound' ? who : 'Xerxes'}</strong>{Number.isFinite(Date.parse(m.created_at)) && <time dateTime={m.created_at}>{new Date(m.created_at).toLocaleString()}</time>}</div><p className="xslack__text">{m.text}</p></article>
           ))}
         </div>
         <div className="xslack__list" aria-label="Slack drafts">

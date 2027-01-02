@@ -49,7 +49,7 @@ export function CommandActivity({ row, sessionKey, online }: { row: RpcRecord; s
       <summary title={`${heading}\n${text(row.title)}`}>
         <Icon name="chevron" size={12} />
         <span className="command-activity__preview">{heading}</span>
-        {!online ? <span className="command-activity__state">Disconnected</span> : running ? <span className="command-activity__state">running</span> : null}
+        {!online ? <span className="command-activity__state">Disconnected</span> : running ? <span className="command-activity__state">Running</span> : state && state !== 'completed' ? <span className="command-activity__state">{endLabel}</span> : null}
         {running && online && started !== null ? <ElapsedClock active since={started} baseSeconds={seconds ?? 0} format={elapsedOf} className="command-activity__elapsed" />
           : elapsed && <span className="command-activity__elapsed">{elapsed}</span>}
       </summary>

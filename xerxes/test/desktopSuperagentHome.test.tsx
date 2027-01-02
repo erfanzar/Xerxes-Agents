@@ -5,7 +5,8 @@ import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { cronInEnglish } from '../src/desktop/renderer/desktopRpc.js'
 import type { DesktopDotEntry, DesktopInboxEntry, DesktopJobEntry } from '../src/desktop/renderer/localSuperagentClient.js'
-import { homeHeadline, superagentOverview, SuperagentHome, type HomeData } from '../src/desktop/renderer/SuperagentHome.js'
+import type { NeedItem, NeedsView } from '../src/client/needs.js'
+import { homeHeadline, NeedRow, superagentOverview, SuperagentHome, type HomeData } from '../src/desktop/renderer/SuperagentHome.js'
 import { upcoming } from '../src/desktop/renderer/SuperagentLedger.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
@@ -57,6 +58,37 @@ test('Home shows four rows per lane, then how many there are', () => {
   const html = home({ inbox: Array.from({ length: 6 }, (_, i) => mail(String(i))) })
   expectMarkupContainsAll(html, ['Mail 3', 'Show all 6'])
   for (const s of ['Mail 4', 'Get started']) expect(html).not.toContain(s)
+})
+
+const need = (id: string, extra: Partial<NeedItem> = {}): NeedItem => ({ id, kind: 'failed', title: `Need ${id}`, since: at(-60), canDismiss: true, ...extra })
+const view = (items: readonly NeedItem[], extra: Partial<NeedsView> = {}): NeedsView => ({ phase: 'ready', items, hidden: [], ...extra })
+const opened = (n: NeedItem, openable = true): string => renderToStaticMarkup(
+  <NeedRow open row={superagentOverview(none, now, [n]).needs[0]!} need={n} busy={false} onOpen={noop} onChangeNeed={noop} onOpenSatrap={noop} openTaskOf={() => openable ? noop : undefined} />)
+
+test('Home shows the list the runtime keeps, without repeating a card that is already shown in full', () => {
+  const html = home({ inbox: [mail('old', { kind: 'decision' })] }, { approvals: 1, shownCards: new Set(['c1']), needs: view([
+    need('shown', { kind: 'card', cardId: 'c1' }), need('satrap', { kind: 'card', cardId: 'c2', dotId: 'd1' }), need('task', { taskId: 't' }),
+  ]) })
+  expectMarkupContainsAll(html, ['3 things need you', 'Need satrap', 'Need task'])
+  for (const s of ['Need shown', 'Mail old']) expect(html).not.toContain(s)
+  // An older runtime keeps no list, so the inbox and jobs are used as before.
+  expect(home({ inbox: [mail('old', { kind: 'decision' })] }, { needs: view([], { phase: 'unsupported' }) })).toContain('Mail old')
+  expectMarkupContainsAll(home({}, { needs: view([need('a')], { changeError: 'That change did not go through.' }) }), ['role="alert"', 'That change did not go through.'])
+  // The same when the only item is a card shown in full, or nothing is left on the list.
+  const shown = home({}, { approvals: 1, shownCards: new Set(['c1']), needs: view([need('shown', { kind: 'card', cardId: 'c1' })], { changeError: 'That change did not go through.' }) })
+  expectMarkupContainsAll(shown, ['role="alert"', 'That change did not go through.'])
+  expect(home({}, { needs: view([], { changeError: 'This was already handled, so nothing changed.' }) })).toContain('already handled')
+})
+
+test('each thing that needs you offers only what can be done with it', () => {
+  const question = opened(need('q', { kind: 'question', taskId: 't', canDismiss: false, recommended: 'Weekly' }))
+  expectMarkupContainsAll(question, ['Recommended answer: ', 'Weekly', '>Open task<', '>Snooze 1 hour<', '>Snooze 1 day<'])
+  for (const s of ['>Dismiss<', '>Ask again<']) expect(question).not.toContain(s)
+  expectMarkupContainsAll(opened(need('e', { kind: 'expired', cardId: 'c', canAskAgain: true, detail: 'repo' })), ['Nothing ran', '>Ask again<', '>Dismiss<'])
+  expect(opened(need('screen', { kind: 'expired', cardId: 'c' }))).not.toContain('>Ask again<')
+  expect(opened(need('s', { kind: 'card', cardId: 'c', dotId: 'd', canDismiss: false }))).toContain('>Open Satrap<')
+  const away = opened(need('far', { taskId: 't' }), false)
+  expect(away).toContain('This window cannot open the task'); expect(away).not.toContain('>Open task<')
 })
 
 test('a quiet Home suggests a start; loading, errors and a missing model do not', () => {

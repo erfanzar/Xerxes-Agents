@@ -2,9 +2,13 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { afterEach, expect, test } from 'bun:test'
+import { realpath, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { ProfileStore } from '../src/bridge/profiles.js'
+import { LocalSuperagent } from '../src/daemon/localSuperagent.js'
 import { SuperagentControl } from '../src/hub/supervisor/abilities/control.js'
 import { makeWorld, scriptedModel } from './hubSupervisorHarness.js'
-import { disposeAll } from './hubHarness.js'
+import { disposeAll, registerCleanup, tempDir } from './hubHarness.js'
 
 afterEach(disposeAll)
 function fixture() {
@@ -69,11 +73,88 @@ test('controlled model calls reserve daily budget before invoking the real port'
   expect(fake.requests).toHaveLength(1)
 })
 
+test('an estimate admits calls until the limit is reached, and real use replaces it without pausing', async () => {
+  const world = fixture(); const reply = { text: 'ok', toolCalls: [], usage: { inputTokens: 35, outputTokens: 5 } }
+  const fake = scriptedModel([reply, reply, reply])
+  const controlled = world.control.model({ ...fake.model, quote: () => ({ tokens: 10, estimated: true }) })
+  await world.control.configure('owner', { revision: 0, limits: { tokens: 50 } })
+  const request = { system: '', messages: [], tools: [], maxTokens: 10 }
+  await controlled.complete(request); expect(world.control.usage().tokens).toBe(40)
+  // The call that reaches the limit may go over it. The next one is refused.
+  await controlled.complete(request); expect(world.control.usage().tokens).toBe(80)
+  await expect(controlled.complete(request)).rejects.toThrow('the daily token limit of 50 is used up')
+  expect(fake.requests).toHaveLength(2); expect(world.control.status().paused).toBe(false)
+  // Work that uses no tokens is not held back by a used-up token limit.
+  expect((await world.control.reserve('command', 'free')).id).toBe('free')
+})
+
+test('a call that does not report its use leaves today unknown instead of keeping the guess', async () => {
+  const world = fixture()
+  await world.control.reserve('model', 'm1', { tokens: 10, usd: 0.1 }, true)
+  // Until the call ends, the guess stands in for it.
+  expect(world.control.usage()).toMatchObject({ tokens: 10, usd: 0.1 })
+  world.control.settle('m1', {}, true)
+  expect(world.control.usage()).toMatchObject({ tokens: null, usd: null })
+})
+
+test('a limit warns once a day when it is nearly used up, also across restarts, and again when it changes', async () => {
+  const world = fixture(), warned: string[] = []
+  const options = { ...world.options, onNearLimit: (w: { name: string; used: number; cap: number }) => { warned.push(`${w.name} ${w.used}/${w.cap}`) } }
+  const control = new SuperagentControl(options)
+  await control.configure('owner', { revision: 0, limits: { actions: 5, tokens: 100, wakes: 0 } })
+  for (const id of ['a', 'b', 'c']) await control.reserve('command', id)
+  expect(warned).toEqual([])
+  await control.reserve('command', 'd'); expect(warned).toEqual(['action 4/5'])
+  // A guess is not use. Only what the call really used counts.
+  await control.reserve('model', 'm1', { tokens: 95 }, true); expect(warned).toHaveLength(1)
+  control.settle('m1', { tokens: 50 }, true); expect(warned).toHaveLength(1)
+  await control.reserve('model', 'm2', { tokens: 10 }, true); control.settle('m2', { tokens: 35 }, true)
+  expect(warned).toEqual(['action 4/5', 'token 85/100'])
+  const reopened = new SuperagentControl(options)
+  await reopened.reserve('command', 'e'); expect(warned).toHaveLength(2)
+  await reopened.configure('owner', { revision: 1, limits: { actions: 6 } })
+  await reopened.reserve('command', 'f'); expect(warned.at(-1)).toBe('action 6/6')
+  world.time.now += 24 * 3600_000
+  for (let i = 0; i < 5; i += 1) await reopened.reserve('command', `next-${i}`)
+  expect(warned).toHaveLength(4)
+})
+
+test('a warning that cannot be shown never stops the work it is about', async () => {
+  const world = fixture(), control = new SuperagentControl({ ...world.options, onNearLimit: () => { throw new Error('no chat') } })
+  await control.configure('owner', { revision: 0, limits: { actions: 1 } })
+  expect((await control.reserve('command', 'a')).id).toBe('a')
+})
+
 test('a monetary cap without a trustworthy model quote makes zero provider calls', async () => {
   const world = fixture(); const fake = scriptedModel([{ text: '', toolCalls: [] }])
   await world.control.configure('owner', { revision: 0, limits: { usd: 1 } })
   await expect(world.control.model(fake.model).complete({ system: '', messages: [], tools: [], maxTokens: 10 })).rejects.toThrow()
   expect(fake.requests).toHaveLength(0)
+})
+
+test('a dollar limit does not hold back a confirmed action that costs nothing', async () => {
+  const root = await realpath(await tempDir('xh-free-action-')), file = join(root, 'old.txt'), profiles = new ProfileStore(join(root, 'profiles.json'))
+  profiles.save({ name: 'openrouter', provider: 'openrouter', apiKey: 'k', baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-sonnet-4', setActive: true })
+  await writeFile(file, 'x')
+  let asked = false
+  const agent = new LocalSuperagent({
+    databasePath: join(root, 'local-superagent.sqlite'), hostname: 'test-mac', profiles, taskPollMs: 60_000, persona: 'Test persona', priceCall: () => 0,
+    listWorkspaces: () => [{ id: 'local', label: 'repo', projectDir: root, sessions: [] }], callLocalRpc: async () => ({ ok: true }), broadcast: () => undefined,
+    completeModel: async () => {
+      const first = !asked; asked = true
+      return { ok: true, text: first ? '' : 'Review the card.', usage: { input_tokens: 1, output_tokens: 1 },
+        tool_calls: first ? [{ id: 't1', name: 'propose_risky_action', arguments: JSON.stringify({ workspace_id: 'local', operation: 'delete', target: 'old.txt', details: 'Delete it' }) }] : [] }
+    },
+  })
+  registerCleanup(() => agent.close())
+  const { control } = await agent.safety({}) as unknown as { control: { revision: number } }
+  await agent.safety({ revision: control.revision, limits: { usd: 1 } })
+  await agent.send({ text: 'Delete old.txt' })
+  const card = () => (agent.open({}) as unknown as { confirmations: { id: string; state: string; message?: string }[] }).confirmations[0]
+  for (let i = 0; i < 200 && card() === undefined; i += 1) await Bun.sleep(10)
+  await agent.respond({ confirmation_id: card()!.id, decision: 'confirm' })
+  for (let i = 0; i < 100 && await Bun.file(file).exists(); i += 1) await Bun.sleep(10)
+  expect(await Bun.file(file).exists(), card()?.message ?? '').toBe(false)
 })
 
 test('kill and shutdown fence a late model response even when the model ignores abort', async () => {

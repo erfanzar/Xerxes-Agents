@@ -97,17 +97,24 @@ export function imageSize(bytes: Uint8Array): { width: number; height: number; f
   return undefined
 }
 
-interface Rgba { readonly width: number; readonly height: number; readonly data: Uint8Array }
+export interface Rgba { readonly width: number; readonly height: number; readonly data: Uint8Array }
 
 function scaled(bytes: Uint8Array, format: 'png' | 'jpeg', width: number, height: number): ImageData64 {
+  const source = decodeRgba(bytes, format)
+  return encodeJpeg(width !== source.width || height !== source.height ? boxScaled(source, width, height) : source)
+}
+
+export function decodeRgba(bytes: Uint8Array, format: 'png' | 'jpeg'): Rgba {
+  if (format === 'png') return pngRgba(bytes)
+  const d = loadJpeg().decode(bytes, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 2048, maxResolutionInMP: 400 })
+  return { width: d.width, height: d.height, data: d.data }
+}
+
+export function encodeJpeg(image: Rgba, maxBytes = MAX_IMAGE_BYTES): ImageData64 {
   const jpeg = loadJpeg()
-  const source: Rgba = format === 'png'
-    ? pngRgba(bytes)
-    : (() => { const d = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 2048, maxResolutionInMP: 400 }); return { width: d.width, height: d.height, data: d.data } })()
-  const target = width !== source.width || height !== source.height ? boxScaled(source, width, height) : source
   for (const quality of [90, 80, 70, 60]) {
-    const encoded = jpeg.encode({ data: Buffer.from(target.data.buffer, target.data.byteOffset, target.data.byteLength), width: target.width, height: target.height }, quality).data
-    if (encoded.length <= MAX_IMAGE_BYTES || quality === 60) return { mediaType: 'image/jpeg', data: Buffer.from(encoded).toString('base64') }
+    const encoded = jpeg.encode({ data: Buffer.from(image.data.buffer, image.data.byteOffset, image.data.byteLength), width: image.width, height: image.height }, quality).data
+    if (encoded.length <= maxBytes || quality === 60) return { mediaType: 'image/jpeg', data: Buffer.from(encoded).toString('base64') }
   }
   throw new Error('unreachable')
 }
@@ -130,7 +137,7 @@ function pngRgba(bytes: Uint8Array): Rgba {
   return { width, height, data: out }
 }
 
-function boxScaled(source: Rgba, width: number, height: number): Rgba {
+export function boxScaled(source: Rgba, width: number, height: number): Rgba {
   const out = new Uint8Array(width * height * 4), xR = source.width / width, yR = source.height / height
   for (let y = 0; y < height; y += 1) {
     const y0 = Math.floor(y * yR), y1 = Math.max(y0 + 1, Math.floor((y + 1) * yR))

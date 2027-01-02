@@ -518,7 +518,7 @@ function normalizeAnsiForeground(color: string): string {
 // ── Night Standard defaults ─────────────────────────────────────────────
 
 const BRAND: ThemeBrand = {
-  name: 'XERXES',
+  name: 'Xerxes',
   prompt: '>',
   // The tagline under the wordmark. It says what the product IS, because
   // the home screen's job is to answer "where am I" before it offers a way

@@ -269,7 +269,7 @@ test('forgetting the Hub closes sockets and clears the session and address', asy
 
 test('IPC registration: one channel per action, a thrown error becomes a failure value, page teardown releases sockets', async () => {
   const handlers = new Map<string, (e: { sender: { id: number } }, ...args: unknown[]) => unknown>(), released: number[] = [], destroyed = new Map<number, () => void>()
-  const cockpit: HubCockpit = { async handle(action) { if (action === 'status') throw new Error('boom\nwith detail'); return { ok: true } }, releaseSender: id => { released.push(id) }, dispose: () => {} }
+  const cockpit: HubCockpit = { async handle(action) { if (action === 'status') throw new Error('boom\nwith detail'); return { ok: true } }, keepLocalRunning: async () => 'unchanged', releaseSender: id => { released.push(id) }, dispose: () => {} }
   registerHubCockpitIpc({ handle: (ch, l) => { handlers.set(ch, l) } }, cockpit, { onDestroyed: (id, cb) => { destroyed.set(id, cb) } })
   expect([...handlers.keys()].sort()).toEqual([...cockpitChannels()].sort())
   for (const name of ['status', 'link', 'pair', 'confirm', 'machines']) expect(handlers.has(`hub.cockpit.${name}`)).toBe(true)
@@ -396,6 +396,31 @@ test('local mode toggles Tailscale Serve via tailscaleEnable and tailscaleDisabl
   }, undefined, localSaved)
   expect(await call(r.cockpit, 'tailscaleEnable')).toMatchObject({ ok: true, restarted: true, tailscale: { enabled: true, tailscaleOrigin: 'https://mac.tail1.ts.net', active: false, approvalUrl: 'https://login.tailscale.com/f/serve?node=n1' }, status: { tailscaleOrigin: 'https://mac.tail1.ts.net' } })
   expect(await call(r.cockpit, 'tailscaleDisable')).toMatchObject({ ok: true, restarted: true, tailscale: { enabled: false, tailscaleOrigin: null, active: false }, status: { tailscaleOrigin: null } })
+})
+
+test('opening the app starts a local Hub that is down, replaces an outdated one, and leaves one the owner stopped alone', async () => {
+  const localSaved: StoredHub = { mode: 'local', target: null, origin: 'http://127.0.0.1:8737', fingerprint: 'fp', hubVersion: '1', linkedMachineId: 'm1' }
+  let status = done({ running: false }, { exitCode: 1 })
+  const r = rig(args => {
+    const key = args.join(' ')
+    if (key === 'status --json') return status
+    if (key === 'start --json' || key === 'restart --json') return done({ ok: true, running: true, pid: 1, listeners: { control: true, http: true }, workspaces: [] })
+    if (key === 'stop --json') return done({ ok: true, stopped: true, running: false })
+    return done('', { exitCode: 2, stderr: `unexpected: ${key}` })
+  }, undefined, localSaved)
+  const opened = async () => { r.runs.length = 0; return [await r.cockpit.keepLocalRunning('2.0.0', 'b'.repeat(16)), r.runs.map(a => a[0])] }
+  expect(await opened()).toEqual(['started', ['status', 'start']])
+  status = done({ running: true, version: '1.0.0' }); expect(await opened()).toEqual(['restarted', ['status', 'restart']])
+  status = done({ running: true, version: '2.0.0', build_id: 'b'.repeat(16) }); expect(await opened()).toEqual(['unchanged', ['status']])
+  // Two builds can share a version number, so the build decides too. Without a packaged build there is only the version.
+  status = done({ running: true, version: '2.0.0', build_id: 'a'.repeat(16) }); expect(await opened()).toEqual(['restarted', ['status', 'restart']])
+  expect(await r.cockpit.keepLocalRunning('2.0.0')).toBe('unchanged')
+  status = done('garbage'); expect(await opened()).toEqual(['unchanged', ['status']])
+  status = done({ running: false }, { exitCode: 1 })
+  await call(r.cockpit, 'localStop'); expect(r.stored.settings?.localStopped).toBe(true); expect(await opened()).toEqual(['unchanged', []])
+  await call(r.cockpit, 'localStart'); expect(r.stored.settings?.localStopped).toBe(false); expect(await opened()).toEqual(['started', ['status', 'start']])
+  const remote = rig(standard, undefined, saved); expect(await remote.cockpit.keepLocalRunning('2.0.0')).toBe('unchanged'); expect(remote.runs).toEqual([])
+  expect(parseStoredHub(JSON.stringify({ mode: 'local', target: null, origin: 'http://127.0.0.1:8737', local_stopped: true }))?.localStopped).toBe(true)
 })
 
 test('local mode syncs saved SSH hosts via syncSsh and refuses syncSsh in remote mode', async () => {

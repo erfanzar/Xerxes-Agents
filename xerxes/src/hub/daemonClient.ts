@@ -21,6 +21,8 @@ export interface HubDaemonClientOptions {
   readonly connectTimeoutMs?: number
   readonly retryBaseMs?: number
   readonly retryMaxMs?: number
+  /** Try again this long after an error that needs a person. Without it the client waits for `reconnect()`. */
+  readonly operatorRetryMs?: number
   readonly random?: () => number
   readonly maxFrameBytes?: number
   readonly deferBackoffReset?: boolean
@@ -161,10 +163,16 @@ export class HubDaemonClient {
   }
 
   private scheduleRetry(): void {
-    if (this.stopped || this.operatorError || this.online || this.retry || this.opening) return
+    if (this.stopped || this.online || this.retry || this.opening) return
+    if (this.operatorError) {
+      if (this.options.operatorRetryMs === undefined) return
+      this.retry = setTimeout(() => { this.retry = undefined; void this.reconnect().catch(() => undefined) }, this.options.operatorRetryMs)
+      this.retry.unref?.()
+      return
+    }
     const base = Math.min((this.options.retryBaseMs ?? 250) * 2 ** Math.min(this.retries++, 16), this.options.retryMaxMs ?? 5000)
     const jitter = 0.75 + Math.max(0, Math.min(1, (this.options.random ?? Math.random)())) * 0.25
-    this.retry = setTimeout(() => { this.retry = undefined; void this.connect().catch(() => undefined) }, base * jitter)
+    this.retry = setTimeout(() => { this.retry = undefined; void this.connect().catch(() => this.scheduleRetry()) }, base * jitter)
     this.retry.unref?.()
   }
 

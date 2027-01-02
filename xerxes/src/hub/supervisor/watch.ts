@@ -155,6 +155,7 @@ export class WatchedTask {
   constructor(since: number) { this.since = since }
   get filesTouched(): number { return this.files.size }
   get pendingSteps(): number { return this.steps.length }
+  get callsRunning(): number { return this.pending.size }
   anomalies(): WatchAnomaly[] { return ANOMALY_ORDER.flatMap(kind => { const i = this.open.get(kind); return i === undefined ? [] : [{ kind, since: i.since, detail: i.detail, woke: i.woke }] }) }
   unwoken(): WatchAnomaly[] { return this.anomalies().filter(i => !i.woke) }
   markWoke(): WatchAnomalyKind[] { const c: WatchAnomalyKind[] = []; for (const [k, i] of this.open) if (!i.woke) { i.woke = true; c.push(k) }; return c }
@@ -577,13 +578,13 @@ export class WatchService {
     const times = reason === 'anomaly' ? b.anomaly : b.review
     const limit = reason === 'anomaly' ? this.options.maxAnomalyWakesPerHour ?? DEFAULT_WATCH_ANOMALY_WAKES_PER_HOUR : this.options.maxReviewWakesPerHour ?? DEFAULT_WATCH_REVIEW_WAKES_PER_HOUR
     if (times.length >= limit) {
-      if (b.limitNoticeAt === null || now - b.limitNoticeAt >= HOUR_MS) { b.limitNoticeAt = now; this.notice(ws, taskId, ownerId, `Watch: “${title}” reached its limit of ${limit} ${reason} wake-ups this hour; XERXES looks again when the hour is up.`, 'watch limit notice') }
+      if (b.limitNoticeAt === null || now - b.limitNoticeAt >= HOUR_MS) { b.limitNoticeAt = now; this.notice(ws, taskId, ownerId, `Watch: “${title}” reached its limit of ${limit} ${reason} wake-ups this hour; Xerxes looks again when the hour is up.`, 'watch limit notice') }
       return false
     }
     this.hubWakes = this.hubWakes.filter(at => now - at < HOUR_MS)
     const hubLimit = this.options.maxHubWakesPerHour ?? DEFAULT_WATCH_HUB_WAKES_PER_HOUR
     if (this.hubWakes.length >= hubLimit) {
-      if (this.hubLimitNoticeAt === null || now - this.hubLimitNoticeAt >= HOUR_MS) { this.hubLimitNoticeAt = now; this.notice(ws, taskId, ownerId, `Watch: XERXES reached the Hub-wide limit of ${hubLimit} watch wake-ups this hour; watched tasks are still followed, and it looks again when the hour is up.`, 'watch hub limit notice') }
+      if (this.hubLimitNoticeAt === null || now - this.hubLimitNoticeAt >= HOUR_MS) { this.hubLimitNoticeAt = now; this.notice(ws, taskId, ownerId, `Watch: Xerxes reached the Hub-wide limit of ${hubLimit} watch wake-ups this hour; watched tasks are still followed, and it looks again when the hour is up.`, 'watch hub limit notice') }
       return false
     }
     const owner: UserPrincipal = { kind: 'user', id: ownerId, displayName: this.options.threads.principalOrStored(ownerId)?.displayName ?? row.enabled_by_name ?? ownerId, deviceId: '', hubOwner: true }
@@ -623,7 +624,7 @@ export class WatchService {
     this.pushOwner(a.requestedBy, 'Watch: an action waits for your Confirm.', '/xerxes', `watch:${a.workspaceId}:${a.sessionId ?? '-'}:card`)
   }
   private pushOwner(ownerId: string, body: string, url: string, dedupeKey: string): void {
-    void this.options.push?.(ownerId, { title: 'XERXES', body, url, dedupeKey })?.catch(e => this.options.onError?.(e, 'watch push'))
+    void this.options.push?.(ownerId, { title: 'Xerxes', body, url, dedupeKey })?.catch(e => this.options.onError?.(e, 'watch push'))
   }
 
   private scheduleUpdate(ws: string, taskId: string): void {

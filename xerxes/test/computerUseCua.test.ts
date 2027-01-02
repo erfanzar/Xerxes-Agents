@@ -197,6 +197,64 @@ test('a newly ambiguous stack blocks an otherwise eligible window-local click ev
   } finally { await host.dispose() }
 })
 
+function twoWindows(z: readonly [number, number]) {
+  const fixture = backgroundFixture(), { driver } = fixture, original = driver.callTool.bind(driver)
+  driver.windows = (['front.png', 'home.png'] as const).map((title, i) => ({ pid: 42, window_id: 100 + i, title, layer: 0, is_on_screen: true, z_index: z[i] ?? 0, bounds: { x: 0, y: 39, width: 900, height: 600 } }))
+  driver.callTool = (name, args) => {
+    const result = original(name, args)
+    if (name !== 'get_window_state') return result
+    const title = driver.windows.find(w => w.window_id === args.window_id)?.title ?? ''
+    return { ...result, structuredContent: { ...driver.state, window_id: args.window_id ?? null, window_title: title } }
+  }
+  return fixture
+}
+
+test('with two windows open, the error lists them and a chosen one is captured without raising it', async () => {
+  const { host, session, driver, inputs } = twoWindows([19, 19])
+  try {
+    const listed = '100 "front.png", 101 "home.png"'
+    await expect(session.capture({ mode: 'ax', app: 'Safari' })).rejects.toThrow(listed)
+    await expect(session.focusApp('Safari')).rejects.toThrow(listed)
+    await expect(session.capture({ mode: 'ax', app: 'Safari', window: 'missing' })).rejects.toThrow('No window matches')
+    await expect(session.capture({ mode: 'ax', app: 'Safari', window: 'png' })).rejects.toThrow('Several windows match')
+    expect(driver.snapshots).toBe(0)
+    for (const window of ['101', 'home.png', 'HOME']) {
+      expect(await session.capture({ mode: 'som', app: 'Safari', window })).toMatchObject({ windowId: 101, windowTitle: 'home.png', otherWindows: '100 "front.png"' })
+    }
+    expect(inputs()).toEqual([])
+    await session.click({ ...click, element: 2 })
+    expect(inputs()).toEqual([{ name: 'click', args: expect.objectContaining({ window_id: 101, delivery_mode: 'background' }) }])
+    expect((await session.focusApp('Safari', undefined, undefined, 'home.png')).ok).toBe(true)
+    expect(inputs().at(-1)).toEqual({ name: 'bring_to_front', args: { pid: 42, window_id: 101 } })
+  } finally { await host.dispose() }
+})
+
+test('a chosen window that closes is refused, never replaced by its sibling', async () => {
+  const { host, session, driver, inputs } = twoWindows([19, 5])
+  try {
+    await session.capture({ mode: 'ax', app: 'Safari', window: '101' })
+    driver.windows.pop()
+    await expect(session.click({ ...click, element: 2 })).rejects.toThrow('No window matches')
+    expect(inputs()).toEqual([])
+  } finally { await host.dispose() }
+})
+
+test('keys for a chosen window behind another window of the front app are sent only with that window in front', async () => {
+  const { host, session, inputs, takeFocus } = twoWindows([19, 5])
+  try {
+    takeFocus()
+    await session.capture({ mode: 'ax', app: 'Safari', window: '101' })
+    await session.key({ key: 'tab', captureAfter: false })
+    expect(inputs()).toEqual([{ name: 'press_key', args: expect.objectContaining({ window_id: 101, delivery_mode: 'foreground' }) }])
+  } finally { await host.dispose() }
+})
+
+test('window needs an app and is only valid where a window is picked', async () => {
+  const { session } = await fixture(), run = (inputs: JsonObject) => computerUse(inputs, { metadata: {} }, { session })
+  await expect(run({ action: 'capture', window: '100' })).rejects.toThrow('needs app')
+  await expect(run({ action: 'click', element: 1, window: '100' })).rejects.toThrow('not valid')
+})
+
 test('two equally plausible hidden windows cannot be selected by array order', async () => {
   const { host, session, driver } = backgroundFixture()
   try {

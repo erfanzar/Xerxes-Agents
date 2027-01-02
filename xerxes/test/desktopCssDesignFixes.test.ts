@@ -194,7 +194,7 @@ describe('Desktop CSS & design system fixes', () => {
   test('busy or focused composers never acquire the waiting effect', () => {
     expect(appCss).not.toContain('.decision-dock')
     expect(vibesCss).toContain('.vq__opts[data-compact]{display:flex;flex-flow:row wrap;')
-    // The moving black/white/grey ring circles every working composer (chat and XERXES dock), keyed on data-working (owner request).
+    // The moving black/white/grey ring circles every working composer (chat and Xerxes dock), keyed on data-working (owner request).
     expect([...vibesCss.matchAll(/([^{}]*)\{[^{}]*animation:x-aurora/g)].map(m => m[1]!.trim()))
       .toEqual(['& .composer-wrap:not(.agent-dock)[data-working]:not(:has(>.voice-edge))::after'])
     expect(vibesCss).not.toContain(':has(>.composer-status)::after')
@@ -230,7 +230,8 @@ describe('Desktop CSS & design system fixes', () => {
     ])
     expect(vibesCss).not.toContain('.atelier .xlist__row{display:flex;align-items:flex-start;')
     expect(vscodeCss).toContain('.atelier.xv .superagent-controls fieldset{padding:12px 14px}')
-    expectMarkupContainsAll(mobileCss, ['.superagent-controls fieldset {', '.superagent-controls fieldset > legend {'])
+    // The phone has its own Safety page (mobile/components/Safety.tsx), so it carries no styles for this panel.
+    expect(mobileCss).not.toContain('superagent-controls')
   })
 
   test('scroll edges, approval grouping, output previews and keyboard focus marks stay wired', () => {

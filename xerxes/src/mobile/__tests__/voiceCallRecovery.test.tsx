@@ -7,15 +7,16 @@ import type { VoiceModelTier } from '../../client/voiceModelManifest.js'
 import { TalkButton } from '../components/TalkButton.js'
 import { MobileApp } from '../MobileApp.js'
 import { AUDIO_PAUSE_LIMIT_MS, CALL_AUDIO_LOST, CALL_AUDIO_PAUSED, CALL_AUDIO_STALLED, CALL_ENDED_HIDDEN, CALL_RECONNECTING, CALL_RESENDING, CALL_SYNTH_STALLED, CALL_TRANSCRIBE_STALLED, CALL_WAITING_FOR_HUB, PLAYBACK_GRACE_MS, RESEND_DELAY_MS, TRANSCRIBE_DEADLINE_MS } from '../voice/call/engine.js'
-import { browserCallModels, browserCallOutput, CALL_AUDIO_BLOCKED, LIGHT_NO_VOICE, SYNTHESIZE_JOB_TIMEOUT_MS, TRANSCRIBE_JOB_TIMEOUT_MS } from '../voice/call/browser.js'
+import { browserCallModels, browserCallOutput, CALL_AUDIO_BLOCKED, LIGHT_NO_VOICE, SYNTHESIZE_JOB_TIMEOUT_MS } from '../voice/call/browser.js'
 import { CALL_FINISHED_WITHOUT_REPLY, CALL_SEND_FAILED, CALL_SEND_REFUSED, CallSendError, REPLY_IDLE_GRACE_MS, waitForCallReply, type CallReply } from '../voice/call/logic.js'
 import { voiceStateLine } from '../voice/call/presentation.js'
 import { CallStepError, workerFailureMessage } from '../voice/call/protocol.js'
 import { browserLiveCaptureDeps, type CaptureInterruption } from '../voice/liveCapture.js'
+import { SPEECH_UNREACHABLE } from '../voice/hubTranscriber.js'
 import { createPushToTalk } from '../voice/pushToTalk.js'
 import { liveState, withSupervisorConfig } from './helpers.js'
 import { makeServices, renderEl } from './renderHelpers.js'
-import { drainMicrotasks, FakeCallWorker, loadFakeCallModels, makeCallRig } from './support/mobileHarness.js'
+import { drainMicrotasks, FakeCallWorker, fakeRecognizer, loadFakeCallModels, makeCallRig } from './support/mobileHarness.js'
 import { voiceServiceFixture } from './voiceCallServiceFakes.js'
 import { FakeOutput, flush, voiceRig } from './voiceFakes.js'
 
@@ -50,11 +51,11 @@ describe('V2: a Hub drop or failed send never ends the call', () => {
   })
 })
 
-describe('V3: a failed XERXES turn ends the wait at once', () => {
-  it('matches the Hub’s "XERXES stopped" notice for this message as the outcome', async () => {
+describe('V3: a failed Xerxes turn ends the wait at once', () => {
+  it('matches the Hub’s "Xerxes stopped" notice for this message as the outcome', async () => {
     const msgs: CallReply[] = []; let l = () => {}
     const res = waitForCallReply({ messageId: 'submit', messages: () => msgs, subscribe: n => { l = n; return () => undefined }, send: async () => true, signal: new AbortController().signal })
-    await settle(); msgs.push({ id: 'other', role: 'system', text: 'XERXES stopped: someone else', causalMessageId: 'elsewhere' }, { id: 'stop', role: 'system', text: 'XERXES stopped: the provider failed.', causalMessageId: 'submit' })
+    await settle(); msgs.push({ id: 'other', role: 'system', text: 'Xerxes stopped: someone else', causalMessageId: 'elsewhere' }, { id: 'stop', role: 'system', text: 'Xerxes stopped: the provider failed.', causalMessageId: 'submit' })
     l(); await expect(res).resolves.toMatchObject({ id: 'stop', role: 'system' })
   })
   it('ends with a visible step error when the turn goes idle without any reply', async () => {
@@ -65,9 +66,9 @@ describe('V3: a failed XERXES turn ends the wait at once', () => {
     working = false; l(); await vi.advanceTimersByTimeAsync(REPLY_IDLE_GRACE_MS); await a; await expect(res).rejects.toThrow(CALL_FINISHED_WITHOUT_REPLY); expect(vi.getTimerCount()).toBe(0)
   })
   it('the call speaks the failure and keeps it on screen', async () => {
-    const f = await startRig(); f.reply.mockResolvedValueOnce({ id: 'stop', role: 'system', text: 'XERXES stopped: the provider failed.' })
-    await f.utterance(); expect(f.engine.getSnapshot()).toMatchObject({ phase: 'speaking', notice: 'XERXES stopped: the provider failed.' })
-    expect(f.model.synthesize).toHaveBeenCalledWith(expect.stringContaining('XERXES stopped'), expect.any(AbortSignal)); f.engine.hangup()
+    const f = await startRig(); f.reply.mockResolvedValueOnce({ id: 'stop', role: 'system', text: 'Xerxes stopped: the provider failed.' })
+    await f.utterance(); expect(f.engine.getSnapshot()).toMatchObject({ phase: 'speaking', notice: 'Xerxes stopped: the provider failed.' })
+    expect(f.model.synthesize).toHaveBeenCalledWith(expect.stringContaining('Xerxes stopped'), expect.any(AbortSignal)); f.engine.hangup()
   })
   it('a finished-without-reply turn returns to listening without unloading the call', async () => {
     const f = await startRig(); f.reply.mockRejectedValueOnce(new CallStepError(CALL_FINISHED_WITHOUT_REPLY))
@@ -91,7 +92,7 @@ describe('V5/V1: stuck speech, synthesis or playback never hangs the call', () =
     expect(f.engine.getSnapshot()).toMatchObject({ phase: 'listening', notice: CALL_AUDIO_STALLED }); expect(f.output.flush).toHaveBeenCalled(); expect(f.model.dispose).not.toHaveBeenCalled(); f.engine.hangup()
   })
   it('a transcription that never answers gives up, asks again and the next utterance works', async () => {
-    vi.useFakeTimers(); const f = await startRig(); vi.mocked(f.model.transcribe).mockImplementationOnce(() => new Promise<string | null>(() => undefined))
+    vi.useFakeTimers(); const f = await startRig(); vi.mocked(f.model.transcribe).mockImplementationOnce(() => new Promise<string>(() => undefined))
     await f.utterance(); expect(f.engine.getSnapshot().phase).toBe('transcribing'); await vi.advanceTimersByTimeAsync(TRANSCRIBE_DEADLINE_MS)
     expect(f.engine.getSnapshot()).toMatchObject({ phase: 'listening', notice: CALL_TRANSCRIBE_STALLED }); await f.utterance(); expect(f.reply).toHaveBeenCalledOnce(); f.engine.hangup()
   })
@@ -129,7 +130,7 @@ describe('V1/V8: phone interruptions recover or end with a visible reason', () =
   })
 })
 
-describe('V10/V11: the microphone stays live while XERXES thinks', () => {
+describe('V10/V11: the microphone stays live while Xerxes thinks', () => {
   it('a cough while thinking keeps the pending reply; real new words replace it', async () => {
     const f = await startRig(), sigs: AbortSignal[] = []
     f.reply.mockImplementation((_t, s) => { sigs.push(s); return new Promise<CallReply>(() => undefined) })
@@ -166,21 +167,20 @@ describe('V5/V13: worker deadlines and accurate advice', () => {
   })
   it('a worker that fails to load names the file and does not suggest Light', async () => {
     vi.useFakeTimers(); vi.stubGlobal('Worker', FakeCallWorker)
-    const model = browserCallModels(), loading = model.load('light', () => undefined, new AbortController().signal)
+    const model = browserCallModels(fakeRecognizer()), loading = model.load('light', () => undefined, new AbortController().signal)
     FakeCallWorker.instances[0]!.onerror?.({ preventDefault() {}, message: 'SyntaxError: bad token', filename: 'voice-vad-worker.js' } as ErrorEvent)
     const err = String(await loading.catch((r: unknown) => r)); expect(err).toContain('voice-vad-worker.js'); expect(err).toContain('Reload the app'); expect(err).not.toContain('Light')
     model.dispose(); await vi.advanceTimersByTimeAsync(2000)
   })
-  it('a transcription past its deadline replaces the speech runtime and asks again', async () => {
-    vi.useFakeTimers(); const { model } = await loadFakeCallModels(), restarting = vi.fn()
-    const a = expect(model.transcribe(new Float32Array(1600), new AbortController().signal, { restarting, progress: () => undefined })).rejects.toThrow(CALL_TRANSCRIBE_STALLED)
-    await vi.advanceTimersByTimeAsync(TRANSCRIBE_JOB_TIMEOUT_MS); await settle(); expect(FakeCallWorker.instances[1]!.terminate).toHaveBeenCalled(); expect(restarting).toHaveBeenCalledOnce()
-    const rep = FakeCallWorker.instances[2]!; rep.reply({ id: rep.lastId(), type: 'loaded', tier: 'standard' }); await a; model.dispose(); await vi.advanceTimersByTimeAsync(2000)
+  it('when the Mac cannot be reached, the call shows why, keeps listening and hears the next sentence', async () => {
+    const f = await startRig(); vi.mocked(f.model.transcribe).mockRejectedValueOnce(new CallStepError(SPEECH_UNREACHABLE))
+    await f.utterance(); expect(f.engine.getSnapshot()).toMatchObject({ phase: 'listening', notice: SPEECH_UNREACHABLE }); expect(f.reply).not.toHaveBeenCalled()
+    await f.utterance(); expect(f.reply).toHaveBeenCalledOnce(); f.engine.hangup()
   })
   it('a synthesis past its deadline replaces the speech runtime, even when that speech was interrupted', async () => {
     vi.useFakeTimers(); const { model } = await loadFakeCallModels(), speech = new AbortController(), a = expect(model.synthesize('Hello.', speech.signal)).rejects.toThrow(CALL_SYNTH_STALLED)
     await vi.advanceTimersByTimeAsync(SYNTHESIZE_JOB_TIMEOUT_MS); await settle(); speech.abort(); const rep = FakeCallWorker.instances[2]!
-    expect(rep.messages.at(-1)).toMatchObject({ type: 'load', forceWasm: true }); expect(rep.terminate).not.toHaveBeenCalled()
+    expect(rep.messages.at(-1)).toMatchObject({ type: 'load', tier: 'standard' }); expect(rep.terminate).not.toHaveBeenCalled()
     rep.reply({ id: rep.lastId(), type: 'loaded', tier: 'standard' }); await a; expect(rep.terminate).not.toHaveBeenCalled(); model.dispose(); await vi.advanceTimersByTimeAsync(2000)
   })
 })

@@ -51,7 +51,8 @@ export interface TransportEventJournalOptions {
   /** Fault-injection seam, before the native append; never a replacement storage backend. */
   readonly beforeWrite?: () => void | Promise<void>;
 }
-interface StoredEntry { readonly event: TransportEvent; readonly bytes: number; readonly occurredAtMs: number }
+interface StoredEntry { event: TransportEvent; bytes: number; readonly occurredAtMs: number }
+interface LiveImages { readonly entry: StoredEntry; readonly saved: TransportEvent; readonly savedBytes: number }
 interface Segment { path: string; bytes: number; entries: StoredEntry[]; maxOccurredAtMs: number }
 interface Pending { readonly entry: StoredEntry; readonly line: string; readonly lineBytes: number; readonly deliver: () => void }
 export interface JournalPage {
@@ -68,6 +69,8 @@ export const EVENT_BATCH_BYTES = 256 * 1024;
 export const EVENT_HARD_BYTES = 1024 * 1024;
 export const eventBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value));
 
+/** How many recent events keep their pictures in memory for live readers. */
+const MAX_LIVE_IMAGE_EVENTS = 16;
 const DELTA_FLUSH_MS = 12;
 const IDENTITY_FLUSH_MS = 5_000;
 const IDENTITY_FLUSH_EVENTS = 10_000;
@@ -95,6 +98,18 @@ function fastRedactPayload(payload: JsonRpcPayload): JsonRpcPayload {
   return payload;
 }
 
+/** Pictures are private: the transcript holds the only saved copy, so the event file keeps just their count. */
+function withoutImages(payload: JsonRpcPayload): JsonRpcPayload {
+  const { images, attachments } = payload;
+  const pictures = Array.isArray(images) && images.some(url => typeof url === 'string' && url.startsWith('data:image/'));
+  const kept = Array.isArray(attachments) ? attachments.map((item: unknown) => isRecord(item) ? withoutImages(item) : item) : undefined;
+  const changed = kept !== undefined && Array.isArray(attachments) && kept.some((item, i) => item !== attachments[i]);
+  if (!pictures && !changed) return payload;
+  const rest: JsonRpcPayload = { ...payload, ...(changed ? { attachments: kept } : {}) };
+  if (pictures) delete rest.images;
+  return rest;
+}
+
 /** One writer per daemon state root. All I/O is asynchronous, and token deltas batch cleanly. */
 export class TransportEventJournal {
   streamId: string = randomUUID();
@@ -112,6 +127,7 @@ export class TransportEventJournal {
   private totalBytes = 0;
   private segments: Segment[] = [];
   private file: FileHandle | undefined;
+  private readonly liveImages: LiveImages[] = [];
   private pending: Pending[] = [];
   private pendingBytes = 0;
   private readonly projectPaths = new Map<string, string>();
@@ -168,18 +184,27 @@ export class TransportEventJournal {
         if (paths.length) throw new Error('Event journal identity missing; refusing an invented replay');
         await this.saveIdentity();
       }
+      // Replay needs one unbroken run that ends at the newest event. Older damage only shortens that run.
       let previous = 0;
+      let damaged = false;
+      let lostNewest = false;
       for (const name of paths) {
         const path = join(this.options.directory, name);
         const text = await Bun.file(path).text();
         const lines = text.split('\n');
         lines.pop(); // An incomplete final append was never acknowledged; abandon that tail.
-        const entries: StoredEntry[] = [];
+        let entries: StoredEntry[] = [];
         let maxAt = 0;
         for (const line of lines) {
-          const value: unknown = JSON.parse(line);
-          if (!validEvent(value) || value.runtime_id !== this.runtimeId || value.cursor !== this.cursor(value.sequence)
-            || value.event_id !== value.cursor || (previous !== 0 && value.sequence !== previous + 1)) throw new Error('Invalid or non-contiguous event journal');
+          const value = this.savedEvent(line);
+          lostNewest = value === undefined;
+          if (!value || (previous !== 0 && value.sequence !== previous + 1)) {
+            damaged = true;
+            this.forgetSavedEvents();
+            entries = [];
+            maxAt = 0;
+          }
+          if (!value) { previous = 0; continue; }
           const at = Date.parse(value.occurred_at);
           previous = value.sequence;
           entries.push({ event: value, bytes: Buffer.byteLength(line), occurredAtMs: at });
@@ -191,7 +216,14 @@ export class TransportEventJournal {
         this.segments.push({ path, bytes: segBytes, entries, maxOccurredAtMs: maxAt });
         this.totalBytes += segBytes;
       }
-      if (previous !== 0 && previous < this.committed) throw new Error('Acknowledged event journal tail is missing');
+      if (lostNewest || (previous !== 0 && previous < this.committed)) {
+        // Readers may hold cursors for the lost events, so those positions must never name new ones.
+        damaged = true;
+        this.forgetSavedEvents();
+        this.streamId = randomUUID();
+        await this.saveIdentity();
+      }
+      if (damaged) console.warn('Daemon event journal had damaged saved events; they were dropped and readers will see a gap.');
       this.assigned = this.committed;
       await this.prune();
       this.available = true;
@@ -200,6 +232,16 @@ export class TransportEventJournal {
       }, Math.min(this.maxAgeMs, 60_000));
       this.maintenance.unref();
     } catch (error) { this.fail(error); }
+  }
+  private savedEvent(line: string): TransportEvent | undefined {
+    let value: unknown;
+    try { value = JSON.parse(line); } catch { return undefined; }
+    return validEvent(value) && value.runtime_id === this.runtimeId && value.cursor === this.cursor(value.sequence)
+      && value.event_id === value.cursor ? value : undefined;
+  }
+  /** Empties the loaded segments, so the next prune deletes their files. */
+  private forgetSavedEvents(): void {
+    for (const segment of this.segments) { segment.entries = []; segment.maxOccurredAtMs = 0; }
   }
   /** Ordered legacy-only delivery for credential-bearing UI responses. Never persisted. */
   deliverPrivate(deliver: () => void): void {
@@ -241,17 +283,21 @@ export class TransportEventJournal {
       ...(input.session_id === undefined ? {} : { session_id: input.session_id }),
       type: input.type, payload, occurred_at: this.lastIsoStr,
     };
-    let raw = JSON.stringify(event);
+    const savedPayload = withoutImages(payload);
+    const saved: TransportEvent = savedPayload === payload ? event : { ...event, payload: savedPayload };
+    let raw = JSON.stringify(saved);
     let bytes = Buffer.byteLength(raw);
-    let bounded = event;
+    let bounded = saved;
     if (bytes > this.maxEventBytes) {
-      bounded = eventStub(event, bytes);
+      bounded = eventStub(saved, bytes);
       raw = JSON.stringify(bounded);
       bytes = Buffer.byteLength(raw);
     }
     const line = `${raw}\n`;
     const lineBytes = bytes + 1;
-    this.pending.push({ entry: { event: bounded, bytes, occurredAtMs: this.lastOccurredAt }, line, lineBytes, deliver });
+    const entry: StoredEntry = { event: bounded, bytes, occurredAtMs: this.lastOccurredAt };
+    if (saved !== event) this.keepLiveImages(entry, event);
+    this.pending.push({ entry, line, lineBytes, deliver });
     this.pendingBytes += lineBytes;
     if (this.pendingBytes > this.maxPendingBytes) this.fail(new Error('Event journal ingestion queue limit reached'));
     const isDelta = input.type === 'text_part' || input.type === 'think_part';
@@ -266,6 +312,16 @@ export class TransportEventJournal {
       this.flushMode = 'microtask';
       queueMicrotask(() => this.scheduleFlush());
     }
+  }
+  private keepLiveImages(entry: StoredEntry, event: TransportEvent): void {
+    const bytes = eventBytes(event);
+    // A larger event would reach readers as an empty stub, so they get its text without the pictures.
+    if (bytes > EVENT_BATCH_BYTES - 1024) return;
+    this.liveImages.push({ entry, saved: entry.event, savedBytes: entry.bytes });
+    entry.event = event;
+    entry.bytes = bytes;
+    const oldest = this.liveImages.length > MAX_LIVE_IMAGE_EVENTS ? this.liveImages.shift() : undefined;
+    if (oldest) { oldest.entry.event = oldest.saved; oldest.entry.bytes = oldest.savedBytes; }
   }
   private scheduleFlush(): void {
     if (this.flushTimer) { clearTimeout(this.flushTimer); this.flushTimer = undefined; }
@@ -312,8 +368,8 @@ export class TransportEventJournal {
               chunk = parts.join('');
             }
             // The fd is O_APPEND. One asynchronous native write per batch/segment, not per token.
-            const written = await Bun.write(Bun.file(this.file.fd), chunk);
-            if (written !== bytes) throw new Error('Short event journal append');
+            // Not Bun.write: on Linux it pads appends over 256 KiB with zero bytes (seen on Bun 1.3.12).
+            await this.file.appendFile(chunk);
             segment.bytes += bytes;
             this.totalBytes += bytes;
             for (let j = start; j < index; j++) {

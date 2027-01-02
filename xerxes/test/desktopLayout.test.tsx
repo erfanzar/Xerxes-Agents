@@ -72,7 +72,7 @@ test('ActivityDetails renders all non-agent cards above Workflows and Agents', (
     ],
   }
   const html = renderToStaticMarkup(createElement(ActivityDetails, { snap }))
-  const idxs = ['Task status', 'To-dos', 'Goal', 'Immortals', 'Files this task changed', 'Environment', 'Workflows', 'Agents'].map(l => html.indexOf(`aria-label="${l}"`))
+  const idxs = ['Current run', 'Steps', 'Goal', 'Immortals', 'Files this task changed', 'Environment', 'Workflows', 'Agents'].map(l => html.indexOf(`aria-label="${l}"`))
   expect(idxs[0]).toBeGreaterThan(-1)
   for (let i = 1; i < idxs.length; i++) expect(idxs[i]).toBeGreaterThan(idxs[i - 1]!)
 })
@@ -100,7 +100,7 @@ test('the agent message box stays centred under the agent conversation, not pinn
   expect(rule).toMatch(/margin:0 auto(;|$)/)
 })
 
-test('in Vibes and Neo the jump button is a sleek centered pill, the agent box spans the conversation column, and XERXES chat is clean and flush-aligned', async () => {
+test('in Vibes and Neo the jump button is a sleek centered pill, the agent box spans the conversation column, and Xerxes chat is clean and flush-aligned', async () => {
   const css = await Bun.file(new URL('../src/desktop/renderer/vibes.css', import.meta.url)).text()
   const rule = (s: string) => css.match(new RegExp(`${s.replace(/[.[\]()]/g, '\\$&')}\\{([^}]*)\\}`))?.[1] ?? ''
   expect(rule('.atelier .jump-latest-dock')).toContain('justify-content:center')

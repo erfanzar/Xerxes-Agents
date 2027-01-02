@@ -32,6 +32,8 @@ const darkRule = RULES.find(r => r.selector === ':root' && r.media === undefined
 const lightRule = RULES.find(r => r.selector === ':root' && r.media !== undefined && /prefers-color-scheme:\s*light/.test(r.media))
 const DARK = decls(darkRule?.body ?? ''), LIGHT = decls(lightRule?.body ?? '')
 const ERROR_RED = { dark: 'e08e8e', light: 'a33a3a' } as const, ERROR_TOKENS = new Set(['--x-danger', '--voice-danger'])
+/** The only other hues: the main action of a screen, and added lines in a diff. */
+const HUES: Readonly<Record<string, readonly string[]>> = { '--x-go': ['#346bf1', '#1b4ed8'], '--x-add': ['#6cb17b', '#3e8c50'] }
 const rgb = (hex: string): [number, number, number] => {
   const d = hex.replace(/^#/, '').toLowerCase(), f = d.length <= 4 ? d.slice(0, 3).split('').map(c => c + c).join('') : d.slice(0, 6)
   return [0, 2, 4].map(i => Number.parseInt(f.slice(i, i + 2), 16)) as [number, number, number]
@@ -55,11 +57,12 @@ describe('Shading monochrome theme tokens', () => {
     for (const t of REQUIRED_TOKENS) { expect(DARK.has(t), `dark ${t}`).toBe(true); expect(LIGHT.has(t), `light ${t}`).toBe(true) }
     expect([DARK.get('color-scheme'), LIGHT.get('color-scheme')]).toEqual(['dark', 'light'])
   })
-  it('uses only neutral greys, except the documented error red', () => {
+  it('uses only neutral greys, except the documented error red, main action and added lines', () => {
     const offenders: string[] = []
     for (const rule of RULES) for (const [prop, val] of decls(rule.body)) for (const m of val.matchAll(/#([0-9a-f]{3,8})\b/gi)) {
       const [r, g, b] = rgb(m[1]!); if (Math.max(r, g, b) - Math.min(r, g, b) <= 3) continue
       if (ERROR_TOKENS.has(prop) && (Object.values(ERROR_RED) as string[]).includes(m[1]!.toLowerCase().slice(0, 6))) continue
+      if (rule.selector === ':root' && HUES[prop]?.includes(val)) continue
       offenders.push(`${rule.selector} { ${prop}: ${val} }`)
     }
     expect(offenders).toEqual([]); expect([DARK.get('--x-danger'), LIGHT.get('--x-danger')]).toEqual([`#${ERROR_RED.dark}`, `#${ERROR_RED.light}`])
@@ -81,6 +84,7 @@ describe('Shading monochrome theme tokens', () => {
     it(`keeps ${name} filled controls legible`, () => {
       expect(contrast(opaque(scheme, '--x-on-accent'), opaque(scheme, '--x-accent'))).toBeGreaterThanOrEqual(4.5)
       expect(contrast(opaque(scheme, '--x-on-danger'), opaque(scheme, '--x-danger'))).toBeGreaterThanOrEqual(4.5)
+      expect(contrast(opaque(scheme, '--x-on-go'), opaque(scheme, '--x-go'))).toBeGreaterThanOrEqual(4.5)
     })
   }
 })
@@ -102,8 +106,14 @@ describe('Shading iOS correctness', () => {
     for (const e of sized) expect(e.px, e.selector).toBeGreaterThanOrEqual(16)
   })
   it('pads the header, tab bar and sheets with the safe-area insets', () => {
-    for (const sel of ['.app-head', '.tabs', '.sheet', '.voice-screen']) expect(RULES.find(r => r.selector === sel && r.media === undefined)?.body ?? '', sel).toMatch(/--safe-(?:top|bottom)|env\(safe-area-inset/)
+    expect(ruleDecls('.app').get('--bar-safe')).toBe('var(--safe-top)')
+    for (const sel of ['.page-head', '.bar']) expect(RULES.some(r => r.selector === sel && r.media === undefined && r.body.includes('padding: var(--bar-safe)')), sel).toBe(true)
+    for (const sel of ['.banner', '.tabs', '.sheet', '.voice-screen']) expect(RULES.find(r => r.selector === sel && r.media === undefined)?.body ?? '', sel).toMatch(/--safe-(?:top|bottom)|env\(safe-area-inset/)
     expect(DARK.get('--safe-top')).toContain('env(safe-area-inset-top'); expect(DARK.get('--safe-bottom')).toContain('env(safe-area-inset-bottom')
+  })
+  it('lifts a sheet opened from a header above the bottom dock, so its buttons can be tapped', () => {
+    const z = (sel: string): number => Number(ruleDecls(sel).get('z-index'))
+    expect(z('.page-head:has(.sheet-layer), .bar:has(.sheet-layer)')).toBeGreaterThan(z('.app-sidebar'))
   })
   it('turns off the tap flash and text inflation, and stops scroll chaining in sheets', () => {
     const html = ruleDecls('html'), sheet = ruleDecls('.sheet')
@@ -122,7 +132,7 @@ describe('Shading iOS correctness', () => {
 
 describe('Shading class coverage', () => {
   const UNSTYLED = new Set(['talk', 'block-md'])
-  const DYNAMIC = ['status-busy', 'status-attention', 'status-calm', 'status-problem', 'banner-busy', 'banner-problem', 'card-attention', 'card-unavailable', 'is-error', 'is-active', 'is-recording', 'is-muted', 'is-done', 'chip-bad', 'chip-anomaly', 'sheet-tall', 'sheet-fullscreen', 'tool-working', 'tool-error', 'md-box', 'md-code', 'md-table', 'agent-orb']
+  const DYNAMIC = ['banner-busy', 'banner-problem', 'card-attention', 'toast', 'question-title', 'is-on', 'is-off', 'is-bad', 'is-error', 'is-active', 'is-recording', 'is-muted', 'is-done', 'chip-bad', 'chip-anomaly', 'sheet-tall', 'sheet-fullscreen', 'tool-working', 'tool-error', 'md-box', 'md-code', 'md-table']
   const sources = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => {
     const p = join(dir, e.name); if (e.isDirectory()) return e.name === '__tests__' ? [] : sources(p); return e.name.endsWith('.tsx') ? [readFileSync(p, 'utf8')] : []
   })

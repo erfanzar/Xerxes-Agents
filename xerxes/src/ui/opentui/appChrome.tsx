@@ -336,7 +336,7 @@ export function WorkspaceFooter({
   const plan = planWorkspaceFooter({
     width,
     left: {
-      brandAndCwd: displayCwd ? stringWidth(`${GLYPH.brand} XERXES ${statusTone ? `${GLYPH.state} ` : ''}${remoteLabel ? `SSH ${remoteLabel} · ` : ''}${displayCwd}`) : 0,
+      brandAndCwd: displayCwd ? stringWidth(`${GLYPH.brand} Xerxes ${statusTone ? `${GLYPH.state} ` : ''}${remoteLabel ? `SSH ${remoteLabel} · ` : ''}${displayCwd}`) : 0,
       branch: displayCwd && branch ? stringWidth(` ${GLYPH.sectionBreak} ${branch}`) : 0,
       tree: displayCwd && tree ? stringWidth(` ${tree}`) : 0
     },
@@ -352,7 +352,7 @@ export function WorkspaceFooter({
       <Box flexDirection="row" flexShrink={1} minWidth={0} overflow="hidden">
         {displayCwd ? (
           <Text color={t.ds.secondary} wrap="truncate-end">
-            <Span bold color={t.color.brandGold}>{`${GLYPH.brand} XERXES `}</Span>
+            <Span bold color={t.color.brandGold}>{`${GLYPH.brand} Xerxes `}</Span>
             {statusTone ? <Span color={statusColor}>{`${GLYPH.state} `}</Span> : null}
             {remoteLabel ? <Span color={t.color.accent}>{`SSH ${remoteLabel} · `}</Span> : null}
             {displayCwd}

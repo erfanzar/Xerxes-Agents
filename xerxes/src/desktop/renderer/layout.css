@@ -146,7 +146,6 @@
     & .command-activity__foot{&>span{flex:1 1 auto;min-width:0;margin-right:auto;overflow-wrap:anywhere}&>button{flex:none;white-space:nowrap;padding:2px 0;border:0;background:none;font:inherit;color:var(--x-secondary);cursor:pointer}}
     & .railcard{& .railrow{min-height:28px;padding:0 8px 0 28px;gap:8px;border-radius:var(--r-sm)}& .railrow__dot{display:inline-block;flex:none;width:6px;height:6px;border-radius:50%}& .railrow__name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:400 var(--ui-font)/1 var(--sans)}& .railrow__meta{flex:none;font:400 var(--ui-small)/1 var(--sans)}}
     & .railcard__head{align-items:center;margin:0 0 4px;padding:0 8px}
-    & .rail-drawer>summary{min-height:28px;padding:0 8px}
   }
   & .rsec__meta-dot{opacity:.5}
   & .rsec--detail{&>.rsec__body:has(>.rsec__widget-stage){display:flex;flex-direction:column;overflow:hidden;padding:0}&>.rsec__body:has(>.artdoc){padding:20px 24px 40px}& .artdoc{max-width:720px;margin:0 auto}}
@@ -320,7 +319,6 @@
   & .app__body>.desktop-rail{margin:8px 8px 8px 0;border:1px solid var(--sh-card-edge);overflow:hidden}
   & .rsec__body>.md{max-height:none;overflow:visible;padding:0}
   & .activity-panel{& .command-activity{margin:0;padding:0;border:0;border-radius:var(--r-md);background:var(--x-card);overflow:hidden}& .command-activity__preview{flex:1 1 auto;min-width:0;margin:0;padding:0;border:0;border-radius:0;background:none;font:400 var(--ui-prose)/1.2 var(--sans);color:var(--x-title)}& .command-activity__command{margin:0;max-height:168px;padding:10px 12px;border:0;border-radius:var(--r-sm);background:var(--x-sunken);white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere;font:400 var(--ui-font)/1.6 var(--mono);color:var(--x-prose)}& .command-activity__foot{display:flex;align-items:center;gap:12px;margin:2px 12px 0;padding-top:10px;border-top:1px solid var(--x-hairline);font:400 var(--ui-font)/1.5 var(--sans);color:var(--x-meta)}&>.railcard{border:0;border-radius:0;background:transparent;padding:4px 0 8px}}
-  & .activity-panel .rail-drawer{margin-top:8px;padding:6px 0 0;border:0;border-top:1px solid var(--x-hairline);border-radius:0;background:transparent}
   & .desktop-rail__tab:hover,& .desktop-rail>header .rail-add__menu button.t3-surface-launcher__row:is(:hover,:focus-visible),& .plancard__opt:hover,& .rsec__row:hover{background:var(--x-chip)}
   & :is(.plancard__tools>button,.plancard__open):hover,& .term__tool:hover:not(:disabled),& :is(.desktop-rail__tab[data-selected],.plancard__hide:hover,.rsec__icon:hover,.rsec__icon[aria-pressed='true']){background:var(--x-chip);color:var(--x-title)}
   & .desktop-rail__tabclose:hover{background:var(--x-hairline)}
@@ -494,7 +492,6 @@
 }
 :root:not(#layout) .atelier{
   & .activity-panel .command-activity__body .output-viewer--compact .output-viewer__text{max-height:220px;margin:0;padding:0;border:0;background:none;font:400 var(--ui-small)/1.6 var(--mono);color:var(--x-secondary)}
-  & .activity-panel .command-activity[data-state=failed] .command-activity__elapsed{color:var(--x-failed)}
   & .desktop-rail__tabmain>svg,& .chat__head>*,& .modal__main :is(.row,.pcard)>:is(.switch,.btn,.chipbtn,.pcard__actions,.dot){flex:none}
   & .desktop-rail .file-browser__selection .file-browser__menu :is(button,a){justify-content:flex-start;width:100%;height:24px;text-align:left}
   & .desktop-rail .file-browser__preview :is(.cm-editor,.code-editor,pre){border:0;font-size:var(--ui-font)}
@@ -626,10 +623,10 @@
   & .tool-timeline-wrap{display:flex;flex-direction:column;gap:0;margin:4px 0 6px;min-width:0;&>.activity-group:hover,&>.activity-group.is-running,&>.activity-group.is-running:hover,&.has-failures:not(.is-running)>.activity-group{border:0;border-radius:0;background:transparent;box-shadow:none}&>.activity-group>summary.tool-timeline__header:focus-visible{outline:1px solid var(--x-focus);outline-offset:2px;border-radius:var(--r-xs)}&>.activity-group>summary.tool-timeline__header:hover .tool-timeline__chev{color:var(--x-prose);opacity:1}&>.activity-group[open]>summary.tool-timeline__header>.app-icon{transform:none}}
   & .tool-timeline-wrap>.activity-group>summary.tool-timeline__header:hover,& .tool-timeline__think>summary:hover,& :is(.tool-timeline__body,.toolcalls__list) .execution-row>summary:hover,& .toolcalls__tone[data-tone='working']{background:transparent;color:var(--x-prose)}
   & .tool-timeline__headline{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;font:400 var(--ui-prose)/1.4 var(--sans)}
-  & .tool-timeline__headline--live{display:block;max-width:100%;background:linear-gradient(105deg,color-mix(in srgb,var(--x-title) 65%,transparent) 0%,color-mix(in srgb,var(--x-title) 65%,transparent) 38%,color-mix(in srgb,var(--x-title) 88%,transparent) 46%,var(--x-title) 50%,color-mix(in srgb,var(--x-title) 88%,transparent) 54%,color-mix(in srgb,var(--x-title) 65%,transparent) 62%,color-mix(in srgb,var(--x-title) 65%,transparent) 100%);background-size:260% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:live-text-shine 2.1s cubic-bezier(.4,0,.2,1) infinite}
+  & .tool-timeline__headline--live{display:block;max-width:100%;background:linear-gradient(105deg,color-mix(in srgb,var(--x-title) 65%,transparent) 0%,color-mix(in srgb,var(--x-title) 65%,transparent) 38%,color-mix(in srgb,var(--x-title) 88%,transparent) 46%,var(--x-title) 50%,color-mix(in srgb,var(--x-title) 88%,transparent) 54%,color-mix(in srgb,var(--x-title) 65%,transparent) 62%,color-mix(in srgb,var(--x-title) 65%,transparent) 100%);background-size:260% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:live-text-shine 2.4s steps(18,end) infinite}
   & .tool-timeline__sep{display:inline;margin:0 6px;color:inherit;opacity:1}
   & .tool-timeline__phrase{display:inline;color:inherit;font-weight:400}
-  & .composer-status:not(.streamstatus--armed) .streamstatus__phrase,& .xsteps.is-live .streamstatus__phrase,& .railstatus[data-tone='working'] .railstatus__head>strong{background:linear-gradient(105deg,color-mix(in srgb,var(--x-title) 65%,transparent) 0%,color-mix(in srgb,var(--x-title) 65%,transparent) 38%,color-mix(in srgb,var(--x-title) 88%,transparent) 46%,var(--x-title) 50%,color-mix(in srgb,var(--x-title) 88%,transparent) 54%,color-mix(in srgb,var(--x-title) 65%,transparent) 62%,color-mix(in srgb,var(--x-title) 65%,transparent) 100%);background-size:260% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:live-text-shine 2.1s cubic-bezier(.4,0,.2,1) infinite}
+  & .composer-status:not(.streamstatus--armed) .streamstatus__phrase,& .xsteps.is-live .streamstatus__phrase,& .railstatus[data-tone='working'] .railstatus__head>strong{background:linear-gradient(105deg,color-mix(in srgb,var(--x-title) 65%,transparent) 0%,color-mix(in srgb,var(--x-title) 65%,transparent) 38%,color-mix(in srgb,var(--x-title) 88%,transparent) 46%,var(--x-title) 50%,color-mix(in srgb,var(--x-title) 88%,transparent) 54%,color-mix(in srgb,var(--x-title) 65%,transparent) 62%,color-mix(in srgb,var(--x-title) 65%,transparent) 100%);background-size:260% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:live-text-shine 2.4s steps(18,end) infinite}
   & .tool-timeline__pending{color:var(--x-meta);font-weight:400}
   & .tool-timeline__failed{display:inline-flex;align-items:center;gap:6px;flex:none;color:var(--x-failed-text);font:400 var(--ui-large)/1.4 var(--sans);white-space:nowrap}
   & .tool-timeline__recap{display:inline-flex;align-items:center;gap:6px;flex:none;font:400 var(--ui-small)/1.4 var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -751,7 +748,7 @@
 :root:not(#layout):not(#tool-ux) .atelier .tool-timeline__mark-wrap{display:none}
 :root:not(#layout):not(#tool-ux) .atelier .composer-status>.agent-orb{display:none}
 :root:not(#layout):not(#tool-ux) .atelier .railstatus .railstatus__orb,:root:not(#layout):not(#tool-ux) .atelier .railstatus[data-tone='working'] .railstatus__orb{display:none}
-@keyframes live-text-shine{0%{background-position:100% 0}78%,100%{background-position:0% 0}}
+@keyframes live-text-shine{0%{background-position:100% 0}75%,100%{background-position:0% 0}}
 :root:not(#layout):not(#tool-ux) .atelier .tool-timeline__working{display:inline;font-weight:500;color:inherit}
 :root:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not(#layout) .atelier :is(.tool-timeline__headline--live,.composer-status .streamstatus__phrase,.xsteps.is-live .streamstatus__phrase,.railstatus[data-tone='working'] .railstatus__head>strong){animation-play-state:paused}
 @media (prefers-reduced-motion:reduce){

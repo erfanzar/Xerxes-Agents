@@ -18,15 +18,17 @@ export function toolListAdmits(list: Iterable<string>, name: string): boolean {
   return false
 }
 
+/** Swap the plugin tools (or another live family, by `matches`) in `current` for the ones registered now. */
 export function withPluginTools(
   current: readonly ToolDefinition[] | undefined,
   plugins: readonly ToolDefinition[],
+  matches: (name: string) => boolean = isPluginToolName,
 ): readonly ToolDefinition[] | undefined {
   const byName = (a: ToolDefinition, b: ToolDefinition) => a.function.name.localeCompare(b.function.name)
-  const existing = (current ?? []).filter(t => isPluginToolName(t.function.name)).sort(byName)
-  const next = plugins.filter(t => isPluginToolName(t.function.name)).sort(byName)
+  const existing = (current ?? []).filter(t => matches(t.function.name)).sort(byName)
+  const next = plugins.filter(t => matches(t.function.name)).sort(byName)
   if (JSON.stringify(existing) === JSON.stringify(next)) return current
-  return [...(current ?? []).filter(t => !isPluginToolName(t.function.name)), ...next]
+  return [...(current ?? []).filter(t => !matches(t.function.name)), ...next]
 }
 
 const PLUGIN_TOOL_AGENTS = ['default', 'creator', 'plugin-creator', 'coder', 'tester', 'objective', 'general-purpose']
