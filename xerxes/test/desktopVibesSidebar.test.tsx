@@ -11,14 +11,14 @@ const holder = globalThis as { document?: unknown }, original = holder.document
 afterEach(() => { holder.document = original })
 const stamp = (style: string | null) => { holder.document = { documentElement: { dataset: {}, getAttribute: (n: string) => n === 'data-style' ? style : null } } }
 
-test('Vibes sidebar shows Claude Code rows (XERXES lives in the XERXES | Code switch, not a row), and the other Xerxes destinations under More', () => {
+test('Vibes sidebar shows Claude Code rows (Xerxes lives in the Xerxes | Code switch, not a row), and the other Xerxes destinations under More', () => {
   const html = renderToStaticMarkup(createElement(VibesSideNav, { snap: new Store().getSnapshot(), page: null, filter: '', setFilter: () => {}, defaultMoreOpen: true }))
   const rows = html.slice(0, html.indexOf('role="menu"')), menu = html.slice(html.indexOf('role="menu"'))
-  expect(rows).not.toContain('<span>XERXES</span>')
+  expect(rows).not.toContain('<span>Xerxes</span>')
   const order = ['New', 'Search', 'Artifacts', 'Plugins', 'More'].map(l => rows.indexOf(`<span>${l}</span>`))
   expect(order.every(at => at >= 0)).toBe(true); expect([...order].sort((a, b) => a - b)).toEqual(order)
   for (const label of ['Tasks', 'Agents', 'Scheduled jobs', 'Filter tasks…']) expect(menu).toContain(`<span>${label}</span>`)
-  expect(menu).not.toContain('<span>XERXES</span>')
+  expect(menu).not.toContain('<span>Xerxes</span>')
 })
 
 test('Vibes and Neo share the T3 Code Sidebar V2; only an unstyled page (VS Code high contrast) keeps the classic rows', () => {

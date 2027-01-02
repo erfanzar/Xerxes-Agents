@@ -6,7 +6,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { PROFILE_TEXT_LIMIT, type ProfileSnapshot } from '../src/client/personalization.js'
-import { profileTextProblem, selectProfileMatches } from '../src/client/personalizationRecall.js'
+import { profileTextProblem, recallProfile } from '../src/client/personalizationRecall.js'
 import { parseProfileText, PROFILE_PROMPT } from '../src/client/profileParse.js'
 import type { DaemonSession, PersonalTurn } from '../src/daemon/runtime.js'
 import { AgentTurnRunner } from '../src/daemon/turnRunner.js'
@@ -19,7 +19,7 @@ import { PersonalizationStore } from '../src/memory/personalization.js'
 import { withTempDir } from './support/tempWorkspace.js'
 
 const signal = new AbortController().signal
-const empty: ProfileSnapshot = { revision: 0, notes: [], suggestions: [], used: [], enabled: false, learning: false, chatOff: false }
+const empty: ProfileSnapshot = { revision: 0, notes: [], used: [], enabled: false, learning: false, chatOff: false }
 const paste = (summary: string) => previewImport({ threads: [], drafts: [], skipped: 0, summary }, new Set(), 'global', 'paste', signal)
 const facts = (count: number, tail = '') => Array.from({ length: count }, (_, i) => `- I shipped milestone ${i} of the lighthouse survey.${tail}`).join('\n')
 const FAKE_KEY = 'sk-proj-FAKEfakeFAKEfake1234'
@@ -189,19 +189,40 @@ test('every imported note can be recalled, including one longer than the budget,
   const { candidates } = await paste(`- ${filler.join(' ')}\n${Array.from({ length: 300 }, (_, i) => `- I wrote guide Tarn${i}x for new members.`).join('\n')}`)
   const notes = candidates.map(({ note }, i) => ({ ...note, id: String(i), source: 'paste' as const, createdAt: 1, updatedAt: 1 }))
   expect(notes).toHaveLength(301)
-  const [match, ...others] = selectProfileMatches('Where does the petrelbase archive keep its data?', notes)
+  const whole = recallProfile('Hi', notes)
+  expect([whole.standing.length, whole.related.length]).toEqual([301, 0])
+  const tight = (text: string) => recallProfile(text, notes, 10_000)
+  const [match, ...others] = tight('Where does the petrelbase archive keep its data?').related
   expect(others).toEqual([])
-  expect(match!.id).toBe('0')
+  expect(match!.note.id).toBe('0')
   expect(match!.excerpt).toContain('The Petrelbase archive stores every sonar sweep in parquet.')
   expect(match!.excerpt!.length).toBeLessThanOrEqual(2000)
-  for (let i = 0; i < 300; i++) expect(selectProfileMatches(`Open tarn${i}x please`, notes).map(m => m.id)).toEqual([String(i + 1)])
+  for (let i = 0; i < 300; i++) {
+    const { standing, related } = tight(`Open tarn${i}x please`)
+    expect([...standing, ...related].map(row => row.note.id)).toContain(String(i + 1))
+  }
 })
 
-test('an imported note reaches the model as background data only once recall is on', () => withTempDir(async dir => {
+test('importing can turn memory back on in the same write, and a refused import changes nothing', () => withTempDir(async dir => {
+  const store = new PersonalizationStore(dir, dir)
+  const off = await store.update(null, 0, { action: 'configure', enabled: false, learning: false })
+  const entry = { source: 'paste', note: { text: 'I like orange charts.', category: 'preference', scope: 'global' } }
+  await expect(store.update(null, off.revision, { action: 'import', entries: [entry], enable: false })).rejects.toMatchObject({ code: 'invalid' })
+  await expect(store.update(null, off.revision, { action: 'import', entries: [entry, entry], enable: true })).rejects.toMatchObject({ code: 'duplicate' })
+  expect(await store.get(null)).toMatchObject({ revision: off.revision, enabled: false, notes: [] })
+  const plain = await store.update(null, off.revision, { action: 'import', entries: [entry] })
+  expect(plain.enabled).toBe(false)
+  const on = await store.update(null, plain.revision, { action: 'save', enable: true, note: { text: 'I like teal maps.', category: 'preference', scope: 'global' } })
+  expect(on).toMatchObject({ enabled: true, learning: true })
+  expect(on.notes).toHaveLength(2)
+}))
+
+test('an imported note reaches the model as background data only while memory is on', () => withTempDir(async dir => {
   const store = new PersonalizationStore(join(dir, 'home'), dir)
   await mkdir(join(dir, 'home'))
   const { entries } = reviewSelection(selectImportable((await paste(answer)).candidates, []), [])
-  const saved = await store.update(null, 0, { action: 'import', entries })
+  const off = await store.update(null, 0, { action: 'configure', enabled: false, learning: false })
+  const saved = await store.update(null, off.revision, { action: 'import', entries })
   const requests: CompletionRequest[] = []
   const runner = new AgentTurnRunner({ model: 'test-model', permissionMode: 'accept-all', bootstrapSystemPrompt: () => 'Scaffold',
     llm: { async *stream(request) { requests.push(request); yield { content: 'Done' } } } })

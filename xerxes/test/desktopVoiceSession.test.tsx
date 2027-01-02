@@ -11,7 +11,7 @@ import { APPROVAL_NOTICE, connectChatVoice, connectVoice, voiceChatTarget, voice
 import { voiceViewOf } from '../src/desktop/voiceView.js'
 import { PlaybackGuard } from '../src/mobile/voice/call/echo.js'
 import { CallEngine, CONTINUATION_MS, type CallSnapshot } from '../src/mobile/voice/call/engine.js'
-import { CallStepError, type CallModels } from '../src/mobile/voice/call/protocol.js'
+import { CallLanguageError, CallStepError, type CallModels } from '../src/mobile/voice/call/protocol.js'
 import type { CaptureInterruption } from '../src/mobile/voice/liveCapture.js'
 import { defaultDesktopResponder, startDesktopStore } from './support/desktopHarness.js'
 import { waitUntil } from './support/tempWorkspace.js'
@@ -96,7 +96,7 @@ async function audioFixture(streaming = false, recognize?: CallModels['transcrib
     models: () => ({
       load: async () => ({ tier: 'standard' }), dispose() {}, resetVad() {},
       vad: async frame => frame[0] === 0.5 ? 0.65 : frame.some(v => v !== 0) ? 0.99 : 0,
-      transcribe: async (pcm, signal, recovery) => { transcriptions++; return recognize ? recognize(pcm, signal, recovery) : 'Run the tests.' },
+      transcribe: async (pcm, signal) => { transcriptions++; return recognize ? recognize(pcm, signal) : 'Run the tests.' },
       synthesize: async () => ({ sampleRate: 16000, samples }),
       ...(streaming ? { async *streamSpeech() { yield { sampleRate: 16000, samples: samples.slice(0, 1280) } } } : {}),
     }),
@@ -404,24 +404,21 @@ test('over 48 seconds of continuous speech preserves every sample and joins only
   } finally { f.engine.hangup() }
 })
 
-test('a recognizer restart speaks immediately and retries the same audio once without losing the next clip', async () => {
+test('a failed recognition retries the same audio once without losing the next clip', async () => {
   const ready = Promise.withResolvers<void>(), clips: Float32Array[] = []
-  const f = await audioFixture(true, async (pcm, _signal, recovery) => {
+  const f = await audioFixture(true, async pcm => {
     clips.push(pcm.slice())
     if (clips.length === 1) {
-      recovery?.restarting()
-      // The WASM fallback can transfer ownership of its input buffer.
+      // A recognizer may take ownership of its input buffer.
       structuredClone(pcm, { transfer: [pcm.buffer] })
       await ready.promise
-      return null
+      throw new Error('Helper stopped')
     }
     return clips.length === 2 ? 'Check' : 'the build.'
   })
   try {
     f.speak(220); f.quiet(5)
     await waitUntil(() => clips.length === 1)
-    await Bun.sleep(20)
-    expect(f.played[0]).toMatch(/restart/i)
     f.speak(); f.quiet()
     ready.resolve()
     await waitUntil(() => f.heard.length === 1)
@@ -430,6 +427,18 @@ test('a recognizer restart speaks immediately and retries the same audio once wi
     expect(f.heard).toEqual(['Check the build.'])
     expect(f.counts().missed).toBe(0)
   } finally { ready.resolve(); f.engine.hangup() }
+})
+
+test('speech in another language is named once, without a retry, and the call goes on', async () => {
+  const message = 'This sounds like German. Download that language in Voice settings to use it in calls.'
+  const f = await audioFixture(false, async () => { throw new CallLanguageError(message) })
+  try {
+    f.speak(); f.quiet()
+    await drainAudioJobs()
+    expect(f.played).toEqual([message])
+    expect(f.counts()).toMatchObject({ transcriptions: 1, closed: false })
+    expect(f.heard).toEqual([])
+  } finally { f.engine.hangup() }
 })
 
 test('persistent recognition faults stop capture and speak restart instructions exactly once', async () => {
@@ -449,7 +458,7 @@ test('persistent recognition faults stop capture and speak restart instructions 
 })
 
 test('a second failure warns during speech, rejects the tail and notice echo, and keeps only the prefix for a repeat', async () => {
-  const parts = ['Move the orb', null, null, 'to the right.']
+  const parts = ['Move the orb', '', '', 'to the right.']
   const f = await audioFixture(true, async () => parts.shift()!)
   try {
     f.speak(220); f.quiet(5); f.speak(390)
@@ -608,7 +617,7 @@ test('soft speech during playback retains its first clip when a later word trigg
 })
 
 test('a long turn ending in quiet skips a silence-only tail and never submits a failed fragment', async () => {
-  const parts = ['First.', 'Never submit', null, null]
+  const parts = ['First.', 'Never submit', '', '']
   const f = await audioFixture(false, async () => parts.shift()!)
   try {
     f.speak(220); f.quiet()

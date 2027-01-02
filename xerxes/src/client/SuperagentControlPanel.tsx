@@ -20,6 +20,7 @@ export function SuperagentControlPanel({ client, online }: { readonly client: Su
   useEffect(() => { void client.load() }, [client, online])
   useEffect(() => { setFields(draft(view.data)); setConfirmKill(false) }, [view.data])
   const ready = online && view.phase === 'ready', busy = view.phase === 'loading' || view.phase === 'saving', data = view.data
+  const partial = data?.partial === true
   return <section className="superagent-controls" aria-label="Superagent safety controls" aria-busy={busy}>
     <h3>Owner controls</h3>
     <p>Pause admissions, kill the current generation, or set daily budgets. These controls never approve a task’s permissions.</p>
@@ -29,12 +30,13 @@ export function SuperagentControlPanel({ client, online }: { readonly client: Su
     {view.error === undefined ? null : <p role="alert" className="studio-error">{view.error}</p>}
     {!online ? <p role="status">Reconnect before changing controls.</p> : null}
     {data === undefined ? <p role="status">{busy ? 'Loading owner controls…' : 'Load the current Hub state before making changes.'}</p> : <>
-      <p>Last confirmed status: <strong>{data.killed ? 'Killed' : data.paused ? 'Paused' : 'Active'}</strong></p>
+      <p>Last confirmed status: <strong>{partial ? 'Partly paused' : data.killed ? 'Killed' : data.paused ? 'Paused' : 'Active'}</strong></p>
+      {partial ? <p role="status">{data.paused || data.killed ? 'Your chat is paused, but Autopilot and Watch on the Hub can still start work.' : 'Your chat is running, but Autopilot and Watch on the Hub are paused.'} Pause or resume to make them match.</p> : null}
       <fieldset disabled={!ready}>
         <legend>Admission</legend>
         <div className="superagent-controls__actions">
-          <button type="button" className="btn" disabled={data.paused || data.killed} onClick={() => { void client.save({ paused: true }) }}>Pause</button>
-          <button type="button" className="btn" disabled={!data.paused && !data.killed} onClick={() => { void client.save({ paused: false, killed: false }) }}>Resume new work</button>
+          <button type="button" className="btn" disabled={!partial && (data.paused || data.killed)} onClick={() => { void client.save({ paused: true }) }}>Pause</button>
+          <button type="button" className="btn" disabled={!partial && !data.paused && !data.killed} onClick={() => { void client.save({ paused: false, killed: false }) }}>Resume new work</button>
           <button type="button" className="btn btn--danger" disabled={data.killed} onClick={() => setConfirmKill(true)}>Kill</button>
         </div>
         {confirmKill ? <div className="superagent-controls__confirm" role="group" aria-label="Confirm superagent kill">
@@ -53,7 +55,7 @@ export function SuperagentControlPanel({ client, online }: { readonly client: Su
       }}>
         <fieldset disabled={!ready}>
           <legend>Daily budgets</legend>
-          <p>Blank means no cap; zero blocks that metric. Token and USD caps require trustworthy per-call quotes, otherwise admission is refused. Usage resets by UTC day; unknown usage is never zero.</p>
+          <p>Leave a limit blank for none. Zero blocks it. Work runs until a token or USD limit is reached, so the last call can go over it. Models on a plan or on your computer count as free, and work is refused when its price is unknown. Use starts again at midnight UTC.</p>
           {CONTROL_METRICS.map(key => {
             const inputId = `${baseId}-${key}`
             return <div key={key} className="superagent-controls__field">

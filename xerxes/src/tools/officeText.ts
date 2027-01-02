@@ -13,7 +13,9 @@ const UTF8_DECODER = new TextDecoder()
 const XML_ENTITIES: Readonly<Record<string, string>> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }
 const EXCEL_HINT = 'is an Excel workbook; read it with XlsxReader, or convert it to CSV with XlsxConvert'
 const LEGACY_HINT = 'is a legacy Office binary; convert it to .docx, .pptx or .xlsx first'
+const IMAGE_HINT = 'is an image; look at it with ViewImage (load that tool with ToolSearchTool if it is not in your tool list). Do not open it in an app'
 const BINARY_HINTS: Readonly<Record<string, string>> = {
+  '.png': IMAGE_HINT, '.jpg': IMAGE_HINT, '.jpeg': IMAGE_HINT, '.gif': IMAGE_HINT, '.webp': IMAGE_HINT,
   '.xlsx': EXCEL_HINT, '.xlsm': EXCEL_HINT, '.doc': LEGACY_HINT, '.ppt': LEGACY_HINT, '.xls': LEGACY_HINT,
   '.pdf': 'is a PDF; ReadFile has no PDF text extraction, so use a PDF tool or skill if one is listed, or say it cannot be read here',
 }

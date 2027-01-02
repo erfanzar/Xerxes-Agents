@@ -34,6 +34,12 @@ interface TargetWindow {
   readonly focus: 'frontmost' | 'background' | 'unknown'; readonly onlyWindow: boolean
   /** A hidden alternative is valid only while the original choice is unchanged and no window has come forward. */
   readonly alternateFor?: string
+  /** The agent named this window, so follow it by ID whatever the stacking order. */
+  readonly chosen?: true
+  /** Another window of this app may be in front, so keys sent to the app could land there instead. */
+  readonly rear?: true
+  /** Other titled windows of the app, listed for the agent. */
+  readonly others?: string
 }
 const windowArgs = (target: TargetWindow) => ({ pid: target.pid, window_id: target.window_id })
 type WindowInput = 'click' | 'double_click' | 'drag' | 'scroll' | 'type_text' | 'press_key' | 'hotkey' | 'move_cursor' | 'set_value'
@@ -123,7 +129,7 @@ export class CuaBackend implements ComputerUseBackend {
   async capture(request: CaptureRequest, signal?: AbortSignal, consentEpoch?: number): Promise<CaptureResult> {
     const focused = this.focusedWindow?.consentEpoch === consentEpoch ? this.focusedWindow?.target : undefined
     this.snapshot = undefined; this.focusedWindow = undefined; this.elementsValid = false
-    let [target, alternate] = await this.resolveWindows(request.app, signal)
+    let [target, alternate] = await this.resolveWindows(request.app, signal, undefined, request.window)
     if (!target) {
       if (request.app !== undefined) throw targetRefusal(request.app, 'no usable window. Use focus_app for this app, then make a fresh named capture')
       if (request.mode === 'ax') throw new InputRefused('No window available for AX-only capture')
@@ -133,7 +139,7 @@ export class CuaBackend implements ComputerUseBackend {
     // always use the exact prior target; no input is ever redirected.
     let result = await this.readState(request, target, signal)
     if (request.app && windowError(result) === 'window_id_not_found') {
-      const [fresh, other] = await this.resolveWindows(request.app, signal)
+      const [fresh, other] = await this.resolveWindows(request.app, signal, undefined, request.window)
       if (!fresh || fresh.name !== target.name || fresh.bundle !== target.bundle ||
         (fresh.pid !== target.pid && !target.bundle) || (fresh.pid === target.pid && fresh.window_id === target.window_id)) {
         throw targetRefusal(request.app, 'window_id_not_found: no verified replacement window')
@@ -174,7 +180,7 @@ export class CuaBackend implements ComputerUseBackend {
   }
 
   private async pinnedWindow(saved: TargetWindow, app: string | undefined, signal: AbortSignal | undefined, afterInput?: 'background' | 'foreground'): Promise<TargetWindow> {
-    const choices = await this.resolveWindows(app, signal)
+    const choices = await this.resolveWindows(app, signal, undefined, saved.chosen ? String(saved.window_id) : undefined)
     const current = afterInput === 'foreground' ? choices.find(w => sameWindow(w, saved)) : saved.alternateFor ? choices[1] : choices[0]
     // A follow-up observation may have a new title or geometry, never a new recipient.
     if (!current || !sameWindow(current, saved) || (!afterInput && current.fingerprint !== saved.fingerprint)) throw new InputRefused('Window changed')
@@ -204,6 +210,8 @@ export class CuaBackend implements ComputerUseBackend {
         throw new ForegroundRequired('Background input could reach another window of this app')
       }
       if (appFocus(await this.apps(signal), checked) !== 'background') throw new InputRefused('Background target changed')
+    } else if (current.rear && processDirected(request)) {
+      throw new ForegroundRequired('Input could reach another window of this app')
     } else if (current.focus === 'frontmost' && live && request.element !== undefined
       && MENU_ROLE.test(this.requireSnapshot().elements.get(request.element)?.role ?? '')
       && appFocus(await this.apps(signal), current) !== 'frontmost') {
@@ -227,7 +235,7 @@ export class CuaBackend implements ComputerUseBackend {
     const leftTarget = reason === 'confirm' && target.focus === 'frontmost' && current.focus === 'background'
     if ((!leftTarget && current.focus !== target.focus) || current.onlyWindow !== target.onlyWindow) throw new InputRefused('Delivery target changed')
     if (reason === 'confirm' && action !== 'mouse_move' && action !== 'set_value' && (saved.delivery === 'focus-requested'
-      || (current.focus === 'background' && !current.onlyWindow && processDirected(request)))) {
+      || ((current.focus === 'background' ? !current.onlyWindow : current.rear) && processDirected(request)))) {
       this.snapshot = { ...saved, target: current }
       throw new ForegroundRequired('This window needs targeted foreground delivery')
     }
@@ -329,14 +337,17 @@ export class CuaBackend implements ComputerUseBackend {
     return { action: 'wait', ok: true, message: `CuaDriver: waited ${ms}ms` }
   }
 
-  async focusApp(app: string, signal?: AbortSignal, consentEpoch?: number): Promise<ActionResult> {
+  async focusApp(app: string, signal?: AbortSignal, consentEpoch?: number, window?: string): Promise<ActionResult> {
     const previous = this.snapshot?.verified ? this.snapshot.target : undefined
     this.snapshot = undefined; this.focusedWindow = undefined; this.elementsValid = false
     const failure = (message: string): ActionResult => ({ action: 'focus_app', ok: false, message: `CuaDriver: ${message}` })
     const apps = await this.apps(signal), running = findApp(apps, app)
-    const choices = running ? await this.resolveWindows(app, signal, apps) : []
+    // Without a new choice, stay with the window the agent picked for its last capture.
+    const wanted = window ?? (previous?.chosen && running?.pid === previous.pid ? String(previous.window_id) : undefined)
+    const choices = running ? await this.resolveWindows(app, signal, apps, wanted) : []
     let target = choices[0]
-    if (previous && running?.pid === previous.pid && target) {
+    if (!target && window !== undefined) return failure('That window is not open. Check list_apps, or omit window to open the app.')
+    if (previous && running?.pid === previous.pid && target && wanted === undefined) {
       // The named capture may have selected an off-Space sibling, not the first listed window.
       target = choices.find(w => sameWindow(w, previous))
       if (!target) return failure('Window changed. Capture the intended app again before focusing it.')
@@ -446,6 +457,7 @@ export class CuaBackend implements ComputerUseBackend {
       ...(target && reported ? { pid: target.pid, windowId: target.window_id } : {}),
       ...(target && request.app !== undefined ? { resolvedAlias: request.app === String(target.pid) || appKey(displayName(request.app)) === appKey(target.name) ? request.app : target.bundle } : {}),
       ...(app ? { app } : {}), ...(typeof state.window_title === 'string' ? { windowTitle: state.window_title } : {}),
+      ...(target?.others && request.app !== undefined ? { otherWindows: target.others } : {}),
       ...(image ? { pngB64: image.data, mediaType: image.mimeType, pngBytesLength: Buffer.byteLength(image.data, 'base64') } : {}),
       ...(warnings.length ? { warning: warnings.join(' ') } : {}),
     }
@@ -453,20 +465,23 @@ export class CuaBackend implements ComputerUseBackend {
 
   private async apps(signal?: AbortSignal): Promise<JsonObject[]> { const r = await this.call('list_apps', {}, signal); requireSuccess(r); return recs(structured(r).apps) }
 
-  private async resolveWindows(app: string | undefined, signal?: AbortSignal, knownApps?: readonly JsonObject[]): Promise<TargetWindow[]> {
+  /** `wanted` is the ID or title of one window of the app. */
+  private async resolveWindows(app: string | undefined, signal?: AbortSignal, knownApps?: readonly JsonObject[], wanted?: string): Promise<TargetWindow[]> {
     const apps = knownApps ?? await this.apps(signal)
     const match = app === undefined ? apps.find(r => r.active === true && positive(r.pid)) : findApp(apps, app)
     if (app !== undefined && (!match || !positive(match.pid) || match.running === false)) return []
     const r = await this.call('list_windows', match && positive(match.pid) ? { pid: match.pid } : { on_screen_only: true }, signal)
     requireSuccess(r)
     const windows = recs(structured(r).windows).filter(usableWindow).filter(w => !match || w.pid === match.pid).sort(compareWindows)
-    const first = windows[0]
-    if (!first) return []
+    const front = windows[0]
+    if (!front) return []
     // Missing or tied stacking is not permission to use list order, even while the owner is idle.
-    if (windows.slice(1).some(w => windowPriority(first) === windowPriority(w) &&
-      (!Number.isSafeInteger(first.z_index) || !Number.isSafeInteger(w.z_index) || first.z_index === w.z_index))) {
-      throw new InputRefused('Ambiguous window order; restore the intended window before capturing it')
+    const tied = windows.slice(1).some(w => windowPriority(front) === windowPriority(w) &&
+      (!Number.isSafeInteger(front.z_index) || !Number.isSafeInteger(w.z_index) || front.z_index === w.z_index))
+    if (tied && wanted === undefined) {
+      throw new InputRefused(`Ambiguous window order. Name the app and set window to the ID or title you want: ${listWindows(windows)}`)
     }
+    const first = wanted === undefined ? front : chooseWindow(windows, wanted)
     const name = typeof match?.name === 'string' ? match.name.trim() : ''
     const bundle = typeof match?.bundle_id === 'string' ? match.bundle_id.trim() : ''
     const focus = appFocus(apps, { pid: first.pid, name, bundle })
@@ -475,7 +490,10 @@ export class CuaBackend implements ComputerUseBackend {
       return { pid: win.pid, window_id: win.window_id, name, bundle, focus, onlyWindow: windows.length === 1,
         fingerprint: JSON.stringify([win.pid, win.window_id, win.title, b.x, b.y, b.width, b.height, win.is_on_screen, win.on_current_space, win.layer]) }
     }
-    const primary = target(first)
+    const siblings = app === undefined ? [] : windows.filter(w => w !== first && titled(w))
+    const primary: TargetWindow = { ...target(first), ...(siblings.length ? { others: listWindows(siblings) } : {}),
+      ...(wanted === undefined ? {} : { chosen: true, ...(tied || first !== front ? { rear: true } : {}) }) }
+    if (wanted !== undefined) return [primary]
     if (!app || first.on_current_space !== true || windows.some(w => w.is_on_screen !== false || w.layer !== 0)) return [primary]
     const others = windows.slice(1).filter(titled), other = others[0]
     return others.length === 1 && other?.on_current_space === false ? [primary, { ...target(other), alternateFor: primary.fingerprint }] : [primary]
@@ -512,13 +530,13 @@ export class CuaBackend implements ComputerUseBackend {
   private clickLike(action: string, req: Omit<ClickRequest, 'button' | 'clickCount'>, button: string, count: number, signal?: AbortSignal): Promise<ActionResult> {
     const snap = this.requireSnapshot()
     // A background menu press can raise the app. Route that through the strict foreground checks instead.
-    if (snap.delivery !== 'foreground' && snap.target?.focus !== 'frontmost') {
+    if (snap.delivery !== 'foreground' && (snap.target?.focus !== 'frontmost' || snap.target.rear)) {
       for (const [index, handle] of snap.elements) {
         if (!MENU_ROLE.test(handle.role)) continue
         const box = handle.bounds
         if (req.element === index || (box && req.x !== undefined && req.y !== undefined
           && req.x >= box[0] && req.x < box[0] + box[2] && req.y >= box[1] && req.y < box[1] + box[3])) {
-          if (snap.target?.focus === 'background') throw new ForegroundRequired('Opening this menu can raise the window')
+          if (snap.target?.focus === 'background' || snap.target?.focus === 'frontmost') throw new ForegroundRequired('Opening this menu can raise the window')
           throw new InputRefused('Menu target has unknown focus. Use focus_app and capture it again')
         }
       }
@@ -603,6 +621,18 @@ function usableWindow(w: JsonObject): w is WindowRecord {
     && positive(w.pid) && positive(w.window_id) && finite(rec(w.bounds).width) > 0 && finite(rec(w.bounds).height) > 50
 }
 const titled = (w: WindowRecord): boolean => typeof w.title === 'string' && w.title.trim().length > 0
+const listWindows = (windows: readonly WindowRecord[]): string =>
+  windows.slice(0, 20).map(w => `${w.window_id} ${titled(w) ? JSON.stringify(String(w.title).trim().slice(0, 80)) : '(untitled)'}`).join(', ')
+/** An ID wins, then an exact title, then part of a title. Anything but one match is refused with the list. */
+function chooseWindow(windows: readonly WindowRecord[], wanted: string): WindowRecord {
+  const key = wanted.trim().toLowerCase(), title = (w: WindowRecord) => typeof w.title === 'string' ? w.title.trim().toLowerCase() : ''
+  const byId = windows.find(w => String(w.window_id) === key)
+  if (byId) return byId
+  const exact = windows.filter(w => title(w) === key), matches = exact.length ? exact : windows.filter(w => title(w).includes(key))
+  const [match] = matches
+  if (match && matches.length === 1) return match
+  throw new InputRefused(`${match ? 'Several windows match' : 'No window matches'} ${JSON.stringify(wanted)}. Use an ID from this list: ${listWindows(windows)}`)
+}
 // Visible windows are ordered only by stacking. For hidden ones prefer the current Space, then a titled window.
 function windowPriority(w: WindowRecord): number {
   if (w.is_on_screen === true) return 4

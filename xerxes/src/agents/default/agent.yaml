@@ -32,6 +32,7 @@ agent:
     - calendar_create
     - calendar_update
     - calendar_delete
+    - ViewImage
     - vision_analyze
     - generate_image
     - text_to_speech
@@ -51,6 +52,7 @@ agent:
     - agent_memory_list
     - agent_memory_search
     - agent_memory_journal
+    - RememberAboutUser
     - AgentTool
     - PlanTool
     - SpawnAgents

@@ -17,10 +17,16 @@ import { emptyProjection, replaceSessionSummaries, type WorkspaceProjection } fr
 import { HubProtocolError, isHubCommandAction, isRecord, utf8ByteLength, type HubCommandAction, type HubCommandResult, type HubErrorCode, type HubEvent } from '../hub/protocol.js'
 import type { HubWorkspaceView } from '../hub/server.js'
 import type { MediaTurn } from '../hub/supervisor/abilities/localMedia.js'
+import { turnFailed } from '../hub/supervisor/abilities/jobs.js'
+import {
+  HiddenNeeds, MAX_SNOOZE_MINUTES, MIN_SNOOZE_MINUTES, NEED_FRESH_MS, canDismiss, cardNeed, inboxNeeds, jobNeeds, needToWire, orderNeeds, recommendedLabel, scheduleNeeds, taskNeeds, type Need, type NeedTask,
+} from '../hub/supervisor/abilities/needs.js'
 import { createProductionRiskHost } from '../hub/supervisor/abilities/riskHost.js'
+import { ScheduledTimer } from '../hub/supervisor/abilities/storeUtils.js'
 import { dotToWire, inboxToWire, watchToWire, type AbilityWebResearchPorts, type DotWire } from '../hub/supervisor/abilities/service.js'
 import { SupervisorGrantOverlay, createHubSupervisor, type HubSupervisor, type SupervisorModelPort } from '../hub/supervisor/index.js'
 import type { PendingInteractions } from '../hub/supervisor/autopilot.js'
+import { estimateRequestTokens } from '../hub/supervisor/runner.js'
 import { MAX_MESSAGE_CHARS, messageToWire, type UserPrincipal } from '../hub/supervisor/threads.js'
 import { fenceUntrusted } from '../hub/supervisor/digests.js'
 import type { WatchEvent } from '../hub/supervisor/watch.js'
@@ -47,15 +53,27 @@ const LOCAL_OWNER_CONTEXT: AuthenticatedContext = Object.freeze({
   grants: LOCAL_OWNER_GRANTS, deviceId: 'local-daemon', browserSessionId: 'local-daemon', origin: 'local',
 })
 const OWNER_CTX = Object.freeze({ context: LOCAL_OWNER_CONTEXT, grants: LOCAL_OWNER_GRANTS })
+/** The same owner writing from another device. The device id marks them as not being at this computer. */
+const ownerCtx = (device: string | undefined): { readonly context: AuthenticatedContext; readonly grants: readonly HubGrant[] } => device === undefined ? OWNER_CTX : {
+  // Built field by field: spreading the local context would carry over the marks of someone at this computer.
+  context: { principal: { ...LOCAL_OWNER_PRINCIPAL, deviceId: device }, actor: { principal_kind: 'user', principal_id: LOCAL_OWNER_ID, display_name: 'You', device_id: device }, grants: LOCAL_OWNER_GRANTS, browserSessionId: device },
+  grants: LOCAL_OWNER_GRANTS,
+}
 
 export interface LocalSuperagentConfig { readonly profile: string; readonly model: string; readonly effort: string | null }
 export interface LocalSuperagentWorkspaceInfo {
   readonly id: string; readonly label: string; readonly projectDir: string; readonly sessions: readonly Record<string, unknown>[]
   readonly isRemote?: boolean; readonly remoteHost?: string; readonly socketPath?: string
+  /** The last refresh of a linked computer got no answer, so its task list may be old or empty. */
+  readonly stale?: true
 }
+type RemoteWorkspaceSource = 'desktop' | 'hub'
 interface RemoteWorkspaceEntry {
+  readonly source: RemoteWorkspaceSource
   readonly id: string; readonly label: string; readonly host: string; readonly projectDir: string; readonly socketPath: string
   sessions: readonly Record<string, unknown>[]; fetchedOnce: boolean
+  /** Whether the last refresh got a task list. Unset until the first one ends. */
+  reached?: boolean
 }
 export interface LocalSuperagentMessageWire { readonly id: string; readonly role: 'user' | 'xerxes' | 'system'; readonly source?: 'voice'; readonly text: string; readonly created_at: number; readonly author_name?: string; readonly causal_message_id?: string; readonly attachments?: readonly SupervisorAttachment[] }
 export interface LocalSuperagentConfirmationWire { readonly id: string; readonly tool: string; readonly summary: string; readonly targets: string[]; readonly state: string; readonly expires_at: number
@@ -77,6 +95,8 @@ export interface LocalSessionRecord { readonly type: 'user_message' | 'assistant
 export interface LocalSuperagentSavedSessionSummary { readonly title?: string; readonly model?: string; readonly updated_at?: string }
 export interface LocalSuperagentHost {
   readonly databasePath: string; readonly hostname?: string; readonly profiles: Pick<ProfileStore, 'get' | 'list' | 'active'>
+  /** The owner's IANA time zone. Defaults to this computer's. */
+  readonly timeZone?: () => string
   readonly activeSessionModel?: (sessionKey?: string) => { readonly profile?: string; readonly model?: string; readonly effort?: string | null } | undefined
   readonly listWorkspaces: () => readonly LocalSuperagentWorkspaceInfo[]
   readonly lookupSessionSummary?: (sessionId: string) => LocalSuperagentSavedSessionSummary | undefined
@@ -86,6 +106,8 @@ export interface LocalSuperagentHost {
   readonly callLocalRpc: (method: string, params: Readonly<Record<string, unknown>>, projectDir?: string) => Promise<JsonRpcPayload>
   readonly callRemoteRpc?: (socketPath: string, method: string, params: Readonly<Record<string, unknown>>, timeoutMs?: number) => Promise<JsonRpcPayload>
   readonly completeModel: (params: JsonRpcPayload, signal?: AbortSignal, media?: Pick<MediaTurn, 'authorizeImages'>, onText?: (text: string) => void) => Promise<JsonRpcPayload>
+  /** Dollars this use adds to a bill: 0 on a plan or a local model, undefined when the price is unknown. */
+  readonly priceCall?: (profile: string, model: string, usage: { readonly input: number; readonly output: number; readonly cacheRead?: number; readonly cacheWrite?: number }) => number | undefined
   readonly mediaRuntime?: () => Record<string, unknown>
   readonly reasoningLevels?: (model: string, profile: ProviderProfile) => Promise<ReasoningLevelSet>
   readonly broadcast: (type: 'superagent_event', payload: JsonRpcPayload) => void
@@ -93,7 +115,7 @@ export interface LocalSuperagentHost {
   readonly clock?: () => number; readonly onError?: (error: unknown, context: string) => void
   /** Owner-confirmed local app update (typed risk target `xerxes-app`). Absent: app.update refuses. */
   readonly appUpdate?: AppUpdateTarget
-  /** XERXES screen control (typed risk target `computer:<App>`), off until the owner turns it on in Desktop. Autonomous computer control is a second owner switch. */
+  /** Xerxes screen control (typed risk target `computer:<App>`), off until the owner turns it on in Desktop. Autonomous computer control is a second owner switch. */
   readonly computerUse?: SuperagentComputerUseTarget; readonly computerUseConsent?: Pick<ComputerUseConsentStore, 'read' | 'set' | 'setAutonomous'>
   /** Returns the result text of a finished update transaction once, or undefined. */
   readonly takeUpdateReport?: () => Promise<string | undefined>
@@ -102,17 +124,27 @@ interface ConfigRow { profile: string; model: string; effort: string | null; upd
 interface TouchedSessionRecord { readonly workspaceId: string; readonly relation: LocalSuperagentTaskRelation; readonly touchedAt: number; readonly title?: string }
 
 const MAX_REMOTE_WORKSPACES = 32
+/** Events after which something may newly need the owner, or no longer. */
+const NEEDS_TRIGGERS: ReadonlySet<string> = new Set(['tasks', 'confirmation', 'inbox', 'message', 'status'])
+const NEEDS_CHECK_DELAY_MS = 250
+/** How many messages of one thread are loaded when it opens. */
+const OPENED_MESSAGES = 100
 const MAX_KNOWN_ANTIGRAVITY_SESSIONS = 256
 const MAX_LIVE_STEPS = 64
 const MAX_TOUCHED_SESSIONS = 32
 const DEFAULT_TASK_POLL_MS = 1500
 const REMOTE_RPC_DEFAULT_TIMEOUT_MS = 15_000
 const REMOTE_POLL_TIMEOUT_MS = 3_000
+const HUB_MACHINE_POLL_MS = 10_000
+/** How long a task may look idle, with no sign that it ran, before its report says the ending is unknown. */
+const UNCONFIRMED_END_MS = 5 * 60_000
 const REMOTE_MAX_FRAME_BYTES = 4 * 1024 * 1024
 const LOCAL_RECORD_CURSOR_PREFIX = 'local-rec:'
 const MAX_LOCAL_RECORD_TEXT_BYTES = 16 * 1024
 const CTRL_RE = /[\x00-\x1f\x7f]/
 const REMOTE_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/
+/** The IDs the runtime gives projects on this computer. Any other ID belongs to a linked computer. */
+const LOCAL_WORKSPACE_ID_RE = /^(?:local|ws-[0-9a-f]{12})$/
 const TITLE_PREFIX_RE = /^(?:Start a new (?:(?:claude-code|codex) )?(?:task|turn in [^:]+)|Steer [^:]+|Set the goal of [^:]+|Message agent [^:]+):\s*/i
 const REMOTE_ANTIGRAVITY_BLOCKED_ACTIONS: ReadonlySet<HubCommandAction> = new Set<HubCommandAction>([
   'acp.connect', 'acp.reconnect', 'turn.submit', 'turn.steer', 'model.set', 'mode.set', 'effort.set', 'goal.set',
@@ -353,6 +385,7 @@ export class LocalSuperagent {
   private readonly stmtInsertAudit: Statement<unknown, [number, string, string, string | null, string | null, string, string, string]>
   private readonly supervisor: HubSupervisor
   private readonly attachments: SuperagentAttachments
+  private readonly hiddenNeeds: HiddenNeeds
   private readonly submitting = new Map<string, AbortController>()
   private readonly threadId: string
   private readonly touchedSessions = new Map<string, TouchedSessionRecord>()
@@ -361,11 +394,16 @@ export class LocalSuperagent {
   private readonly eventObservers = new Set<(events: readonly WatchEvent[]) => void>()
   private readonly lastTaskStates = new Map<string, { readonly status: LocalSuperagentTaskSnapshot['status']; readonly pendingCount: number; readonly workspaceId: string }>()
   private remoteRefreshInFlight = false
+  private hubPolledAt = Number.NEGATIVE_INFINITY
   private liveSteps: LocalSuperagentStepWire[] = []
   private eventSeq = 0
   private taskWatcher: ReturnType<typeof setInterval> | undefined
   private lastTasksDigest = ''
+  private lastNeedsDigest: string | undefined
+  private needsTimer: ReturnType<typeof setTimeout> | undefined
+  private readonly needsReturn = new ScheduledTimer()
   private opened = false
+  private readonly startedAt: number
   private currentConfig: LocalSuperagentConfig | null
   private screenRoute: { revision: string; ticket: string } | undefined
   private closed = false
@@ -386,6 +424,7 @@ export class LocalSuperagent {
     this.stmtUpsertConfig = this.db.prepare('INSERT INTO local_superagent_config (id, profile, model, effort, updated_at) VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET profile = excluded.profile, model = excluded.model, effort = excluded.effort, updated_at = excluded.updated_at')
     this.stmtInsertAudit = this.db.prepare('INSERT INTO local_superagent_audit (created_at, actor, action, workspace_id, session_id, request_hash, decision, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     this.currentConfig = this.loadStoredConfig()
+    this.hiddenNeeds = new HiddenNeeds(this.db, this.clock)
     this.attachments = new SuperagentAttachments(this.db, resolve(dirname(host.databasePath), 'superagent-previews'), this.clock)
 
     const resolveWorkspace = (workspaceId: string) => { const list = this.workspacesSnapshot(); return list.find(ws => ws.id === workspaceId) ?? list[0] }
@@ -396,7 +435,13 @@ export class LocalSuperagent {
     }
     const workspaces: Pick<HubWorkspaceView, 'list' | 'projection' | 'health'> = {
       list: () => this.workspacesSnapshot().map(ws => ({ id: ws.id, label: ws.label })),
-      health: workspaceId => (this.workspacesSnapshot().some(ws => ws.id === workspaceId) ? { state: 'online', degraded: false, stale: false, interrupted: false } : undefined),
+      health: workspaceId => {
+        const ws = this.workspacesSnapshot().find(item => item.id === workspaceId)
+        // Stays online: one slow refresh must not refuse actions, which report their own failure if the computer is gone.
+        if (ws) return { state: 'online', degraded: false, stale: ws.stale === true }
+        // A linked computer leaves the list while it is disconnected. A project on this computer leaves it for good.
+        return LOCAL_WORKSPACE_ID_RE.test(workspaceId) ? undefined : { state: 'offline', degraded: false, stale: true }
+      },
       projection: workspaceId => {
         const ws = this.workspacesSnapshot().find(item => item.id === workspaceId)
         return ws ? replaceSessionSummaries(emptyProjection(ws.id), ws.sessions, new Date(this.clock()).toISOString()) as WorkspaceProjection : undefined
@@ -461,6 +506,9 @@ export class LocalSuperagent {
       if (ws?.isRemote === true && isAgyTarget && REMOTE_ANTIGRAVITY_BLOCKED_ACTIONS.has(action)) return reject('forbidden', ANTIGRAVITY_REMOTE_SSH_REFUSAL)
 
       try {
+        if (action === 'turn.submit' && ws?.isRemote === true && sessionId !== undefined && typeof resolvedRow?.turn_count === 'number') {
+          this.supervisor.abilities.taskReports.sentFrom(workspaceId, sessionId, resolvedRow.turn_count)
+        }
         const response = await this.callWorkspaceRpc(ws, spec.method, {
           ...forwarded, session_key: targetSessionKey, ...(projectDir === undefined ? {} : { project_dir: projectDir }),
           ...(spec.method === 'session.open' ? { history_limit: 0 } : {}), ...(action === 'model.set' ? { session_only: true } : {}),
@@ -490,6 +538,13 @@ export class LocalSuperagent {
       createMediaTurn: input => this.mediaTurn(input),
       get id() { return self.currentConfig === null ? 'unconfigured' : `${self.currentConfig.profile}/${self.currentConfig.model}` },
       reportsCost: false,
+      quote: request => {
+        const cfg = this.currentConfig
+        if (cfg === null) return {}
+        const tokens = estimateRequestTokens(request, cfg.model)
+        const usd = this.host.priceCall?.(cfg.profile, cfg.model, { input: tokens, output: 0 })
+        return { tokens, ...(usd === undefined ? {} : { usd }), estimated: true }
+      },
       complete: async request => {
         const cfg = this.currentConfig
         if (cfg === null) throw new Error('No model is configured for local Superagent. Type /model to pick one.')
@@ -504,8 +559,18 @@ export class LocalSuperagent {
           ? response.tool_calls.flatMap((raw): ToolCall[] => (isRecord(raw) && typeof raw.id === 'string' && typeof raw.name === 'string'
             ? [{ id: raw.id, type: 'function', function: { name: raw.name, arguments: parseToolArguments(typeof raw.arguments === 'string' ? raw.arguments : undefined) } }] : [])) : []
         const rawUsage = isRecord(response.usage) ? response.usage : undefined
-        const usage = rawUsage === undefined ? undefined : { inputTokens: typeof rawUsage.input_tokens === 'number' ? rawUsage.input_tokens : 0, outputTokens: typeof rawUsage.output_tokens === 'number' ? rawUsage.output_tokens : 0 }
-        return { text: typeof response.text === 'string' ? response.text : '', toolCalls, ...(usage === undefined ? {} : { usage }) }
+        const count = (key: string): number => finiteOr(rawUsage?.[key], 0)
+        const usage = rawUsage === undefined ? undefined : { inputTokens: count('input_tokens'), outputTokens: count('output_tokens') }
+        const costUsd = usage === undefined ? undefined : this.host.priceCall?.(cfg.profile, optionalText(response.answered_by) ?? cfg.model, {
+          input: usage.inputTokens, output: usage.outputTokens, cacheRead: count('cache_read_tokens'), cacheWrite: count('cache_write_tokens'),
+        })
+        return {
+          text: typeof response.text === 'string' ? response.text : '', toolCalls,
+          ...(usage === undefined ? {} : { usage: { ...usage, ...(costUsd === undefined ? {} : { costUsd }) } }),
+          ...(typeof response.finish_reason === 'string' ? { finishReason: response.finish_reason } : {}),
+          ...(typeof response.refusal === 'string' ? { refusal: response.refusal } : {}),
+          ...(typeof response.answered_by === 'string' ? { answeredBy: response.answered_by } : {}),
+        }
       },
     }
 
@@ -537,7 +602,7 @@ export class LocalSuperagent {
     }
 
     this.supervisor = createHubSupervisor({
-      localMemory: true,
+      localMemory: true, streamsTaskEvents: id => LOCAL_WORKSPACE_ID_RE.test(id), timeZone: host.timeZone ?? (() => Intl.DateTimeFormat().resolvedOptions().timeZone),
       databasePath: host.databasePath, identity, overlay: new SupervisorGrantOverlay(), execute,
       risk: createProductionRiskHost({
         resolveWorkspaceRoot: resolveLocalRoot,
@@ -561,7 +626,7 @@ export class LocalSuperagent {
       localVoice: (id, text) => ({ ...voiceReply(id, payload => this.emit(payload)), work: voiceIntent(text) !== 'question' }),
       configStatus: () => (this.currentConfig === null ? { status: 'unconfigured', message: 'Choose a model first with /model.' } : { status: 'configured' }),
       ...(host.persona === undefined ? {} : { persona: host.persona }),
-      isHubOwner: userId => userId === LOCAL_OWNER_ID, autopilot: { checkInMs: 0 }, clock: this.clock,
+      isHubOwner: userId => userId === LOCAL_OWNER_ID, isRemoteOwner: p => p.deviceId !== LOCAL_OWNER_PRINCIPAL.deviceId, autopilot: { checkInMs: 0 }, clock: this.clock,
       broadcastAutopilot: () => this.emitAutopilot(),
       ...(host.onError === undefined ? {} : { onError: host.onError }),
     })
@@ -570,6 +635,8 @@ export class LocalSuperagent {
     this.supervisor.abilities.recall.history.warm(LOCAL_OWNER_ID, this.threadId)
     this.supervisor.threads.access(this.threadId, LOCAL_OWNER_PRINCIPAL)
     this.hydrateTouchedSessions()
+    this.startedAt = this.clock()
+    this.syncTaskWatcher([])
 
     this.supervisor.attachSink({
       send: (_principalIds, _type, payload) => {
@@ -597,7 +664,25 @@ export class LocalSuperagent {
     })
   }
 
-  private emit(payload: JsonRpcPayload): void { if (!this.closed) this.host.broadcast('superagent_event', payload) }
+  private emit(payload: JsonRpcPayload): void {
+    if (this.closed) return
+    this.host.broadcast('superagent_event', payload)
+    if (typeof payload.kind === 'string' && NEEDS_TRIGGERS.has(payload.kind)) this.checkNeedsSoon()
+  }
+  /** Tells every screen to read the list again, but only when what needs the owner really changed. */
+  private checkNeedsSoon(): void {
+    if (this.closed || this.needsTimer !== undefined) return
+    this.needsTimer = setTimeout(() => {
+      this.needsTimer = undefined
+      void this.currentNeeds().then(needs => {
+        const digest = JSON.stringify(needs)
+        if (this.closed || digest === this.lastNeedsDigest) return
+        this.lastNeedsDigest = digest
+        this.emit({ kind: 'needs' })
+      }).catch(e => { if (!this.closed) this.host.onError?.(e, 'superagent needs') })
+    }, NEEDS_CHECK_DELAY_MS)
+    this.needsTimer.unref?.()
+  }
   /** A change to All workspaces reports every workspace; send the resulting settings once. */
   private emitAutopilot(): void {
     if (this.autopilotEmitQueued) return
@@ -669,31 +754,51 @@ export class LocalSuperagent {
     const listed = this.host.listWorkspaces()
     const base: LocalSuperagentWorkspaceInfo[] = listed.length > 0 ? [...listed] : [{ id: 'local', label: basename(process.cwd()) || 'local', projectDir: process.cwd(), sessions: [] }]
     for (const r of this.remoteWorkspaces.values()) {
-      base.push({ id: r.id, label: r.label, projectDir: r.projectDir, sessions: r.sessions, isRemote: true, remoteHost: r.host, socketPath: r.socketPath })
+      base.push({ id: r.id, label: r.label, projectDir: r.projectDir, sessions: r.sessions, isRemote: true, remoteHost: r.host, socketPath: r.socketPath, ...(r.reached === true ? {} : { stale: true as const }) })
     }
     return base
   }
 
-  async refreshRemoteSessions(): Promise<void> {
+  async refreshRemoteSessions(polling = false): Promise<void> {
     if (this.closed || this.remoteRefreshInFlight || this.remoteWorkspaces.size === 0) return
+    // The Hub can report many projects on a few machines: ask each machine once, and poll those machines less often.
+    const now = this.clock(), skipHub = polling && now - this.hubPolledAt < HUB_MACHINE_POLL_MS, all = [...this.remoteWorkspaces.values()]
+    if (!skipHub) this.hubPolledAt = now
+    const bySocket = new Map<string, RemoteWorkspaceEntry[]>(), projects = new Set(all.map(r => `${r.host}\0${r.projectDir}`))
+    for (const r of all) bySocket.set(r.socketPath, [...(bySocket.get(r.socketPath) ?? []), r])
+    const due = [...bySocket.values()].filter(entries => !skipHub || entries.some(r => r.source !== 'hub'))
+    if (due.length === 0) return
     this.remoteRefreshInFlight = true
     try {
       const remoteCaller = this.host.callRemoteRpc ?? callUnixSocketDaemonRpc
-      await Promise.all([...this.remoteWorkspaces.values()].map(async entry => {
+      await Promise.all(due.map(async entries => {
+        const entry = entries[0]!, askedAt = this.clock()
+        let live: readonly Record<string, unknown>[] | undefined
         try {
           let res = await remoteCaller(entry.socketPath, 'session.active_list', { project_dir: entry.projectDir, history_limit: 0 }, REMOTE_POLL_TIMEOUT_MS)
-          if (res.ok === false && !Array.isArray(res.sessions)) res = await remoteCaller(entry.socketPath, 'session.list', { project_dir: entry.projectDir }, REMOTE_POLL_TIMEOUT_MS)
+          const saved = res.ok === false && !Array.isArray(res.sessions)
+          if (saved) res = await remoteCaller(entry.socketPath, 'session.list', { project_dir: entry.projectDir }, REMOTE_POLL_TIMEOUT_MS)
           if (this.closed) return
-          entry.sessions = (Array.isArray(res.sessions) ? res.sessions : []).filter((row): row is Record<string, unknown> => isRecord(row))
-          for (const row of entry.sessions) this.syncAntigravityFromRow(entry.id, row)
-        } catch { /* keep last known sessions on transient hiccup */ }
-        entry.fetchedOnce = true
+          if (!Array.isArray(res.sessions)) throw new Error('The computer did not return its tasks')
+          const rows = res.sessions.filter((row): row is Record<string, unknown> => isRecord(row))
+          // A list of saved chats does not say whether a task is running.
+          if (!saved) live = rows
+          for (const item of entries) {
+            item.reached = true
+            // A machine lists the chats of all its projects. Each belongs to its own project; the rest stay with the first.
+            item.sessions = rows.filter(row => row.cwd === item.projectDir || (item === entry && !projects.has(`${item.host}\0${String(row.cwd)}`)))
+            for (const row of item.sessions) this.syncAntigravityFromRow(item.id, row)
+          }
+        } catch { for (const item of entries) item.reached = false /* keep last known sessions on transient hiccup */ }
+        for (const item of entries) item.fetchedOnce = true
+        if (live !== undefined && !this.closed) this.reportFromList(live, askedAt, workspaceId => entries.some(item => item.id === workspaceId), true)
       }))
       if (!this.closed) this.emitTasksIfChanged(false)
     } finally { this.remoteRefreshInFlight = false }
   }
 
-  syncRemoteWorkspaces(params: Readonly<Record<string, unknown>> = {}): JsonRpcPayload {
+  /** Desktop and this computer's Hub each report the machines they reach. One never removes the other's; Desktop wins for a project both know. */
+  syncRemoteWorkspaces(params: Readonly<Record<string, unknown>> = {}, source: RemoteWorkspaceSource = 'desktop'): JsonRpcPayload {
     const raw = params.workspaces
     if (!Array.isArray(raw)) throw new Error('workspaces must be an array')
     if (raw.length > MAX_REMOTE_WORKSPACES) throw new Error(`at most ${MAX_REMOTE_WORKSPACES} remote workspaces may be synced`)
@@ -706,12 +811,15 @@ export class LocalSuperagent {
       if (!host || host.length > 64 || CTRL_RE.test(host)) throw new Error('invalid remote workspace host')
       if (!projectDir || !projectDir.startsWith('/') || projectDir.length > 4096 || CTRL_RE.test(projectDir)) throw new Error('invalid remote workspace project_dir')
       if (!socketPath || !socketPath.startsWith('/') || socketPath.includes('..') || socketPath.length > 4096 || CTRL_RE.test(socketPath)) throw new Error('invalid remote workspace socket_path')
+      const twin = [...this.remoteWorkspaces.values()].find(r => r.source !== source && r.host === host && r.projectDir === projectDir)
+      if (twin && source === 'hub') continue
+      if (twin) this.remoteWorkspaces.delete(twin.id)
       nextIds.add(id)
       const existing = this.remoteWorkspaces.get(id)
-      this.remoteWorkspaces.set(id, existing && existing.socketPath === socketPath && existing.projectDir === projectDir ? { ...existing, label, host } : { id, label, host, projectDir, socketPath, sessions: [], fetchedOnce: false })
+      this.remoteWorkspaces.set(id, existing && existing.socketPath === socketPath && existing.projectDir === projectDir ? { ...existing, label, host } : { source, id, label, host, projectDir, socketPath, sessions: [], fetchedOnce: false })
     }
-    for (const existingId of [...this.remoteWorkspaces.keys()]) {
-      if (!nextIds.has(existingId)) {
+    for (const [existingId, entry] of [...this.remoteWorkspaces]) {
+      if (entry.source === source && !nextIds.has(existingId)) {
         this.remoteWorkspaces.delete(existingId)
         for (const key of [...this.knownAntigravitySessions]) if (key.startsWith(`${existingId}\0`)) this.knownAntigravitySessions.delete(key)
       }
@@ -744,6 +852,12 @@ export class LocalSuperagent {
     if (activeProfile?.model.trim()) return save(activeProfile.name, activeProfile.model)
     for (const p of this.host.profiles.list()) if (p.model.trim()) return save(p.name, p.model)
     return null
+  }
+
+  /** Cards waiting in the main chat, which also shows those from Autopilot's own thread. */
+  private pendingCards(): number {
+    const { actions, threads } = this.supervisor
+    return actions.pendingCount(this.threadId) + actions.pendingCount(threads.autopilotFor(LOCAL_OWNER_ID).id)
   }
 
   private readControl(): LocalSuperagentControlWire { return normalizeControlWire(this.supervisor.handlers['supervisor.control.get']!(OWNER_CTX, {}) as Record<string, unknown>) }
@@ -837,14 +951,41 @@ export class LocalSuperagent {
     return items.sort((a, b) => (STATUS_RANK[a.status] - STATUS_RANK[b.status]) || ((b.touched_at ?? Date.parse(b.updated_at)) - (a.touched_at ?? Date.parse(a.updated_at))) || a.id.localeCompare(b.id))
   }
 
+  /**
+   * Ends owed reports that no event will end: tasks on linked computers, which are only seen in lists, and tasks on this
+   * computer that an earlier run of Xerxes left behind. `askedAt` is when the list was requested.
+   */
+  private reportFromList(rows: readonly Readonly<Record<string, unknown>>[], askedAt: number, owns: (workspaceId: string) => boolean, remote: boolean): void {
+    for (const owed of this.supervisor.abilities.taskReports.owed()) {
+      // A list requested before the task was sent says nothing about it.
+      if (!owns(owed.workspace) || askedAt <= owed.createdAt || (!remote && owed.createdAt >= this.startedAt)) continue
+      const row = rows.find(r => r.id === owed.taskId), phase = row?.goal_phase
+      if (row !== undefined) {
+        const status = resolveTaskStatus(row, finiteOr(row.pending_interaction_count, 0))
+        if (status === 'working' || status === 'waiting' || phase === 'active' || phase === 'paused') continue
+      }
+      const ran = remote && owed.turnCount !== null && typeof row?.turn_count === 'number' && row.turn_count !== owed.turnCount
+      if (!ran && askedAt - Math.max(owed.createdAt, this.startedAt) < UNCONFIRMED_END_MS) continue
+      const reason = optionalText(row?.last_stop_reason), occurredAt = new Date(this.clock()).toISOString()
+      const event = (type: WatchEvent['type'], payload: Readonly<Record<string, unknown>>) => ({ event_id: `local-ev-${++this.eventSeq}`, workspace_id: owed.workspace, session_id: owed.taskId, type, payload, occurred_at: occurredAt })
+      this.notifyObservers([
+        ...(typeof phase === 'string' ? [event('status_update', { goal_phase: phase })] : []),
+        event('turn_end', !ran ? { failed: true, unconfirmed: true } : reason === undefined ? {} : { stop_reason: reason, cancelled: reason === 'aborted' }),
+      ], 'local superagent task report')
+    }
+  }
+
   private syncTaskWatcher(tasks: readonly LocalSuperagentTaskSnapshot[]): void {
-    const needsWatch = !this.closed && this.opened && tasks.some(t => t.status === 'working' || t.status === 'waiting')
+    const needsWatch = !this.closed && ((this.opened && tasks.some(t => t.status === 'working' || t.status === 'waiting')) || this.supervisor.abilities.taskReports.outstanding())
     if (!needsWatch) { if (this.taskWatcher !== undefined) { clearInterval(this.taskWatcher); this.taskWatcher = undefined }; return }
     if (this.taskWatcher !== undefined) return
     const timer = setInterval(() => {
       if (this.closed) { clearInterval(timer); if (this.taskWatcher === timer) this.taskWatcher = undefined; return }
+      if (this.supervisor.abilities.taskReports.outstanding()) {
+        this.reportFromList(this.host.listWorkspaces().flatMap(ws => ws.sessions.filter(isRecord)), this.clock(), id => LOCAL_WORKSPACE_ID_RE.test(id), false)
+      }
       this.emitTasksIfChanged(false)
-      if (this.remoteWorkspaces.size > 0) void this.refreshRemoteSessions()
+      if (this.remoteWorkspaces.size > 0) void this.refreshRemoteSessions(true)
     }, this.taskPollMs)
     timer.unref?.(); this.taskWatcher = timer
   }
@@ -855,7 +996,7 @@ export class LocalSuperagent {
   }
 
   async reviewPlan(workspaceId: string, sessionId: string, requestId: string, stillPending: () => boolean): Promise<void> {
-    if (this.closed || !this.currentConfig) throw new Error('Choose a model for XERXES before asking for review.')
+    if (this.closed || !this.currentConfig) throw new Error('Choose a model for Xerxes before asking for review.')
     const signal = AbortSignal.timeout(45_000)
     const isCurrent = () => !this.closed && !signal.aborted && stillPending()
     if (!isCurrent()) return
@@ -914,7 +1055,7 @@ export class LocalSuperagent {
     return target === undefined ? { ok: true, computer_use: { enabled: false, available: false, autonomous: false } } : { ok: true, computer_use: await target.status() }
   }
 
-  /** Owner switch for XERXES screen control. Turning it off revokes immediately; pending cards then fail at Confirm. */
+  /** Owner switch for Xerxes screen control. Turning it off revokes immediately; pending cards then fail at Confirm. */
   async setComputerUse(enabled: boolean): Promise<JsonRpcPayload> {
     const target = this.host.computerUse, consent = this.host.computerUseConsent
     if (target === undefined || consent === undefined) return { ok: false, error: 'Screen control is not available in this runtime.' }
@@ -978,9 +1119,17 @@ export class LocalSuperagent {
       const prev = this.lastTaskStates.get(task.id)
       const push = (type: WatchEvent['type'], payload: Readonly<Record<string, unknown>>) => batch.push({ event_id: `local-ev-${++this.eventSeq}`, workspace_id: task.workspace_id, session_id: task.id, type, payload, occurred_at: occurredAt })
       if (prev !== undefined) {
-        if (prev.status === 'working' && (task.status === 'idle' || task.status === 'failed')) push('turn_end', task.status === 'failed' ? { failed: true } : {})
+        // A status alone cannot tell failed from finished, so a task that owes a report waits for its own event or reportFromList.
+        const owesReport = this.supervisor.abilities.taskReports.pending(task.workspace_id, task.id) !== undefined
+        // Linked computers send no events, so a new turn there is only seen as a change of status.
+        const linked = !LOCAL_WORKSPACE_ID_RE.test(task.workspace_id)
+        if (linked && task.status === 'working' && prev.status !== 'working' && prev.status !== 'waiting') push('turn_begin', {})
+        if (!owesReport && prev.status === 'working' && (task.status === 'idle' || task.status === 'failed')) push('turn_end', task.status === 'failed' ? { failed: true } : {})
         if (task.pending_count > prev.pendingCount) push('question_request', {})
-        if (task.status === 'blocked' && prev.status !== 'blocked') push('status_update', { goal_phase: 'blocked' })
+        if (task.status === 'blocked' && prev.status !== 'blocked') {
+          push('status_update', { goal_phase: 'blocked' })
+          if (linked && !owesReport && prev.status === 'working') push('turn_end', {})
+        }
         else if (prev.status === 'blocked' && task.status !== 'blocked') push('status_update', { goal_phase: 'active' })
       }
       this.lastTaskStates.set(task.id, { status: task.status, pendingCount: task.pending_count, workspaceId: task.workspace_id })
@@ -1014,11 +1163,11 @@ export class LocalSuperagent {
     return this.screenRoute.ticket
   }
 
-  open(params: Readonly<Record<string, unknown>> = {}): JsonRpcPayload {
+  open(params: Readonly<Record<string, unknown>> = {}, device?: string): JsonRpcPayload {
     // The global launcher needs counts, not a transcript, provider selection or a remote refresh.
     if (params.summary_only === true) return {
       ok: true, working: this.supervisor.threads.isWorking(this.threadId) || this.supervisor.runner.busy(this.threadId),
-      pending_count: this.supervisor.actions.pendingCount(this.threadId), config: this.currentConfig,
+      pending_count: this.pendingCards(), config: this.currentConfig,
       ...(params.screen_preview === true ? { screen_ticket: this.screenTicket() } : {}),
     }
     this.opened = true
@@ -1034,8 +1183,21 @@ export class LocalSuperagent {
       targetThreadId = dot.threadId; activeDot = this.dotWire(dot)
     }
     const snapshot = this.supervisor.handlers['supervisor.thread.open']!(OWNER_CTX, { thread_id: targetThreadId }) as Record<string, unknown>
-    const messages = (Array.isArray(snapshot.messages) ? snapshot.messages : []).flatMap(i => { const m = isRecord(i) ? normalizeMessageWire(i, now, this.attachments) : undefined; return m ? [m] : [] })
-    const confirmations = (Array.isArray(snapshot.confirmations) ? snapshot.confirmations : []).flatMap(i => { const c = isRecord(i) ? normalizeConfirmationWire(i, now) : undefined; return c ? [c] : [] })
+    // The main chat shows Autopilot's own thread live, so reopening it has to bring back the same messages and cards.
+    const background = targetThreadId !== this.threadId ? {}
+      : this.supervisor.handlers['supervisor.thread.open']!(OWNER_CTX, { thread_id: this.supervisor.threads.autopilotFor(LOCAL_OWNER_ID).id }) as Record<string, unknown>
+    const readMessages = (raw: unknown) => (Array.isArray(raw) ? raw : []).flatMap(i => { const m = isRecord(i) ? normalizeMessageWire(i, now, this.attachments) : undefined; return m ? [m] : [] })
+    const own = readMessages(snapshot.messages)
+    // When the chat is longer than what is loaded, background messages from before that part are left out as well.
+    const from = own.length >= OPENED_MESSAGES ? own[0]!.created_at : 0
+    const others = readMessages(background.messages).filter(m => m.created_at >= from)
+    const messages = others.length === 0 ? own : [...own, ...others].sort((a, b) => a.created_at - b.created_at)
+    const confirmations = [snapshot.confirmations, background.confirmations].flatMap(list => Array.isArray(list) ? list : []).flatMap(i => { const c = isRecord(i) ? normalizeConfirmationWire(i, now) : undefined; return c ? [c] : [] })
+      .map(card => {
+        // Full requests go only in this reply to the owner's device, never in a broadcast.
+        const action = device !== undefined && card.state === 'pending' ? this.supervisor.actions.get(card.id) : undefined
+        return action ? { ...card, ...this.supervisor.actions.remoteReview(action) } : card
+      })
     const steps: LocalSuperagentStepWire[] = []
     if (targetThreadId === this.threadId && this.liveSteps.length > 0) steps.push(...this.liveSteps)
     else if (Array.isArray(snapshot.steps)) for (const i of snapshot.steps) { const s = isRecord(i) ? normalizeStepWire(i, now) : undefined; if (s) upsertStepList(steps, s) }
@@ -1073,7 +1235,7 @@ export class LocalSuperagent {
     }
     const workspace = this.workspacesSnapshot().find(w => !w.isRemote)
     if (!workspace) return { ok: false, error: 'Images attach only from a local workspace. Open one first.' }
-    if (!this.ensureConfig()) return { ok: false, error: 'XERXES has no model or its profile is missing. Choose an image-capable model with /model.' }
+    if (!this.ensureConfig()) return { ok: false, error: 'Xerxes has no model or its profile is missing. Choose an image-capable model with /model.' }
     try {
       const attachment = await this.attachments.register(path, workspace.id, this.mediaTurn({ owner: LOCAL_OWNER_ID, threadId: this.threadId }), screen)
       return { ok: true, attachment }
@@ -1083,14 +1245,15 @@ export class LocalSuperagent {
   async preview(id: unknown): Promise<JsonRpcPayload> { return { ok: true, preview: await this.attachments.preview(id) } }
   discard(id: unknown): JsonRpcPayload { return { ok: true, discarded: this.attachments.discard(id) } }
 
-  async send(params: Readonly<Record<string, unknown>>, onAdmission?: () => void): Promise<JsonRpcPayload> {
+  /** `device` is set only for a message the owner sent from another device through this computer's Hub. */
+  async send(params: Readonly<Record<string, unknown>>, onAdmission?: () => void, device?: string): Promise<JsonRpcPayload> {
     if (this.closed) return { ok: true, accepted: false, error: 'Local Superagent is closed.' }
     const attached = params.attachment_ids !== undefined
     const voice = params.source === 'voice'
     // One exception: a spoken request may carry exactly one screenshot the Desktop host captured itself.
     const screenVoice = attached && voice && params.dot_id === undefined && this.attachments.screenOnly(params.attachment_ids)
     if (attached && !screenVoice && (params.dot_id !== undefined || params.source !== undefined && params.source !== 'text')) {
-      return { ok: true, accepted: false, error: 'Attachments are only supported in typed messages to local XERXES.' }
+      return { ok: true, accepted: false, error: 'Attachments are only supported in typed messages to local Xerxes.' }
     }
     const text = optionalText(params.text) ?? (attached && !voice ? ATTACHMENT_ONLY_TEXT : undefined)
     if (voice && (params.dot_id !== undefined || !validMessageId(params.message_id))) {
@@ -1101,7 +1264,7 @@ export class LocalSuperagent {
     if (voice && (params.partial === true || params.final === false || intent === 'stop')) {
       return { ok: true, accepted: false, error: 'Only final voice requests can start work. Use the card for approvals.' }
     }
-    if (intent === 'answer' && (this.supervisor.actions.pendingCount(this.threadId) > 0 || this.host.hasPendingPermission?.())) {
+    if (intent === 'answer' && (this.pendingCards() > 0 || this.host.hasPendingPermission?.())) {
       return { ok: true, accepted: false, approval_pending: true, error: 'Use the card on screen for approvals.' }
     }
     if (this.ensureConfig(optionalText(params.session_key)) === null) return { ok: true, accepted: false, error: 'No local model is configured. Type /model to pick one.' }
@@ -1134,11 +1297,11 @@ export class LocalSuperagent {
           return { ok: true, accepted: true, message_id: id }
         } catch (error) { media.close(); throw error }
       }
-      const result = await this.supervisor.handlers['supervisor.message.submit']!(OWNER_CTX, { thread_id: this.threadId, text, message_id: clientId, source: voice ? 'voice' : 'text' }) as Record<string, unknown>
+      const result = await this.supervisor.handlers['supervisor.message.submit']!(ownerCtx(device), { thread_id: this.threadId, text, message_id: clientId, source: voice ? 'voice' : 'text' }) as Record<string, unknown>
       signal.throwIfAborted()
       const message = Array.isArray(result.messages) ? result.messages[0] : undefined
       const messageId = isRecord(message) && typeof message.id === 'string' ? message.id : undefined
-      return { ok: true, accepted: true, ...(messageId === undefined ? {} : { message_id: messageId }) }
+      return { ok: true, accepted: true, ...(messageId === undefined ? {} : { message_id: messageId }), ...(result.duplicate === true ? { duplicate: true } : {}) }
     } catch (error) {
       if (signal.aborted) {
         // A synchronous message observer can stop between append and enqueue.
@@ -1166,11 +1329,11 @@ export class LocalSuperagent {
     return { ok: true, cancelled: this.supervisor.runner.cancel(targetThreadId, id) || cancelled }
   }
 
-  async respond(params: Readonly<Record<string, unknown>>): Promise<JsonRpcPayload> {
+  async respond(params: Readonly<Record<string, unknown>>, device?: string): Promise<JsonRpcPayload> {
     const confirmationId = optionalText(params.confirmation_id), decision = params.decision
     if (!confirmationId) throw new Error('confirmation_id is required')
     if (decision !== 'confirm' && decision !== 'cancel') throw new Error("decision must be 'confirm' or 'cancel'")
-    const result = await this.supervisor.handlers['supervisor.confirmation.respond']!(OWNER_CTX, { confirmation_id: confirmationId, decision }) as Record<string, unknown>
+    const result = await this.supervisor.handlers['supervisor.confirmation.respond']!(ownerCtx(device), { confirmation_id: confirmationId, decision }) as Record<string, unknown>
     const confirmation = isRecord(result.confirmation) ? result.confirmation : undefined
     if (confirmation) { const normalized = normalizeConfirmationWire(confirmation, this.clock()); if (normalized) this.emit({ kind: 'confirmation', confirmation: normalized }) }
     return { ok: true, state: typeof confirmation?.state === 'string' ? confirmation.state : decision === 'confirm' ? 'confirmed' : 'cancelled' }
@@ -1247,12 +1410,113 @@ export class LocalSuperagent {
     throw new Error("kind must be 'jobs', 'memory', 'schedules', 'control', 'autopilot', 'dots', 'watches', or 'inbox'")
   }
 
+  /** Tasks that wait for the owner, stopped with an error, or have a blocked goal. */
+  private tasksInNeed(): NeedTask[] {
+    const now = this.clock(), seen = new Set<string>(), out: NeedTask[] = []
+    for (const ws of this.workspacesSnapshot()) for (const row of ws.sessions) {
+      if (!isRecord(row) || typeof row.id !== 'string' || !row.id || seen.has(row.id)) continue
+      seen.add(row.id)
+      const listed = Array.isArray(row.pending_interactions) ? row.pending_interactions.filter(isRecord) : []
+      const status = resolveTaskStatus(row, finiteOr(row.pending_interaction_count, listed.length))
+      const state = status === 'waiting' || status === 'failed' || status === 'blocked' ? status
+        : status !== 'idle' ? undefined
+          : row.goal_phase === 'blocked' ? 'blocked' as const
+            // A task that stopped with an error looks idle. Only its stop reason tells.
+            : typeof row.last_stop_reason === 'string' && turnFailed({ stop_reason: row.last_stop_reason }) ? 'failed' as const : undefined
+      if (state === undefined) continue
+      const questions = state === 'waiting' && ws.isRemote !== true ? this.host.pendingInteractions?.(ws.id, row.id)?.questions ?? [] : []
+      out.push({
+        id: row.id, workspaceId: ws.id, title: firstClampedText(row, ['title', 'first_user_message', 'preview', 'last_user_message']) ?? 'Untitled task',
+        state, since: Date.parse(resolveTaskUpdatedAt(row, now)), turnCount: finiteOr(row.turn_count, 0),
+        ...(typeof row.last_turn_id === 'string' && row.last_turn_id ? { turnId: row.last_turn_id } : {}),
+        requests: listed.flatMap(p => {
+          const id = optionalText(p.id) ?? optionalText(p.request_id)
+          if (id === undefined) return []
+          const recommended = recommendedLabel(questions.find(q => q.request_id === id)?.questions[0]?.options ?? [])
+          return [{ id, kind: p.kind === 'question' ? 'question' as const : 'approval' as const, title: optionalText(p.title) ?? '', ...(recommended === undefined ? {} : { recommended }) }]
+        }),
+      })
+    }
+    return out
+  }
+
+  private async currentNeeds(): Promise<{ readonly needs: readonly Need[]; readonly hidden: readonly Need[] }> {
+    const { actions, abilities } = this.supervisor
+    await actions.sweep()
+    // An empty list would read as "nothing needs you".
+    if (this.closed) throw new Error('Xerxes is closing. Try again in a moment.')
+    const now = this.clock()
+    const { needs, hidden } = this.hiddenNeeds.split(LOCAL_OWNER_ID, [
+      ...this.tasksInNeed().flatMap(t => taskNeeds(t, now)),
+      ...actions.unanswered(LOCAL_OWNER_ID, now - NEED_FRESH_MS).map(a => cardNeed(a, actions.canAskAgain(a))),
+      ...jobNeeds(abilities.jobs.listForOwner(LOCAL_OWNER_ID, 200)), ...scheduleNeeds(abilities.schedules.listForOwner(LOCAL_OWNER_ID, 200)),
+      ...inboxNeeds(abilities.dots.listInbox(LOCAL_OWNER_ID, { unreadOnly: true, limit: 200 })),
+    ])
+    // Nothing else happens when a snooze ends or an old item drops off, so the screens have to be told.
+    const next = Math.min(this.hiddenNeeds.nextReturn(LOCAL_OWNER_ID) ?? Infinity, ...needs
+      .flatMap(n => n.dropsAt !== undefined && n.dropsAt > now ? [n.dropsAt] : []))
+    if (next === Infinity) this.needsReturn.clear()
+    else this.needsReturn.arm(next - now, () => this.checkNeedsSoon())
+    return { needs: orderNeeds(needs), hidden: orderNeeds(hidden) }
+  }
+
+  private async needsWire(): Promise<JsonRpcPayload> {
+    const { needs, hidden } = await this.currentNeeds()
+    return { ok: true, needs: needs.map(needToWire), hidden: hidden.map(needToWire) }
+  }
+
+  /** The one list of what needs the owner, the same on every device. With `id` and `action` it changes one item first. */
+  async needs(params: Readonly<Record<string, unknown>> = {}, device?: string): Promise<JsonRpcPayload> {
+    const { action, minutes } = params, id = optionalText(params.id)
+    if (action === undefined && id === undefined) return this.needsWire()
+    if (id === undefined) throw new Error('id is required')
+    if (action !== 'snooze' && action !== 'dismiss' && action !== 'ask_again') throw new Error("action must be 'snooze', 'dismiss' or 'ask_again'")
+    const need = (await this.currentNeeds()).needs.find(n => n.id === id)
+    // Already handled, here or on another device: the fresh list says so.
+    if (need !== undefined) {
+      if (action === 'snooze') {
+        if (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < MIN_SNOOZE_MINUTES || minutes > MAX_SNOOZE_MINUTES) throw new Error(`minutes must be a whole number from ${MIN_SNOOZE_MINUTES} to ${MAX_SNOOZE_MINUTES}`)
+        this.hiddenNeeds.hide(LOCAL_OWNER_ID, id, this.clock() + minutes * 60_000)
+      } else if (action === 'dismiss') {
+        if (!canDismiss(need)) throw new Error('This still waits for your answer. Snooze it instead.')
+        if (need.inboxId === undefined) this.hiddenNeeds.hide(LOCAL_OWNER_ID, id)
+        else this.supervisor.abilities.dots.markInboxRead(LOCAL_OWNER_ID, need.inboxId)
+      } else {
+        if (need.kind !== 'expired' || need.cardId === undefined) throw new Error('Only an expired request can be asked again.')
+        const { actions, threads } = this.supervisor, requester = device === undefined ? LOCAL_OWNER_PRINCIPAL : { ...LOCAL_OWNER_PRINCIPAL, deviceId: device }
+        await actions.askAgain(need.cardId, requester, threadId => {
+          const thread = threads.get(threadId)
+          if (thread === undefined) throw new Error('The chat this request came from no longer exists.')
+          return threads.scopeReader(thread, requester)
+        })
+      }
+      this.checkNeedsSoon()
+    }
+    return { ...await this.needsWire(), applied: need !== undefined }
+  }
+
+  /** Pause, stop and daily limits only, so the owner's phone can have them without the rest of `control`. */
+  async safety(params: Readonly<Record<string, unknown>>): Promise<JsonRpcPayload> {
+    const { paused, killed, limits } = params
+    if (paused === undefined && killed === undefined && limits === undefined) return { ok: true, control: this.readControl() }
+    return { ok: true, control: await this.configureControl({
+      revision: params.revision, ...(paused === undefined ? {} : { paused }), ...(killed === undefined ? {} : { killed }), ...(limits === undefined ? {} : { limits }),
+    }) }
+  }
+
+  private async configureControl(change: Readonly<Record<string, unknown>>): Promise<LocalSuperagentControlWire> {
+    const control = normalizeControlWire(await this.supervisor.handlers['supervisor.control.set']!(OWNER_CTX, change) as Record<string, unknown>)
+    this.emit({ kind: 'control', control })
+    return control
+  }
+
   async control(params: Readonly<Record<string, unknown>>): Promise<JsonRpcPayload> {
     let controlResult: LocalSuperagentControlWire | undefined
     let autopilotResult: ReturnType<LocalSuperagent['readAutopilot']> | undefined
     let dotResult: DotWire | undefined, watchResult: Readonly<Record<string, unknown>> | undefined, unreadCountResult: number | undefined
+    let scheduleResult: Readonly<Record<string, unknown>> | undefined
     if (typeof params.paused === 'boolean') {
-      controlResult = normalizeControlWire(await this.supervisor.handlers['supervisor.control.set']!(OWNER_CTX, { revision: this.readControl().revision, paused: params.paused }) as Record<string, unknown>)
+      controlResult = await this.configureControl({ revision: this.readControl().revision, paused: params.paused })
     }
     if (isRecord(params.autopilot)) {
       const enabled = params.autopilot.enabled, mode = params.autopilot.mode
@@ -1292,14 +1556,31 @@ export class LocalSuperagent {
         watchResult = { watch: watchToWire(c.watch), changed: c.changed, baseline: c.baseline, fingerprint: c.fingerprint, preview: c.preview, ...(c.error === undefined ? {} : { error: c.error }) }
       } else throw new Error("watch.action must be 'toggle', 'remove', or 'check_now'")
     }
+    if (isRecord(params.schedule)) {
+      const id = optionalText(params.schedule.id), { action, enabled } = params.schedule, { schedules } = this.supervisor.abilities
+      if (!id) throw new Error('schedule.id is required')
+      const found = schedules.listForOwner(LOCAL_OWNER_ID, 200).find(s => s.id === id)
+      if (action === 'toggle') {
+        if (typeof enabled !== 'boolean') throw new Error('schedule.enabled must be a boolean')
+        if (!found) throw new Error('This schedule no longer exists.')
+        // The owner's own click keeps the rights the schedule already has. It never raises them.
+        const { owner, thread, workspace } = found
+        scheduleResult = { id, enabled: schedules.toggle({ owner, thread, workspace, origin: 'owner' }, id, enabled).enabled }
+      } else if (action === 'remove') {
+        scheduleResult = { id, removed: found !== undefined && schedules.remove(found, id) }
+      } else throw new Error("schedule.action must be 'toggle' or 'remove'")
+    }
     if (typeof params.inbox_read === 'string' && params.inbox_read.trim() !== '') {
       const targetId = params.inbox_read.trim()
       this.supervisor.abilities.dots.markInboxRead(LOCAL_OWNER_ID, targetId === 'all' ? undefined : targetId)
       unreadCountResult = this.supervisor.abilities.dots.unreadInboxCount(LOCAL_OWNER_ID)
     }
+    // Neither of these sends an event of its own, and both can take an item off the list.
+    if (scheduleResult !== undefined || unreadCountResult !== undefined) this.checkNeedsSoon()
     return {
       ok: true, ...(controlResult === undefined ? {} : { control: controlResult }), ...autopilotResult,
       ...(dotResult === undefined ? {} : { dot: dotResult, dots: this.readDots(false) }), ...(watchResult === undefined ? {} : { watch: watchResult }),
+      ...(scheduleResult === undefined ? {} : { schedule: scheduleResult }),
       ...(unreadCountResult === undefined ? {} : { unread_count: unreadCountResult }),
     }
   }
@@ -1308,10 +1589,12 @@ export class LocalSuperagent {
     if (this.closed) return
     this.closed = true
     if (this.taskWatcher !== undefined) { clearInterval(this.taskWatcher); this.taskWatcher = undefined }
+    if (this.needsTimer !== undefined) { clearTimeout(this.needsTimer); this.needsTimer = undefined }
+    this.needsReturn.clear()
     this.knownAntigravitySessions.clear(); this.touchedSessions.clear(); this.remoteWorkspaces.clear()
     this.eventObservers.clear(); this.lastTaskStates.clear(); this.liveSteps = []
     for (const controller of this.submitting.values()) controller.abort(new Error('Local Superagent closed.'))
-    this.attachments.close()
+    this.attachments.close(); this.hiddenNeeds.dispose()
     try { this.supervisor.close() } finally { this.db.close() }
   }
 }

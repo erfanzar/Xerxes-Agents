@@ -5,6 +5,7 @@ import {
   DEFAULT_SWE_WORKING_SET_BUDGET_CHARS, extractSweWorkingSet,
   hasSweWorkingSetEntries, renderSweWorkingSet, stripSweWorkingSet, type SweWorkingSetLedger,
 } from './sweWorkingSet.js'
+import { stripTurnContext } from './assembly.js'
 import { safeSlicePrefix } from './failureSalientPreview.js'
 import { pooledTokenCounter, type SmartTokenCounter } from './tokenCounter.js'
 import { repairToolMessageSequence } from './toolPairRepair.js'
@@ -253,7 +254,10 @@ const isHarnessText = (text: string): boolean => text.startsWith('[harness]')
 
 const isSubstantive = (t: string | undefined): t is string => t !== undefined && !(t.length <= 40 && CONTINUATION_RE.test(t))
 
-function clipPinned(text: string, max = PINNED_REQUEST_MAX_CHARS): string {
+function clipPinned(original: string, max = PINNED_REQUEST_MAX_CHARS): string {
+  if (original.length <= max) return original
+  // Context the harness put in front goes first, so it never uses up the room for the user's own words.
+  const text = stripTurnContext(original).trim() || original
   if (text.length <= max) return text
   const kept = safeSlicePrefix(text, max)
   return `${kept}\n[pinned request clipped: showing ${kept.length} of ${text.length} chars; the full text is in the archived transcript (session_search)]`

@@ -19,11 +19,10 @@ const snap: Snapshot = {
   personalizationSupported: true, settingsOpen: true, settingsTab: 'personalization', connection: 'online',
 }
 const old: ProfileNote = { id: 'a', scope: 'project', category: 'communication', source: 'manual', text: 'I prefer concise answers', createdAt: 123, updatedAt: 123 }
-const pending = { ...old, id: 'pending', source: 'chat' as const, text: 'I prefer detailed answers', replacesId: old.id }
 const profile: ProfileSnapshot = {
   revision: 3, enabled: true, learning: false, chatOff: true,
   notes: [old, { ...old, scope: 'global', id: 'b', source: 'chatgpt', text: 'I like <synthetic> diagrams' }],
-  suggestions: [pending], used: [{ id: old.id, reason: 'Reason for this chat' }],
+  used: [{ id: old.id, reason: 'Reason for this chat' }],
 }
 
 test('Settings and palette find personal memory and show no controls without local runtime support', () => {
@@ -37,13 +36,13 @@ test('Settings and palette find personal memory and show no controls without loc
 })
 
 test('Settings works from the workspace picker or without a native chat, independently of composer access', async () => {
-  const global = { ...profile, chatOff: false, suggestions: [], used: [], notes: [{ ...old, scope: 'global' as const, source: 'codex' as const }] }
+  const global = { ...profile, chatOff: false, used: [], notes: [{ ...old, scope: 'global' as const, source: 'codex' as const }] }
   const picker: Snapshot = { ...snap, currentId: '', sessionKey: '', cwd: '', personalizationSupported: false, noWorkspace: true, connection: 'offline' }
   const html = renderToStaticMarkup(createElement(SettingsModal, { snap: picker }))
   expect(html).toContain('data-profile-title')
   expect(html).not.toContain('requires a local')
   const page = renderToStaticMarkup(createElement(ProfileOverview, { profile: global, cwd: '', busy: false, open: () => {}, update: async () => false }))
-  for (const phrase of ['Recall saved notes', 'Suggest new notes', 'model with your message', 'keeps learning', 'remember a workflow',
+  for (const phrase of ['Remember things about me', 'model with your message', 'keeps learning', 'remember a workflow',
     'Add note', 'Import notes', 'project notes', 'Open a private Xerxes chat', 'Used recently in this chat', 'Codex', 'Forget']) expect(page).toContain(phrase)
   expect(page).not.toContain('This project')
   for (const local of [picker, { ...snap, currentId: '' }, { ...snap, sessionKey: '' }, { ...snap, acpBinding: { transport: 'stdio' } } as Snapshot]) {
@@ -63,11 +62,12 @@ test('Settings works from the workspace picker or without a native chat, indepen
   expect(called).toBe(false)
 })
 
-test('settings separate recall from learning, compare corrections and label provenance, scope and chat override', () => {
+test('one switch controls memory, nothing waits for approval, and notes show their source, scope and chat override', () => {
   const html = renderToStaticMarkup(createElement(ProfileOverview, { profile, busy: false, cwd: snap.cwd, open: () => {}, update: async () => false }))
-  expect(html).toMatch(/role="switch" aria-checked="true" aria-label="Recall saved notes"/)
-  expect(html).toMatch(/role="switch" aria-checked="false" aria-label="Suggest new notes"/)
-  expect(html).toMatch(/Saved · .*This project.*Added by you.*concise answers.*Suggested change.*detailed answers.*Replace.*Edit.*Dismiss/)
+  expect(html).toMatch(/role="switch" aria-checked="true" aria-label="Remember things about me"/)
+  expect(html.match(/role="switch"/g)).toHaveLength(1)
+  expect(html).toMatch(/This project.*Added by you.*concise answers.*Edit.*Forget/)
+  expect(html).not.toMatch(/suggest|approv|accept|dismiss/i)
   for (const phrase of ['Global', 'ChatGPT import', 'off for this chat', 'Forget', 'Add note', 'Import', 'Export JSON', '&lt;synthetic&gt;']) expect(html).toContain(phrase)
 })
 
@@ -86,23 +86,23 @@ test('Settings can bring back a chat that was kept off and shows which notes wer
 
 test('the prompt box has no personal memory control, even where personal memory is supported', () => {
   const section = renderToStaticMarkup(createElement(SuperagentMemorySection, { snap }))
-  expect(section).toContain('What XERXES remembers')
+  expect(section).toContain('What Xerxes remembers')
   expect(section).toContain('source sentence')
   const chat: Snapshot = { ...snap, settingsOpen: false }
   expect(profileAvailable(chat)).toBe(true)
   const html = renderToStaticMarkup(createElement(Composer, { snap: chat }))
   expect(html).toContain('<textarea')
   expect(html.toLowerCase()).not.toContain('personal memory')
-  expect(html).not.toContain('What XERXES remembers')
+  expect(html).not.toContain('What Xerxes remembers')
   expect(html).not.toContain('personal-memory')
 })
 
-test('export whitelists approved notes only, never pending suggestions, chat state or extra fields', () => {
+test('export whitelists saved notes only, never chat state or extra fields', () => {
   const extra = { ...old, privateField: snap.cwd }
   expect(JSON.parse(exportProfile({ ...profile, notes: [extra] }))).toEqual({ format: 'xerxes-profile-v1', notes: [old] })
 })
 
-test('approved synthetic export reopens in the browser import path without changing scope', async () => {
+test('synthetic export reopens in the browser import path without changing scope', async () => {
   const file = new File([exportProfile(profile)], 'xerxes-profile.json', { type: 'application/json' })
   const { drafts } = await readImportFiles([file], new AbortController().signal)
   expect(drafts).toEqual(profile.notes.map(({ category, text, scope }) => ({ category, text, scope })))
@@ -113,12 +113,10 @@ test('dirty guard survives earlier unmount; an edit cannot rebase over a replace
   const releaseNext = guardProfileNavigation(() => false)
   try { release(); expect(allowProfileNavigation()).toBe(false) } finally { releaseNext() }
   expect(allowProfileNavigation()).toBe(true)
-  expect(draftIsCurrent(profile, old, false)).toBe(true)
-  expect(draftIsCurrent(profile, { ...old, text: 'Obsolete' }, false)).toBe(false)
-  expect(draftIsCurrent(profile, { ...old, scope: 'global' }, false)).toBe(false)
-  expect(draftIsCurrent(profile, pending, true)).toBe(true)
-  expect(draftIsCurrent(profile, { ...pending, replacesId: 'b' }, true)).toBe(false)
-  expect(draftIsCurrent({ ...profile, suggestions: [] }, pending, true)).toBe(false)
+  expect(draftIsCurrent(profile, old)).toBe(true)
+  expect(draftIsCurrent(profile, { ...old, text: 'Obsolete' })).toBe(false)
+  expect(draftIsCurrent(profile, { ...old, scope: 'global' })).toBe(false)
+  expect(draftIsCurrent({ ...profile, notes: [] }, old)).toBe(false)
 })
 
 test('unavailable bindings cannot read, import or write, even through stale callbacks', async () => {
@@ -133,7 +131,7 @@ test('unavailable bindings cannot read, import or write, even through stale call
     expect(profileAvailable(unavailable)).toBe(false)
     const client = createProfileClient(() => unavailable, async () => { calls++ })
     await expect(client.readLegacyProfile(unavailable)).rejects.toThrow()
-    await expect(client.updateProfile(snap, 3, { action: 'dismiss', id: pending.id })).rejects.toThrow()
+    await expect(client.updateProfile(snap, 3, { action: 'forget', id: old.id })).rejects.toThrow()
   }
   expect(calls).toBe(0)
 })
@@ -160,7 +158,7 @@ test('RPC binds both identifiers, rejects stale loads and writes after even same
 })
 
 test('reject malformed RPC snapshots and avoid relaying raw daemon error strings', async () => {
-  for (const raw of [{ enabled: false }, { ...profile, used: [{ id: 'missing', reason: 'not saved' }] }, { ...profile, notes: [old, old] }, { ...profile, suggestions: [{ ...pending, scope: 'unknown' }] }]) {
+  for (const raw of [{ enabled: false }, { ...profile, used: [{ id: 'missing', reason: 'not saved' }] }, { ...profile, notes: [old, old] }, { ...profile, notes: [{ ...old, scope: 'unknown' }] }]) {
     const client = createProfileClient(() => snap, async () => ({ ok: true, profile: raw }))
     await expect(client.getProfile(snap)).rejects.toThrow('Unrecognized')
   }

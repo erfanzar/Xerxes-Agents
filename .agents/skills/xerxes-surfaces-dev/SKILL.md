@@ -31,7 +31,7 @@ Workflow for OpenTUI, Electron Desktop, VS Code, Mobile PWA, shared `src/client/
 
 - **`types: []` browser purity**: `tsconfig.mobile.json` enforces zero Node/Bun globals across `src/mobile/**`, `src/client/**`, `src/hub/protocol.ts`, and `src/auth/usageView.ts`. Use Web APIs (`globalThis.crypto`, `TextEncoder`, `fetch`, `WebSocket`) only.
 - **Hub, Supervisor & Slack**: Hub v1 (`src/hub/protocol.ts`) uses strict `HUB_METHODS` / `HUB_COMMAND_ACTIONS` allowlists (1 MiB cap, never raw daemon passthrough, never trust `X-Forwarded-*`). Keep `assertSupervisorToolCeiling` blocking shell/workflow/generic RPC/approval tools, `fenceUntrusted` on task data, `AGENT_SCOPE_CEILING` human-only limits, and Slack (`src/hub/slack/*`, `src/slack-broker/`) restricted to approved 1:1 user-token DMs.
-- **Voice WASM build checks**: `kokoro-js` and `@huggingface/transformers` must resolve to one `@huggingface/transformers` root; `buildMobile.ts` copies 4 `ort-wasm-simd-threaded*.{wasm,mjs}` files and fails if `onnxruntime-node` or `sharp` leaks (`voiceCallBuild.test.ts`). Never use WebGPU for q8 Moonshine, int8 ONNX files, or COEP headers (single-threaded WASM only).
+- **Voice WASM build checks**: `kokoro-js` and `@huggingface/transformers` must resolve to one `@huggingface/transformers` root; `buildMobile.ts` copies 4 `ort-wasm-simd-threaded*.{wasm,mjs}` files and fails if `onnxruntime-node` or `sharp` leaks (`voiceCallBuild.test.ts`). Never use WebGPU for q8 models, int8 ONNX files, or COEP headers (single-threaded WASM only).
 
 ## Pitfalls
 

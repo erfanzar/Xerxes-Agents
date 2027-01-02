@@ -28,19 +28,19 @@ export interface VoiceSessionOptions {
 const ARM_MS = 120_000, MAX_TRANSCRIBED = 16, MAX_PROTOCOL_STRIKES = 5, SPEECH_CHUNK_BYTES = 32 * 1024, MAX_TOOL_CALLS = 40, MAX_REPLY_TEXT = 8000
 
 export const REALTIME_INSTRUCTIONS = [
-  'You are the voice of XERXES, the supervisor of the user\'s coding agents. You are a voice front end, not a second supervisor.',
+  'You are the voice of Xerxes, the supervisor of the user\'s coding agents. You are a voice front end, not a second supervisor.',
   'When the user finishes asking for something, call supervisor_submit exactly once for that request. Do not paraphrase it and do not answer it yourself.',
   'Only report what supervisor_status or a supervisor message tells you. Never claim work was done, started or stopped unless a function result says so.',
-  'Call supervisor_cancel only when the user clearly asks to stop XERXES\'s current reply. It does not stop background agents, and you must say so if asked.',
+  'Call supervisor_cancel only when the user clearly asks to stop Xerxes\'s current reply. It does not stop background agents, and you must say so if asked.',
   'You cannot approve, confirm, review or grant anything. If asked, tell the user to do it on the screen.',
   'Keep spoken answers short. Read supervisor messages aloud word for word when asked to.',
 ].join('\n')
 
 const EMPTY_OBJECT = Object.freeze({ type: 'object', properties: {}, additionalProperties: false })
 export const REALTIME_TOOLS: readonly RealtimeToolSpec[] = Object.freeze([
-  { name: 'supervisor_submit', description: 'Send the user\'s most recent finished utterance, verbatim, to XERXES. Call once per request.', parameters: EMPTY_OBJECT },
-  { name: 'supervisor_status', description: 'Read whether XERXES is busy and how many agents are working.', parameters: EMPTY_OBJECT },
-  { name: 'supervisor_cancel', description: 'Stop XERXES\'s current reply on this conversation. Does not stop background agents.', parameters: EMPTY_OBJECT },
+  { name: 'supervisor_submit', description: 'Send the user\'s most recent finished utterance, verbatim, to Xerxes. Call once per request.', parameters: EMPTY_OBJECT },
+  { name: 'supervisor_status', description: 'Read whether Xerxes is busy and how many agents are working.', parameters: EMPTY_OBJECT },
+  { name: 'supervisor_cancel', description: 'Stop Xerxes\'s current reply on this conversation. Does not stop background agents.', parameters: EMPTY_OBJECT },
 ])
 
 interface ActiveUtterance {
@@ -410,7 +410,7 @@ export class VoiceSession {
         else {
           const out = await this.commitSubmission(conv, final.id, final.text, final.text, 'live')
           output = JSON.stringify(!out.accepted ? { ok: false, error: 'the supervisor did not accept the message' }
-            : { ok: true, duplicate: out.duplicate, note: out.duplicate ? 'This request was already sent.' : 'Sent to XERXES. Its answer will be read to the user.' })
+            : { ok: true, duplicate: out.duplicate, note: out.duplicate ? 'This request was already sent.' : 'Sent to Xerxes. Its answer will be read to the user.' })
         }
       } else if (name === 'supervisor_status') {
         const st = await this.options.supervisor.status(conv)

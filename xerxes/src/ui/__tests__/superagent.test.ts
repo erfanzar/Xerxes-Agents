@@ -308,7 +308,7 @@ describe('/superagent overlay wiring', () => {
 
     const failedRemoteView: SuperagentView = {
       ...remoteView,
-      hub: { ...remoteView.hub, supervisor: { ...remoteView.hub.supervisor, messages: [{ id: 'm1', role: 'system', text: 'XERXES could not reach its model: Not logged in', at: '2026-12-07T10:00:00Z', source: 'text' }] } },
+      hub: { ...remoteView.hub, supervisor: { ...remoteView.hub.supervisor, messages: [{ id: 'm1', role: 'system', text: 'Xerxes could not reach its model: Not logged in', at: '2026-12-07T10:00:00Z', source: 'text' }] } },
     }
     expect(hasSupervisorModelFailure(failedRemoteView)).toBe(true)
     expect(resolveInitialPickerMachine({ config: failedRemoteView.hub.supervisorConfig, initialFilter: '', localMachineId: 'mac-online', preferLocalMachine: true, sortedMachines: noLocal }))

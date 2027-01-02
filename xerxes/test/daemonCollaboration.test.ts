@@ -45,7 +45,7 @@ interface Who { readonly id: string; readonly name: string; readonly kind?: 'use
 const OPERATOR = ['session.read', 'session.submit', 'session.steer', 'session.cancel', 'permission.respond', 'question.respond']
 const ALICE: Who = { id: 'alice', name: 'Alice', scopes: OPERATOR }, BOB: Who = { id: 'bob', name: 'Bob', scopes: OPERATOR }
 const CAROL: Who = { id: 'carol', name: 'Carol', scopes: OPERATOR }, VIEWER: Who = { id: 'vera', name: 'Vera', scopes: ['session.read'] }
-const SUPERVISOR: Who = { id: 'xerxes', name: 'XERXES', kind: 'agent', scopes: ['session.read', 'session.submit', 'session.steer', 'session.cancel'] }
+const SUPERVISOR: Who = { id: 'xerxes', name: 'Xerxes', kind: 'agent', scopes: ['session.read', 'session.submit', 'session.steer', 'session.cancel'] }
 
 class Runner implements TurnRunner {
   readonly runs: { text: string; origin: string; actor: unknown }[] = []
@@ -171,10 +171,10 @@ test('an agent submit is a non-human origin with host-written attribution; param
   try {
     const params = { text: 'check the build', submission_id: 'sup-1', xerxes_actor: { display_name: 'Mallory', principal_kind: 'user' } }
     expect(await r.client.call('turn.submit', r.sign({ ...SUPERVISOR }, 'turn.submit', params, { requested_by: 'alice', confirmed_by: 'bob' }))).toMatchObject({ ok: true, submission_id: 'sup-1', disposition: 'started' })
-    expect((await r.event('turn_begin')).params!.payload).toMatchObject({ origin: 'agent', author: { display_name: 'XERXES', principal_kind: 'agent' } })
+    expect((await r.event('turn_begin')).params!.payload).toMatchObject({ origin: 'agent', author: { display_name: 'Xerxes', principal_kind: 'agent' } })
     await r.event('turn_end'); expect(runner.runs[0]).toMatchObject({ origin: 'agent' })
     const user = r.runtime.sessionStatus('collab')!.messages.find(m => m.role === 'user')!; expect(user.origin).toBe('agent')
-    expect(user.xerxes_actor).toMatchObject({ principal_kind: 'agent', principal_id: 'xerxes', display_name: 'XERXES', action_kind: 'submit', submission_id: 'sup-1', requested_by: 'alice', confirmed_by: 'bob' })
+    expect(user.xerxes_actor).toMatchObject({ principal_kind: 'agent', principal_id: 'xerxes', display_name: 'Xerxes', action_kind: 'submit', submission_id: 'sup-1', requested_by: 'alice', confirmed_by: 'bob' })
     expect(JSON.stringify(user)).not.toContain('Mallory')
   } finally { await r.stop() }
 })
@@ -213,6 +213,28 @@ test('steers that miss every boundary run in exactly one serialized continuation
     expect(r.hasEvent('steer_status', p => p.status === 'applied')).toBe(true)
     expect(peekCollabState(r.runtime.sessionStatus('collab')!.metadata)!.steers.every(e => e.status === 'applied')).toBe(true)
   } finally { runner.gate.resolve(); await r.stop() }
+})
+
+test('the owner steering from a phone keeps the image in the live event and is never labelled by name', async () => {
+  const runner = new Runner(), r = await rig(runner, { socket: true })
+  const owner = (method: string, params: JsonRpcPayload) => r.client.call(method, r.sign(ALICE, method, params, { hub_owner: true }))
+  try {
+    await owner('turn.submit', { text: 'start' }); await r.event('text_part', p => p.text === 'run:1')
+    expect(await owner('turn.steer', { content: 'what is this space', images: [{ media_type: 'image/png', data: 'iVBORw0KGgo=' }] })).toMatchObject({ ok: true })
+    await r.hub(BOB, 'turn.steer', { content: 'from a colleague' }); runner.gate.resolve()
+    expect((await r.event('steer_applied')).params!.payload).toMatchObject({
+      contents: ['what is this space', 'from a colleague'], count: 2,
+      attachments: [{ index: 0, image_count: 1, images: ['data:image/png;base64,iVBORw0KGgo='] }],
+    })
+    const begun = await r.event('turn_begin', p => String(p.text).includes('what is this space'))
+    expect(begun.params!.payload).toMatchObject({ text: 'what is this space\nBob: from a colleague' })
+    await r.event('text_part', p => p.text === 'run:2')
+    expect(runner.runs[1]!.text).toBe('[steer from user]\nwhat is this space\n\n[steer from Bob]\nfrom a colleague')
+  } finally { runner.gate.resolve(); await r.stop() }
+  const logged: string[] = []
+  for await (const name of new Bun.Glob('events-*.jsonl').scan(join(r.root, 'events'))) logged.push(await Bun.file(join(r.root, 'events', name)).text())
+  expect(logged.join('')).toContain('what is this space')
+  expect(logged.join('')).not.toContain('iVBORw0KGgo=')
 })
 
 test('an idle steer never starts work; an agent-authored continuation is non-human', async () => {
@@ -412,7 +434,7 @@ test('an agent-origin turn is non-human, keeps its actor through later turns, an
   const runtime = new InMemoryDaemonRuntime(new AgentTurnRunner({ llm, model: 'test-model' }), { currentProjectDirectory: root, sessionDirectory: join(root, 'sessions') })
   try {
     const session = await runtime.openSession('agent-turn')
-    const actor: XerxesActor = { principal_kind: 'agent', principal_id: 'xerxes', display_name: 'XERXES', action_id: 'act', action_kind: 'submit', recorded_at: '2026-10-22T00:00:00.000Z', requested_by: 'alice' }
+    const actor: XerxesActor = { principal_kind: 'agent', principal_id: 'xerxes', display_name: 'Xerxes', action_id: 'act', action_kind: 'submit', recorded_at: '2026-10-22T00:00:00.000Z', requested_by: 'alice' }
     await runtime.submitTurn('agent-turn', 'supervisor task', () => {}, { origin: 'agent', actor }); const metadata = { ...session.metadata }
     expect(metadata.goal_turn_human).toBe(false); expect(metadata.turn_origin).toBe('agent')
     expect(session.messages.find(m => m.role === 'user')).toMatchObject({ origin: 'agent', xerxes_actor: { principal_id: 'xerxes', requested_by: 'alice' } })

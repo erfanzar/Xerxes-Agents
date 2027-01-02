@@ -7,6 +7,7 @@ import { applyStyle, styleFromSaved } from '../../desktop/renderer/appearance.js
 import { applyBackdrop } from '../../desktop/renderer/backdrop.js'
 import { applySessionDensity, applyTerminalFont, applyUiScale } from '../../desktop/renderer/displayPrefs.js'
 import { ErrorBoundary } from '../../desktop/renderer/ErrorBoundary.js'
+import { installMotionBeat } from '../../desktop/renderer/motionBeat.js'
 import { installPerfPauseListeners } from '../../desktop/renderer/pageVisibility.js'
 import { BUILT_IN_PALETTE_NAME, PALETTES } from '../../desktop/renderer/palettes.js'
 import { setSidebarViewMode } from '../../desktop/renderer/threadInbox.js'
@@ -60,6 +61,7 @@ new MutationObserver(() => applyVscodeAppearance(currentAppearance)).observe(doc
 window.xerxes?.onStyle?.(v => { const style = styleFromSaved(v); if (style) applyVscodeAppearance({ ...currentAppearance, style }) })
 window.xerxes?.onAppearance?.(applyVscodeAppearance)
 installPerfPauseListeners(window, document)
+installMotionBeat()
 
 const container = document.getElementById('root')
 if (container) {

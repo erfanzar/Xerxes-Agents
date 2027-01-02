@@ -27,6 +27,12 @@ describe('phone markdown', () => {
   it('separates paragraphs on blank lines and keeps single line breaks', () => {
     expect(html('one\ntwo\n\nthree')).toBe('<div class="md"><p>one<br/>two</p><p>three</p></div>')
   })
+  it('treats a <br> tag as a line break, never as visible text, except inside code', () => {
+    expect(html('One.\n\n<br>')).toBe('<div class="md"><p>One.</p></div>')
+    expect(html('One\n<br />\nTwo')).toBe('<div class="md"><p>One<br/>Two</p></div>')
+    expect(html('a<BR>**b<br/>c** `<br>`')).toBe('<div class="md"><p>a<br/><strong>b<br/>c</strong> <code>&lt;br&gt;</code></p></div>')
+    expect(html('<br onclick=alert(1)>')).toContain('&lt;br onclick')
+  })
   it('never injects markup and only links http(s) or mailto targets', () => {
     const out = html('<img src=x onerror=alert(1)> [ok](https://example.com) [bad](javascript:alert(1))')
     for (const s of ['&lt;img', '<a href="https://example.com" target="_blank" rel="noopener noreferrer">ok</a>', 'bad']) expect(out).toContain(s)

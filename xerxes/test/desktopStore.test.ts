@@ -567,7 +567,7 @@ describe('Store workspace folds', () => {
   test('starts online after initialize and sends the desktop handshake', async () => {
     await tick()
     expect(snap().connection).toBe('online'); expect(snap().model).toBe('kimi-for-coding')
-    expect(callsOf(bridge, 'initialize')[0]?.params).toMatchObject({ client_protocol: 35, client_version: '1.0.0' })
+    expect(callsOf(bridge, 'initialize')[0]?.params).toMatchObject({ client_protocol: 35, client_version: '1.1.0' })
     expect(snap().daemonWarning).toBeNull()
   })
 
@@ -627,6 +627,14 @@ describe('Store workspace folds', () => {
     expect(users().filter(t => t === 'my own steer')).toHaveLength(1)
     bridge.push('steer_applied', { contents: ['Can we make it streaming TTS?', 'my own steer'], count: 2 })
     expect(users()).toContain('Can we make it streaming TTS?'); expect(users().filter(t => t === 'my own steer')).toHaveLength(1); expect(snap().queue).toHaveLength(0)
+  })
+
+  test('a screenshot sent from the phone mid-task appears with its own message, even without text', async () => {
+    const shot = 'data:image/png;base64,AAAA', other = 'data:image/png;base64,BBBB'
+    bridge.push('turn_begin', { user_input: 'keep improving overnight' })
+    bridge.push('steer_applied', { contents: ['no picture', 'what is this space', ''], count: 3, attachments: [{ index: 1, image_count: 1, images: [shot] }, { index: 2, image_count: 1, images: [other] }] })
+    const users = snap().blocks.filter(b => b.kind === 'user').slice(1)
+    expect(users.map(b => [b.text, b.images])).toEqual([['no picture', undefined], ['what is this space', [shot]], ['', [other]]])
   })
 
   test('the Agents chip sets the conversation mode through /delegate and follows the runtime echo', async () => {
@@ -2213,7 +2221,7 @@ test('undecided and failed reviews leave the plan for the owner', () => withBoot
   bridge.respondWith(() => ({ ok: true, accepted: true }))
   expect(await store.askPlanReview('exit')).toBe(true)
   expect(store.getSnapshot().approval?.reviewingPlan).toBe(true)
-  bridge.push('notification', { category: 'plan_review', request_id: 'exit', message: 'XERXES left this decision to you.' })
+  bridge.push('notification', { category: 'plan_review', request_id: 'exit', message: 'Xerxes left this decision to you.' })
   expect(store.getSnapshot().approval?.reviewingPlan).toBe(false)
   bridge.respondWith(() => ({ ok: true, decided: false }))
   expect(await store.askPlanReview('exit')).toBe(false)
@@ -2221,7 +2229,7 @@ test('undecided and failed reviews leave the plan for the owner', () => withBoot
   expect(hasCall(bridge, 'permission_response')).toBe(false)
 }))
 
-test.each(['continue', 'revise'])('XERXES plan decision %s keeps only revision feedback and promotes the next request', decision => withBoot(async ({ bridge, store }) => {
+test.each(['continue', 'revise'])('Xerxes plan decision %s keeps only revision feedback and promotes the next request', decision => withBoot(async ({ bridge, store }) => {
   bridge.push('approval_request', { id: 'exit', tool_name: 'ExitPlanModeTool', can_delegate_plan: true })
   bridge.push('approval_request', { id: 'next', tool_name: 'Bash' })
   const feedback = decision === 'revise' ? 'Add recovery tests.' : ''

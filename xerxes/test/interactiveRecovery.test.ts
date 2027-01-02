@@ -267,6 +267,42 @@ test('a provider filter or non-retryable error never becomes an empty-reply loop
   expect(events.some(e => e.type === 'provider_retry' && e.final && /filter/i.test(e.error))).toBe(true)
 })
 
+test('a declined attempt leaves nothing in the saved answer, runs no tools, and names the model that took over', async () => {
+  const executions: string[] = []
+  const { state, events, retries, delays } = await run({
+    llm: { async *stream() {
+      yield { thinking: 'abandoned idea' }
+      yield { content: 'Half an ans', toolCalls: [call('abandoned')] }
+      yield { declined: { category: 'frontier_llm', explanation: 'Blocked by the safety classifiers.' } }
+      yield { answeredBy: 'claude-opus-5-5' }
+      yield { content: 'The task is idle.' }
+      yield { finishReason: 'stop', usage }
+    } },
+    toolExecutor: { async execute(tool) { executions.push(tool.id); return 'ran' } },
+  })
+  expect(executions).toEqual([])
+  expect(state.messages.map(m => m.content)).toEqual(['do the work', 'The task is idle.'])
+  expect(JSON.stringify(state)).not.toContain('abandoned')
+  expect(retries).toHaveLength(1)
+  expect(retries[0]).toMatchObject({ final: false, error: expect.stringContaining('claude-opus-5-5') })
+  expect(delays).toEqual([])
+  expect(events.at(-1)).toMatchObject({ reason: 'completed', toolCallsCount: 0, apiCallsCount: 1 })
+})
+
+test('a request that stays declined ends the turn with the reason given and is not sent again', async () => {
+  let calls = 0
+  const { state, events, retries } = await run({ llm: { async *stream() {
+    calls += 1
+    yield { content: 'Half' }
+    yield { declined: {} }
+    yield { finishReason: 'refusal', declined: { explanation: 'Blocked by the safety classifiers.' } }
+  } } })
+  expect(calls).toBe(1)
+  expect(retries).toMatchObject([{ final: true, error: expect.stringContaining('Blocked by the safety classifiers.') }])
+  expect(state.messages.map(m => m.content)).not.toContain('Half')
+  expect(events.at(-1)).toMatchObject({ reason: 'turn_failed', apiCallsCount: 1 })
+})
+
 test('a bounded caller still terminates with a reason when the model gives no answer', async () => {
   const { events, retries } = await run({ persistentRetries: false, llm: { async *stream() { yield { content: '' } } } })
   expect(retries.at(-1)).toMatchObject({ final: true, cause: 'empty_reply', error: expect.stringMatching(/no (visible )?(answer|text)/i) })

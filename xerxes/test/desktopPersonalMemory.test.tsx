@@ -11,7 +11,7 @@ import { defaultDesktopResponder, startDesktopStore } from './support/desktopHar
 const note: ProfileNote = { id: 'one', text: 'I prefer <compact> examples.', category: 'communication', source: 'manual', scope: 'global', createdAt: 1, updatedAt: 1 }
 const profile: ProfileSnapshot = {
   revision: 1, enabled: true, learning: false, chatOff: false,
-  notes: [note, { ...note, id: 'two', text: 'Not recalled' }], suggestions: [{ ...note, id: 'three', text: 'Unapproved suggestion' }],
+  notes: [note, { ...note, id: 'two', text: 'Not recalled' }],
   used: [{ id: 'one', reason: 'Communication style' }],
 }
 

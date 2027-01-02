@@ -43,6 +43,19 @@ test('bold links to temporary HTML previews accept destination padding and brack
   expect(render('[unsafe]( <javascript:alert(1)> )')).toContain('md__link--inert')
 })
 
+test('a <br> tag is a line break, never visible text, except inside code', () => {
+  expect(render('One.\n\n<br>\n\nTwo.')).toContain('<p>One.</p><p>Two.</p>')
+  for (const text of ['One.\n\n<br>', 'One.\n\n<br />\n<BR/>\n']) expect(render(text)).toBe('<div class="md"><p>One.</p></div>')
+  expect(render('One\n<br>\nTwo')).toContain('<p>One<br/>Two</p>')
+  expect(render('a<br>**b<BR />c**')).toContain('a<br/><strong>b<br/>c</strong>')
+  expect(render('| a | b |\n| --- | --- |\n| x<br>y | z |')).toContain('<td>x<br/>y</td>')
+  expect(render('use `<br>` here')).toContain('<code>&lt;br&gt;</code>')
+  expect(render('```\n<br>\n```')).toContain('&lt;br')
+  expect(render('<br onclick=alert(1)>')).toContain('&lt;br onclick')
+  const streaming = renderToStaticMarkup(createElement(Markdown, { text: 'One.\n\n<br>', tail: createElement('i') }))
+  expect(streaming).toContain('One.'); notContainsAll(streaming, ['&lt;br', '<br'])
+})
+
 test('link markup can never inject attributes or elements', () => {
   const html = render('[x](javascript:alert(1)) <img src=x onerror=alert(1)> **bold**')
   notContainsAll(html, ['href=', '<img'])

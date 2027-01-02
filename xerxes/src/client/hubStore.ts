@@ -9,7 +9,7 @@ import {
   AUTOPILOT_ALL_ID, taskKey, type AutopilotRow, type AutopilotView, type DeviceView, type MachineView, type PresenceChip, type SupervisorChoice, type SupervisorConfigStatus, type SupervisorConfigView, type SupervisorOptions,
   type TaskOptions, type TaskSummary, type WatchRow, type WatchView, type WorkspaceDiffResult, type WorkspaceView,
 } from './hubTypes.js'
-import { EMPTY_TAIL, foldSessionEvent, type Block, type PendingInteraction, type SessionTail } from './sessionFold.js'
+import { EMPTY_TAIL, RESOLUTIONS, foldSessionEvent, type Block, type PendingInteraction, type SessionTail } from './sessionFold.js'
 import type { AgentRow, AgentStep, TaskStatus, TodoItem } from './taskTypes.js'
 import { compactObj } from './wireSchema.js'
 
@@ -33,6 +33,16 @@ export interface AgentsState { readonly phase: LoadPhase; readonly rows: readonl
 export interface AgentDetailState { readonly phase: LoadPhase; readonly agentId?: string; readonly agent?: AgentRow; readonly steps: readonly AgentStep[]; readonly truncated: boolean; readonly error?: string }
 export interface TaskOptionsState { readonly phase: LoadPhase; readonly options?: TaskOptions; readonly error?: string; readonly unsupported?: boolean }
 export interface WorkspaceDiffState { readonly phase: LoadPhase; readonly result?: WorkspaceDiffResult; readonly error?: string; readonly unsupported?: boolean }
+
+/** Requests one task is waiting on, read without opening it. `signature` names the task summary the read was made for. */
+export interface TaskRequestsState {
+  readonly phase: 'loading' | 'ready' | 'error'
+  readonly signature: string
+  readonly items: readonly PendingInteraction[]
+  readonly complete: boolean
+  readonly decisions: Readonly<Record<string, DecisionState>>
+  readonly error?: string
+}
 
 export const IDLE_AGENTS: AgentsState = Object.freeze({ phase: 'idle' as const, rows: [] })
 export const IDLE_AGENT_DETAIL: AgentDetailState = Object.freeze({ phase: 'idle' as const, steps: [], truncated: false })
@@ -92,7 +102,11 @@ export type UsageState =
   | { readonly phase: 'error'; readonly message: string; readonly report?: UsageReportView; readonly extras?: UsageExtras }
 
 export interface MachinesState { readonly phase: LoadPhase; readonly list: readonly MachineView[]; readonly error?: string }
-export interface DevicesState { readonly phase: LoadPhase; readonly list: readonly DeviceView[]; readonly canRevokeAll: boolean; readonly revokingId?: string; readonly error?: string; readonly unsupported?: boolean }
+export interface DevicesState {
+  readonly phase: LoadPhase; readonly list: readonly DeviceView[]; readonly canRevokeAll: boolean; readonly revokingId?: string; readonly error?: string; readonly unsupported?: boolean
+  /** Signing out this device failed. Kept apart from `error`, which is about loading the list. */
+  readonly revokeError?: { readonly deviceId: string; readonly message: string }
+}
 export interface SupervisorOptionsState { readonly phase: LoadPhase; readonly options?: SupervisorOptions; readonly error?: string }
 
 export interface SupervisorConfigState {
@@ -152,6 +166,7 @@ export interface HubState {
   readonly inboxError?: string
   readonly presence: Readonly<Record<string, readonly PresenceEntry[]>>
   readonly selected?: SelectedSession
+  readonly requests: Readonly<Record<string, TaskRequestsState>>
   readonly usage: UsageState
   readonly supervisor: SupervisorState
   readonly machines: MachinesState
@@ -176,6 +191,8 @@ export type HubAction =
   | { readonly type: 'deselect' }
   | { readonly type: 'historyLoaded'; readonly workspaceId: string; readonly sessionId: string; readonly page: HistoryPage; readonly throughIds: readonly string[] }
   | { readonly type: 'pendingRestored'; readonly workspaceId: string; readonly sessionId: string; readonly pending: readonly PendingInteraction[]; readonly complete?: boolean; readonly throughIds?: readonly string[] }
+  | { readonly type: 'requests'; readonly workspaceId: string; readonly sessionId: string; readonly state: Omit<TaskRequestsState, 'decisions'> }
+  | { readonly type: 'requestDecision'; readonly workspaceId: string; readonly sessionId: string; readonly interactionId: string; readonly state: DecisionState }
   | { readonly type: 'agents'; readonly workspaceId: string; readonly sessionId: string; readonly state: AgentsState }
   | { readonly type: 'agentDetail'; readonly workspaceId: string; readonly sessionId: string; readonly state: AgentDetailState }
   | { readonly type: 'taskOptions'; readonly workspaceId: string; readonly sessionId: string; readonly state: TaskOptionsState }
@@ -246,7 +263,7 @@ export function withStep(steps: readonly SupervisorStep[] | undefined, step: Sup
 
 export function initialHubState(): HubState {
   return {
-    connection: { state: 'connecting' }, workspaces: {}, workspaceOrder: [], tasks: {}, inboxLoaded: false, presence: {},
+    connection: { state: 'connecting' }, workspaces: {}, workspaceOrder: [], tasks: {}, inboxLoaded: false, presence: {}, requests: {},
     usage: { phase: 'idle' }, supervisor: { phase: 'idle', messages: [], confirmations: [], busy: false },
     machines: { phase: 'idle', list: [] }, devices: { phase: 'idle', list: [], canRevokeAll: false },
     supervisorConfig: initialSupervisorConfig(), autopilot: initialAutopilot(), autopilotThread: initialAutopilotThread(), watch: initialWatch(),
@@ -265,11 +282,23 @@ const appendUniqueMessages = (existing: readonly SupervisorMessage[], incoming: 
 }
 const mergeConfirmations = (existing: readonly SupervisorConfirmation[], incoming: readonly SupervisorConfirmation[]): readonly SupervisorConfirmation[] => {
   const byId = new Map(existing.map(c => [c.id, c]))
-  for (const c of incoming) byId.set(c.id, c)
+  for (const c of incoming) {
+    // A live update leaves out the full request. Keep what was already read.
+    const known = c.needsDetail ? byId.get(c.id) : undefined
+    if (known?.detail === undefined && known?.localOnly === undefined) { byId.set(c.id, c); continue }
+    const { needsDetail: _n, ...rest } = c
+    byId.set(c.id, { ...rest, ...compactObj({ detail: known.detail, localOnly: known.localOnly }) })
+  }
   return bounded([...byId.values()], 50)
 }
 const patchConfirmation = (list: readonly SupervisorConfirmation[], id: string, patch: Partial<SupervisorConfirmation>): readonly SupervisorConfirmation[] =>
-  list.map(c => (c.id === id ? { ...c, ...patch } : c))
+  list.map(c => {
+    if (c.id !== id) return c
+    if (patch.state === undefined) return { ...c, ...patch }
+    // A new state ends the last failed answer, so an old one is never offered again.
+    const { failedDecision: _f, ...rest } = c
+    return { ...rest, ...patch }
+  })
 
 function applyEntityPatch<S extends { readonly phase: LoadPhase; readonly error?: string; readonly saveError?: string }, K extends 'savingId' | 'savingKey'>(
   current: S,
@@ -312,14 +341,30 @@ function syncConfig(selected: SelectedSession): SelectedSession {
     ? selected : { ...selected, model, effort, mode, goal }
 }
 
+/** Drop requests the moment they are answered anywhere, or their turn ends. New ones are re-read from the Hub. */
+function closeRequests(requests: HubState['requests'], key: string, event: HubEvent): HubState['requests'] {
+  const entry = requests[key]
+  if (entry === undefined) return requests
+  if (event.type === 'turn_begin' || event.type === 'turn_end') {
+    const { [key]: _closed, ...rest } = requests
+    return rest
+  }
+  if (!RESOLUTIONS.has(event.type)) return requests
+  const id = event.payload.request_id ?? event.payload.id
+  const items = entry.items.filter(i => i.id !== id)
+  return items.length === entry.items.length ? requests : { ...requests, [key]: { ...entry, items } }
+}
+
 function applyEvents(state: HubState, events: readonly HubEvent[], foldTail: boolean): HubState {
   let tasks = state.tasks
+  let requests = state.requests
   let selected = state.selected
   let historyTools: Set<string> | undefined
   for (const event of events) {
     const sessionId = event.session_id
     if (sessionId === undefined) continue
     const key = taskKey(event.workspace_id, sessionId)
+    requests = closeRequests(requests, key, event)
     const next = foldSummaryEvent(event.workspace_id, tasks[key], event)
     if (next !== tasks[key]) {
       const copy = { ...tasks }
@@ -349,7 +394,7 @@ function applyEvents(state: HubState, events: readonly HubEvent[], foldTail: boo
       selected = syncConfig({ ...selected, tail, older, decisions })
     }
   }
-  return tasks === state.tasks && selected === state.selected ? state : { ...state, tasks, ...compactObj({ selected }) }
+  return tasks === state.tasks && selected === state.selected && requests === state.requests ? state : { ...state, tasks, requests, ...compactObj({ selected }) }
 }
 
 const SUFFIX_MATCH_MIN = 80
@@ -432,7 +477,8 @@ export function reduceHub(state: HubState, action: HubAction): HubState {
       const tasks: Record<string, TaskSummary> = {}
       for (const [k, t] of Object.entries(state.tasks)) if (t.workspaceId !== action.workspaceId) tasks[k] = t
       for (const t of action.tasks) tasks[taskKey(t.workspaceId, t.id)] = t
-      return { ...state, tasks }
+      const requests = Object.fromEntries(Object.entries(state.requests).filter(([k]) => tasks[k] !== undefined))
+      return { ...state, tasks, requests }
     }
     case 'inboxLoaded': {
       if (state.inboxLoaded && state.inboxError === undefined) return state
@@ -469,13 +515,33 @@ export function reduceHub(state: HubState, action: HubAction): HubState {
         const before = new Set(action.throughIds ?? s.tail.pending.map(i => i.id))
         const pending = [...fresh, ...s.tail.pending.filter(i => !served.has(i.id) && !before.has(i.id))]
         const same = pending.length === s.tail.pending.length && pending.every((item, i) => s.tail.pending[i]?.id === item.id)
-        if (same && s.pendingChecked === true) return state
-        return { ...state, selected: { ...s, pendingChecked: true, tail: same ? s.tail : { ...s.tail, pending } } }
+        // Still waiting on the Hub, so an answer we could not confirm did not land. Let the person answer again.
+        const reopened = Object.entries(s.decisions).filter(([id, d]) => d.phase === 'unknown' && served.has(id)).map(([id]) => id)
+        if (same && reopened.length === 0 && s.pendingChecked === true) return state
+        const decisions = reopened.length === 0 ? s.decisions : Object.fromEntries(Object.entries(s.decisions).filter(([id]) => !reopened.includes(id)))
+        return { ...state, selected: { ...s, decisions, pendingChecked: true, tail: same ? s.tail : { ...s.tail, pending } } }
       }
       const known = new Set(s.tail.pending.map(i => i.id))
       const added = fresh.filter(i => !known.has(i.id))
       if (added.length === 0) return s.pendingChecked === true ? state : { ...state, selected: { ...s, pendingChecked: true } }
       return { ...state, selected: { ...s, pendingChecked: true, tail: { ...s.tail, pending: [...s.tail.pending, ...added] } } }
+    }
+    case 'requests': {
+      const key = taskKey(action.workspaceId, action.sessionId), previous = state.requests[key]
+      // A late answer must not bring back requests that were closed or superseded while it was on its way.
+      if (action.state.phase !== 'loading' && previous?.signature !== action.state.signature) return state
+      const known = previous?.decisions ?? {}
+      // The Hub still lists the request, so an answer we could not confirm did not land. Let the person answer again.
+      const decisions = action.state.phase !== 'ready' ? known
+        : Object.fromEntries(Object.entries(known).filter(([id, d]) => d.phase !== 'unknown' || !action.state.items.some(i => i.id === id)))
+      const items = action.state.items.filter(i => decisions[i.id]?.phase !== 'resolved')
+      return { ...state, requests: { ...state.requests, [key]: { ...action.state, items, decisions } } }
+    }
+    case 'requestDecision': {
+      const key = taskKey(action.workspaceId, action.sessionId), entry = state.requests[key]
+      if (entry === undefined) return state
+      const items = action.state.phase === 'resolved' ? entry.items.filter(i => i.id !== action.interactionId) : entry.items
+      return { ...state, requests: { ...state.requests, [key]: { ...entry, items, decisions: { ...entry.decisions, [action.interactionId]: action.state } } } }
     }
     case 'agents': { const s = scopedSelected(state, action); return s ? { ...state, selected: { ...s, agents: action.state } } : state }
     case 'agentDetail': {
@@ -550,19 +616,25 @@ export function reduceHub(state: HubState, action: HubAction): HubState {
       const next: SupervisorState = { ...state.supervisor, ...patch, ...compactObj({ error: patchError }) }
       const clears = 'error' in action.patch ? patchError === undefined : action.patch.phase !== undefined || action.patch.busy === true || action.patch.working === true
       if (clears) delete (next as { error?: string }).error
-      return { ...state, supervisor: next }
+      // Opening a different thread must not keep the other thread's messages.
+      if (patch.threadId === undefined || patch.threadId === state.supervisor.threadId) return { ...state, supervisor: next }
+      const moved = { ...next, messages: next.messages.filter(m => m.threadId === undefined ? state.supervisor.threadId === undefined : m.threadId === patch.threadId) }
+      if (state.supervisor.threadId !== undefined) { delete (moved as { steps?: unknown }).steps; return { ...state, supervisor: { ...moved, confirmations: [] } } }
+      return { ...state, supervisor: moved }
     }
     case 'supervisorStep': return action.thread === 'shared'
       ? { ...state, supervisor: { ...state.supervisor, steps: withStep(state.supervisor.steps, action.step) } }
       : { ...state, autopilotThread: { ...state.autopilotThread, steps: withStep(state.autopilotThread.steps, action.step) } }
     case 'threadRefreshed': {
-      const target = action.thread === 'shared' ? state.supervisor : state.autopilotThread
+      const current = action.thread === 'shared' ? state.supervisor : state.autopilotThread
+      const moved = action.threadId !== undefined && current.threadId !== undefined && action.threadId !== current.threadId
+      const target = moved ? { messages: [], confirmations: [] } : current
       const byId = new Map(target.messages.map(m => [m.id, m]))
       for (const m of action.messages) byId.set(m.id, m)
       const messages = bounded([...byId.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)), SUPERVISOR_MESSAGE_LIMIT)
       const confirmations = mergeConfirmations(target.confirmations, action.confirmations)
       const patch = { phase: 'ready' as const, messages, confirmations, working: action.working, ...compactObj({ threadId: action.threadId }) }
-      if (action.thread === 'shared') { const { error: _e, ...rest } = state.supervisor; return { ...state, supervisor: { ...rest, ...patch, workingSince: action.workingSince ?? null } } }
+      if (action.thread === 'shared') { const { error: _e, ...rest } = state.supervisor; if (moved) delete (rest as { steps?: unknown }).steps; return { ...state, supervisor: { ...rest, ...patch, workingSince: action.workingSince ?? null } } }
       const { error: _e, ...rest } = state.autopilotThread
       return { ...state, autopilotThread: { ...rest, ...patch } }
     }
@@ -656,6 +728,37 @@ export function inboxCounts(state: HubState): InboxCounts {
     else if (t.status === 'failed') failed += 1
   }
   return { needsYou, working, failed, total: tasks.length, unavailable }
+}
+
+export const requestSignature = (task: Pick<TaskSummary, 'pendingCount' | 'interactionIds'>): string => `${task.pendingCount}:${task.interactionIds.join(',')}`
+
+/** Reachable tasks that wait for a person, longest wait first. */
+export function tasksNeedingYou(state: HubState): readonly TaskSummary[] {
+  const waited = (t: TaskSummary): number => { const ms = Date.parse(t.updatedAt); return Number.isNaN(ms) ? Infinity : ms }
+  return Object.values(state.tasks)
+    .filter(t => (t.status === 'needs_you' || t.pendingCount > 0) && workspaceAvailable(state.workspaces[t.workspaceId]))
+    .sort((a, b) => waited(a) - waited(b) || (a.id < b.id ? -1 : 1))
+}
+
+export interface WaitingRequest { readonly task: TaskSummary; readonly item: PendingInteraction; readonly decision: DecisionState | undefined }
+
+/** Everything waiting for a person: requests this client has read, and tasks whose request it has not (or cannot). */
+export function waitingRequests(state: HubState): { readonly ready: readonly WaitingRequest[]; readonly unread: readonly TaskSummary[] } {
+  const ready: WaitingRequest[] = [], unread: TaskSummary[] = []
+  for (const task of tasksNeedingYou(state)) {
+    const entry = state.requests[taskKey(task.workspaceId, task.id)]
+    if (entry !== undefined && entry.items.length > 0) {
+      for (const item of entry.items) ready.push({ task, item, decision: entry.decisions[item.id] })
+      continue
+    }
+    // Just answered here, and the task summary has not caught up yet: nothing is waiting any more.
+    const answered = (id: string): boolean => entry?.decisions[id]?.phase === 'resolved'
+    const settled = entry !== undefined && (task.interactionIds.length > 0
+      ? task.pendingCount <= task.interactionIds.length && task.interactionIds.every(answered)
+      : entry.signature === requestSignature(task) && Object.keys(entry.decisions).some(answered))
+    if (!settled) unread.push(task)
+  }
+  return { ready, unread }
 }
 
 export const presenceFor = (state: HubState, workspaceId: string, sessionId?: string): readonly PresenceChip[] =>

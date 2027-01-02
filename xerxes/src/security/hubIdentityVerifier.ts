@@ -240,7 +240,7 @@ export type HubMethodPolicy =
 
 const READ_METHODS = new Set([
   'session.open', 'session.status', 'session.history', 'session.active_list', 'session.list', 'goal.inspect',
-  'superagent.observe', 'learning.list', 'lessons.shared.list', 'runtime.status', 'subagent.inspect',
+  'superagent.observe', 'superagent.open', 'learning.list', 'lessons.shared.list', 'runtime.status', 'subagent.inspect',
   'reasoning_levels', 'fetch_models', 'workspace.diff', 'acp.agents',
   'events.subscribe', 'events.read', 'events.unsubscribe',
 ])
@@ -253,7 +253,12 @@ const WRITE_METHODS: Readonly<Record<string, HubScope>> = {
   set_model: 'session.configure', set_reasoning: 'session.configure', set_mode: 'session.configure',
   'session.title': 'session.configure', 'session.delete': 'session.configure',
   'learning.review': 'approvals.manage', 'lessons.shared.apply': 'lessons.sync',
+  'superagent.send': 'session.submit', 'superagent.cancel': 'session.cancel', 'superagent.respond': 'permission.respond',
+  'superagent.config': 'session.configure', 'superagent.safety': 'session.configure', 'superagent.needs': 'session.submit',
 }
+
+/** The owner's private Superagent chat. A scope alone never opens it: the signed caller must be the Hub owner in person. */
+export const OWNER_CHAT_METHODS: ReadonlySet<string> = new Set(['superagent.open', 'superagent.send', 'superagent.cancel', 'superagent.respond', 'superagent.config', 'superagent.safety', 'superagent.needs'])
 
 const HUMAN_ONLY_WRITE_METHODS: ReadonlySet<string> = new Set(['set_mode', 'session.delete'])
 export const HUB_MODEL_METHODS: ReadonlySet<string> = new Set(['hub.models.catalog', 'hub.models.options', 'hub.model.complete'])
@@ -289,6 +294,7 @@ export function hubAuthorizationFailure(
 ): string | undefined {
   const policy = hubMethodPolicy(method, params)
   if (policy.kind === 'refused') return policy.reason
+  if (OWNER_CHAT_METHODS.has(method) && (context.principal_kind !== 'user' || context.hub_owner !== true)) return `${method} is only for the Hub owner`
   if (context.principal_kind === 'agent') {
     const delegated = Object.hasOwn(DELEGATED_AGENT_ROUTES, method) ? DELEGATED_AGENT_ROUTES[method] : undefined
     if (delegated) {

@@ -151,7 +151,7 @@ export function makeRunner(world: World, model: SupervisorModelPort, options: { 
     threads: world.threads,
     registry: world.registry,
     model,
-    persona: 'You are XERXES (test persona).',
+    persona: 'You are Xerxes (test persona).',
     scopeReader: (threadId, requester) => world.threads.scopeReader(world.threads.get(threadId)!, requester),
     clock: world.clock,
     ...(options.quotas === undefined ? {} : { quotas: options.quotas }),

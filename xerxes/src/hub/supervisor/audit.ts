@@ -9,7 +9,7 @@ import type { AuthenticatedContext, HubAuditDecision, HubAuditOutcome, HubIdenti
 import { HubProtocolError, type HubActor } from '../protocol.js'
 
 export const SUPERVISOR_PRINCIPAL_ID = 'xerxes-supervisor'
-export const SUPERVISOR_DISPLAY_NAME = 'XERXES'
+export const SUPERVISOR_DISPLAY_NAME = 'Xerxes'
 
 export type SupervisorAuditStage = 'intent' | 'confirm' | 'cancel' | 'dispatch' | 'outcome' | 'denied' | 'expired' | 'notify'
 

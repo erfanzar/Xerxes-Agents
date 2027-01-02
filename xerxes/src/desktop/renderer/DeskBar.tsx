@@ -24,7 +24,7 @@ export function DeskBar({ threads, hidden = { waiting: 0, failed: 0 }, page, des
   const hiddenCount = hidden.waiting + hidden.failed
   const hiddenWords = [hidden.waiting ? `${hidden.waiting} more need${hidden.waiting === 1 ? 's' : ''} you` : '', hidden.failed ? `${hidden.failed} more failed` : ''].filter(Boolean).join(', ')
   return <header className="deskbar" data-desk-bar="true">
-    <button type="button" className="deskbar__mark" title="Return to the open thread" aria-label="Xerxes, return to the open thread" onClick={onHome}>XERXES</button>
+    <button type="button" className="deskbar__mark" title="Return to the open thread" aria-label="Xerxes, return to the open thread" onClick={onHome}>Xerxes</button>
     <button type="button" className="deskbar__link deskbar__threads" aria-expanded={threadsOpen} aria-controls="session-sidebar" aria-label={hiddenCount ? `All threads, ${hiddenWords}` : 'All threads'} title={hiddenCount ? hiddenWords : 'All threads'} onClick={onToggleThreads}><T3Icon name="panelLeft" size={15} /><span className="deskbar__threads-label">All threads</span>{hiddenCount > 0 && <span className="deskbar__count" data-status={hidden.waiting ? 'waiting' : 'failed'} aria-hidden="true"><span className="deskbar__dot" />{hiddenCount}</span>}</button>
     {threads.length > 0 && <nav className="deskbar__tabs" aria-label="Threads in progress">
       {threads.map(thread => {

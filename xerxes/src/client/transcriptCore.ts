@@ -47,6 +47,12 @@ export function formatInternalWakeNotice(text: string): string {
   return trimmed
 }
 
+/** Who a stored `user` message is from: a person, another agent or wake-up (a note), or Xerxes reminding itself (not shown). */
+export function userMessageKind(origin: unknown, text: string): 'person' | 'note' | 'hidden' {
+  if (origin === 'agent' || isInternalSwarmWakeText(text)) return 'note'
+  return harnessOriginOf(origin) !== undefined || isLegacyHarnessPrompt(text) ? 'hidden' : 'person'
+}
+
 function shownUserText(text: string): string {
   const clean = withoutTurnContext(text)
   return LEGACY_RETRY_RE.test(clean) ? 'Continue' : clean

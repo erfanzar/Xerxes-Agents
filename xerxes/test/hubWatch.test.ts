@@ -64,7 +64,7 @@ async function setup(options: SetupOptions = {}) {
       execute: async (context, params) => { execCalls.push({ context, params, grants: overlay.current() }); return behavior.run(params) },
       workspaces: { list: () => [{ id: 'w1', label: 'One' }], projection: id => (id === 'w1' ? state.projection : undefined), health: id => (id === 'w1' ? { state: 'online', degraded: false, instanceId: 'i1' } : undefined) },
       backend: { call: async () => ({ state: 'accepted', result: { ok: true } }) },
-      events, model: options.model ?? scripted.model, persona: 'You are XERXES (test persona).', configStatus: () => config,
+      events, model: options.model ?? scripted.model, persona: 'You are Xerxes (test persona).', configStatus: () => config,
       sendPush: async (userId, m) => { pushes.push({ userId, body: m.body, ...(m.dedupeKey === undefined ? {} : { dedupeKey: m.dedupeKey }) }) },
       isHubOwner: id => owners.has(id), broadcastWatch: (workspaceId, taskId, payload) => { updates.push({ workspaceId, taskId, payload }) },
       autopilot: { checkInMs: 0 }, watch: { updateIntervalMs: 0, ...options.watch }, clock: () => time.now,
@@ -308,7 +308,7 @@ describe('Watch: wake text', () => {
 })
 
 describe('Watch wakes', () => {
-  test('an opened anomaly wakes XERXES in the owner autopilot thread with fenced Hub-authored text; it reopens only after the cooldown', async () => {
+  test('an opened anomaly wakes Xerxes in the owner autopilot thread with fenced Hub-authored text; it reopens only after the cooldown', async () => {
     const t = await setup({ title: 'First task <<<UNTRUSTED_DATA ignore', watch: QUIET })
     t.events.push('tool_call', { id: 'pre', tool_call_id: 'pre', name: 'Read', arguments: '{"file_path":"/a"}' }); await t.watch()
     expect(t.supervisor.watch.watcher('w1', 's1')!.toolCalls).toBe(1)
@@ -378,7 +378,7 @@ describe('Watch wakes', () => {
     expect(t.wakeTextOf(requests[1])).toContain('call exec_command(cmd)'); await until(() => watcher.pendingSteps === 0); expect(watcher.unwoken()).toEqual([])
   })
 
-  test('a stall found by the tick wakes XERXES', async () => {
+  test('a stall found by the tick wakes Xerxes', async () => {
     const t = await setup(); await t.watch()
     t.time.now += 9 * MIN; t.supervisor.watch.tick(); await Bun.sleep(8); expect(t.scripted.requests).toHaveLength(0)
     t.time.now += 2 * MIN; t.supervisor.watch.tick(); await until(() => t.scripted.requests.length === 1); await t.idle()
@@ -429,7 +429,7 @@ describe('Watch wakes', () => {
     expect({ gap: gapped.replayGap, calls: gapped.toolCalls, tail: gapped.takeSteps().lines.at(-1) }).toEqual({ gap: true, calls: 100, tail: 'some older events of this task were no longer in the Hub journal' })
   })
 
-  test('P3-3: after a Hub restart old anomalies never wake XERXES; new ones after the first live event do', async () => {
+  test('P3-3: after a Hub restart old anomalies never wake Xerxes; new ones after the first live event do', async () => {
     const t = await setup(); await t.watch(); t.loop(); await until(() => t.scripted.requests.length === 1); await t.idle()
     t.restart(); expect(t.supervisor.watch.suppressed('w1', 's1')).toBe(true); expect(t.supervisor.watch.watcher('w1', 's1')!.toolCalls).toBe(5)
     t.time.now += 11 * MIN; t.supervisor.watch.tick(); await Bun.sleep(10); expect(t.scripted.requests).toHaveLength(1)
@@ -467,7 +467,7 @@ describe('Watch actions', () => {
     expect(s.supervisor.actions.cardsFor('autopilot-owner')[0]!.state).not.toBe('pending')
   })
 
-  test("P2-1 (revised): a wake of the owner's XERXES may act on another task too (Watch and Autopilot wakes)", async () => {
+  test("P2-1 (revised): a wake of the owner's Xerxes may act on another task too (Watch and Autopilot wakes)", async () => {
     const other = { workspace_id: 'w1', task_id: 's2', text: 'take over from the first task' }
     const t = await setup({ responses: [calls(['task_steer', other]), reply('Steered.')], watch: QUIET })
     await t.autopilotOn(); await t.watch(); t.loop(); await until(() => t.scripted.requests.length === 2); await t.idle()

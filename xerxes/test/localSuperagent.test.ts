@@ -1981,7 +1981,7 @@ test.each(['continue', 'revise', 'manual wins', 'auto', 'observe', 'changed', 's
       const signed = (principal: string, sessionId: string, method = 'plan_response') => {
         const params = { session_key: 'work', project_dir: root, request_id, ...(method === 'plan_response' ? { decision: 'continue' } : { response: 'approve' }) }
         const claims: HubAuthClaims = {
-          hub_id: 'fixture-hub', principal_id: principal, principal_kind: 'agent', display_name: 'XERXES', workspace_id: 'w1', session_id: sessionId, method,
+          hub_id: 'fixture-hub', principal_id: principal, principal_kind: 'agent', display_name: 'Xerxes', workspace_id: 'w1', session_id: sessionId, method,
           params_hash: paramsHash(params), request_id: randomUUID(), nonce: randomUUID(), issued_at: Date.now(), expires_at: Date.now() + 10_000, scopes: ['permission.delegated'],
         }
         return client.call(method, { ...params, hub_auth: signHubAuth(claims, pair.privateKey) })
@@ -2015,7 +2015,7 @@ test.each(['continue', 'revise', 'manual wins', 'auto', 'observe', 'changed', 's
     const responses = client.notifications.filter(e => e.method === 'approval_response')
     expect(responses).toHaveLength(1)
     expect(responses[0]?.params.decided_by).toBe(human ? undefined : 'xerxes')
-    if (!human) expect(client.notifications.some(e => e.method === 'notification' && e.params.message === (mode === 'revise' ? `XERXES sent the plan back: ${feedback}` : 'XERXES continued with the plan'))).toBeTrue()
+    if (!human) expect(client.notifications.some(e => e.method === 'notification' && e.params.message === (mode === 'revise' ? `Xerxes sent the plan back: ${feedback}` : 'Xerxes continued with the plan'))).toBeTrue()
     expect((await client.call('superagent.send', review)).ok).toBeFalse()
   } finally {
     if (taskId) interactions.cancelSession(taskId)

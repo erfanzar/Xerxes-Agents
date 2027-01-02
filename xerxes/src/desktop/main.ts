@@ -10,6 +10,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url'
 
 import { errorMessage, isRecord } from '../core/parse.js'
+import { XERXES_VERSION } from '../core/version.js'
 import { ATTACH_CHANNEL, type AttachmentResult } from './superagentDrop.js'
 import { registerSelection } from './main/superagentSelection.js'
 import { artemisIntent, isLookScope } from './artemis.js'
@@ -74,7 +75,7 @@ import { sanitizeDesktopInheritedEnv, sanitizeTmpdirEnv } from './main/safeTmp.j
 import { SavedHostContexts } from './main/savedHosts.js'
 import { SavedLocalContexts } from './main/savedLocal.js'
 import { BUILT_IN_ASR, SpeechModelStore, type SpeechModelState } from './main/speechModel.js'
-import { TinyAsr } from './main/tinyAsr.js'
+import { NO_CALL_SPEECH, TinyAsr, transcribeCallClip } from './main/tinyAsr.js'
 import { SurfaceSession } from './main/surfaceSession.js'
 import { appleSpeechRunner, desktopDictation, renderLocalSpeech, voiceOptions } from './main/voice.js'
 import { checkSpeaker, desktopPhonon, phononHelperProblem, selectDesktopSpeech } from './main/phonon.js'
@@ -664,13 +665,14 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
     return desktopPhonon(problem ? null : phononPath, xerxesHome(), undefined, key, problem)
   }
   let phonon = makeSpeaker(), preview: typeof phonon | undefined, switching: typeof phonon | undefined
-  let voiceEpoch = 0
+  let voiceEpoch = 0, callSpeech = new AbortController()
   let backgroundCheck: ReturnType<typeof setInterval> | undefined
   let renderingSpeech = false
   let voiceCommands: ReturnType<typeof createArtemisSession> | undefined, voiceLook: AbortController | undefined
   const closeVoice = () => {
     voiceLook?.abort(); voiceCommands?.close(); voiceCommands = undefined
     clearInterval(backgroundCheck); wakeGate.release(id)
+    callSpeech.abort(); callSpeech = new AbortController()
     voiceEpoch++; callModels.cancel(id); phonon.close(); preview?.close(); switching?.close()
     if (voiceCall?.owner === id) {
       const { background } = voiceCall
@@ -1057,6 +1059,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         } finally { previewing.delete(id); preview = undefined }
       }
       if (action === 'call-prepare') {
+        if (!tinyAsr) return { error: NO_CALL_SPEECH }
         const epoch = voiceEpoch
         phonon.close(); phonon = makeSpeaker(speakerId(isRecord(value) ? value.speaker : null))
         const ready = await phonon.prepare()
@@ -1083,6 +1086,10 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         return phonon.read(value.id, value.text)
       }
       if (action === 'call-phonon-stop' && isRecord(value)) { switching?.close(); switching = undefined; phonon.cancel(value.id); return true }
+      if (action === 'call-transcribe') {
+        if (voiceCall?.owner !== id || !isRecord(value)) throw new Error('Voice call is unavailable')
+        return transcribeCallClip(tinyAsr, value.bytes, callSpeech.signal)
+      }
       if (action === 'call-synthesize') {
         if (renderingSpeech || !isRecord(value)) return null
         renderingSpeech = true
@@ -1413,6 +1420,11 @@ void app.whenReady().then(async () => {
   registerHubHealthIpc(ipcMain, hubHealth)
   hubHealth.onChange(state => { for (const c of workspaceWebContents()) c.send(HUB_HEALTH_STATE_EVENT, state) })
   void hubHealth.check()
+  // The Hub outlives the app, so after a computer restart or an app update it can be down or still the old version.
+  void packagedBuildId(process.resourcesPath, app.isPackaged)
+    .then(id => hubCockpit.keepLocalRunning(XERXES_VERSION, id))
+    .then(did => (did === 'unchanged' ? undefined : hubHealth.check()))
+    .catch(e => console.warn('Could not keep the local Hub running:', errorMessage(e)))
   app.on('browser-window-focus', () => { clearUnreadNotifications(); if (systemSuspendedOrLocked) return; hubHealth.recheckOnFocus(); void savedHostContexts.refresh(openContextRemotes()) })
   let asleep = false, locked = false
   const updatePower = () => {

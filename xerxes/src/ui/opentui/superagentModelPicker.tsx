@@ -134,7 +134,7 @@ export function SuperagentModelPicker(props: SuperagentModelPickerProps) {
     setSaving(false)
     if (ok) {
       const target = sortedMachines.find(m => m.id === machineId)
-      setSuperagentNotice(`XERXES model set to ${chosenModelId} (${profileName}${target ? ` @${target.label}` : ''}).`); onClose()
+      setSuperagentNotice(`Xerxes model set to ${chosenModelId} (${profileName}${target ? ` @${target.label}` : ''}).`); onClose()
     }
   }
   const commitEffort = async (nextEffort: string) => {
@@ -143,7 +143,7 @@ export function SuperagentModelPicker(props: SuperagentModelPickerProps) {
     setSaving(true)
     const ok = await saveSuperagentConfig({ machineId: saved.machineId, profile: saved.profile, model: saved.model, effort: nextEffort || null })
     setSaving(false)
-    if (ok) { setSuperagentNotice(`XERXES thinking effort set to ${nextEffort || 'default'}.`); onClose() }
+    if (ok) { setSuperagentNotice(`Xerxes thinking effort set to ${nextEffort || 'default'}.`); onClose() }
   }
 
   useKeyboard(event => {
@@ -192,9 +192,9 @@ export function SuperagentModelPicker(props: SuperagentModelPickerProps) {
     const saved = config.config
     return (
       <Box borderColor={t.ds.divider} borderSides={['top']} flexDirection="column" flexShrink={0} marginTop={1} paddingTop={1} width="100%">
-        <Text wrap="truncate-end"><Span bold color={t.ds.strong}>{'XERXES Thinking Effort'}</Span>{saved ? <Span color={t.ds.secondary}>{`  · ${saved.model} (${saved.profile})`}</Span> : null}</Text>
-        {!config.canEdit ? <Text color={t.ds.meta} wrap="wrap">{'Only the Hub owner can change XERXES effort.'}</Text> : null}
-        {!saved ? <Text color={t.color.warn} wrap="wrap">{'Choose XERXES’s model first with /model.'}</Text>
+        <Text wrap="truncate-end"><Span bold color={t.ds.strong}>{'Xerxes Thinking Effort'}</Span>{saved ? <Span color={t.ds.secondary}>{`  · ${saved.model} (${saved.profile})`}</Span> : null}</Text>
+        {!config.canEdit ? <Text color={t.ds.meta} wrap="wrap">{'Only the Hub owner can change Xerxes effort.'}</Text> : null}
+        {!saved ? <Text color={t.color.warn} wrap="wrap">{'Choose Xerxes’s model first with /model.'}</Text>
           : loading && effortChoices.length <= 1 ? <Text color={t.ds.meta}>{'Loading effort levels…'}</Text>
           : effortChoices.map((c, idx) => {
               const active = (saved.effort ?? '') === c.value
@@ -229,7 +229,7 @@ export function SuperagentModelPicker(props: SuperagentModelPickerProps) {
   return (
     <Box borderColor={t.ds.divider} borderSides={['top']} flexDirection="column" flexShrink={0} marginTop={1} paddingTop={1} width="100%">
       <Box flexDirection="row" flexShrink={0} justifyContent="space-between" width="100%">
-        <Text wrap="truncate-end"><Span bold color={t.ds.strong}>{'XERXES Model'}</Span>{activeMachine ? <Span color={t.ds.secondary}>{`  · ${activeMachine.label}${locality}`}</Span> : null}</Text>
+        <Text wrap="truncate-end"><Span bold color={t.ds.strong}>{'Xerxes Model'}</Span>{activeMachine ? <Span color={t.ds.secondary}>{`  · ${activeMachine.label}${locality}`}</Span> : null}</Text>
         <Text color={filter ? t.color.accent : t.ds.meta} wrap="truncate-end">{filter ? `> ${filter}▎` : 'type to filter models'}</Text>
       </Box>
       {sortedMachines.length > 1 ? (
@@ -242,7 +242,7 @@ export function SuperagentModelPicker(props: SuperagentModelPickerProps) {
           {hiddenMachines > 0 ? <Text color={t.ds.meta} wrap="truncate-end">{`+${hiddenMachines} more (Tab)`}</Text> : null}
         </Box>
       ) : null}
-      {!config.canEdit ? <Text color={t.ds.meta} wrap="wrap">{'Only the Hub owner can change XERXES’s model. Showing current options.'}</Text> : null}
+      {!config.canEdit ? <Text color={t.ds.meta} wrap="wrap">{'Only the Hub owner can change Xerxes’s model. Showing current options.'}</Text> : null}
       {[machines.error, config.options.error, config.saveError].filter(Boolean).map((err, i) => <Text color={t.color.error} key={i} wrap="wrap">{err}</Text>)}
       {machines.phase === 'ready' && !sortedMachines.length ? <Text color={t.color.warn} wrap="wrap">{'No machine is linked to this Hub yet. Link a machine with a running Xerxes daemon first.'}</Text> : twoPane ? (
         <Box flexDirection="row" flexShrink={0} marginTop={1} width="100%">

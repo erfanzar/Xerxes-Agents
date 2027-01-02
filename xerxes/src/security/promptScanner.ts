@@ -30,7 +30,7 @@ export const CREDENTIAL_REDACTION_RULES: readonly RedactionRule[] = Object.freez
   ['github_pat', /\bghp_[A-Za-z0-9]{20,}\b/g, REDACTED],
   ['github_fine_grained_pat', /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, REDACTED],
   ['slack_token', /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g, REDACTED],
-  ['google_api_key', /\bAIza[0-9A-Za-z_-]{35}\b/g, REDACTED],
+  ['google_api_key', /\b(?:AIza[0-9A-Za-z_-]{35}|AQ\.[0-9A-Za-z_-]{20,})/g, REDACTED],
   ['jwt_token', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, REDACTED],
   ['bearer_token', /(\bbearer\s+)([A-Za-z0-9._~+/:-]{16,}={0,2})/gi, `$1${REDACTED}`],
   ['credential_field', /((?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)["']?\s*[:=]\s*["']?)(?!process\.env|os\.environ|import\.meta)([A-Za-z0-9._~+/-]{16,}={0,2})/gi, `$1${REDACTED}`],

@@ -7,7 +7,8 @@ import type {
   AutopilotPerson, AutopilotRow, AutopilotView, EffortOption, MachineView, ModeOption, ModelChoice, ModelOption, PresenceChip, ProfileOption, SupervisorChoice, SupervisorConfigStatus, SupervisorConfigView,
   SupervisorOptions, TaskOptions, TaskSummary, WatchAnomaly, WatchAnomalyKind, WatchRow, WatchStats, WatchTests, WatchView, WorkspaceDiffLine, WorkspaceDiffLineKind, WorkspaceDiffResult, WorkspaceView,
 } from './hubTypes.js'
-import { isImageOmittedPlaceholder, todosOf, toolDetails, toolOutput, toolSummary, userInputOf, withoutTurnContext, type AcpStatus, type Block, type FoldInput } from './sessionFold.js'
+import { isImageOmittedPlaceholder, todosOf, toolDetails, toolOutput, toolSummary, userInputOf, type AcpStatus, type Block, type FoldInput } from './sessionFold.js'
+import { formatInternalWakeNotice, transcriptContent, userMessageKind } from './transcriptCore.js'
 import { NO_ACTIVITY, activityAfter, taskStatusOf, type AgentRow, type AgentStep, type TaskActivity, type TodoItem } from './taskTypes.js'
 import { arr, clip, compactObj, dedupeBy, isPlainObject, isoOr, isoOrNull, mapFiltered, nonNegNum, num, oneOf, oneOfOrUndefined, rec, str } from './wireSchema.js'
 
@@ -203,6 +204,14 @@ export interface HistoryPage {
   readonly todosCallId?: string
 }
 
+const isPlaceholderPart = (part: unknown): boolean => { const { text } = rec(part); return typeof text === 'string' && isImageOmittedPlaceholder(text) }
+
+/** The whole text of a stored message, without the stand-ins for its images. */
+const messageText = (content: unknown): string => typeof content === 'string' ? content : mapFiltered(content, part => {
+  const p = rec(part)
+  return p.type === 'text' && typeof p.text === 'string' && p.text !== '' && !isPlaceholderPart(p) ? p.text : undefined
+}).join('\n')
+
 export function parseHistoryPage(result: Readonly<Record<string, unknown>>): HistoryPage {
   const history = rec(result.history)
   if (!Array.isArray(history.actions)) throw new Error('The Hub did not return a history page. Try opening this task again.')
@@ -231,16 +240,14 @@ export function parseHistoryPage(result: Readonly<Record<string, unknown>>): His
       const message = rec(rawMessage)
       if (message.role === 'tool') { const id = str(message.tool_call_id); if (id) results.set(id, message); continue }
       const { text, images, imageUrls } = userInputOf(message.content)
-      const fullText = typeof message.content === 'string'
-        ? message.content
-        : mapFiltered(message.content, part => {
-            const p = rec(part)
-            return p.type === 'text' && typeof p.text === 'string' && !isImageOmittedPlaceholder(p.text) ? p.text : undefined
-          }).join('\n')
       if (message.role === 'user') {
-        blocks.push({ kind: 'user', ...identity(), text: withoutTurnContext(fullText), images, ...compactObj({ imageUrls: imageUrls.length > 0 ? imageUrls : undefined }), steer: false })
+        const content = Array.isArray(message.content) ? message.content.filter(part => !isPlaceholderPart(part)) : message.content
+        const shown = messageText(transcriptContent({ ...message, content })), kind = userMessageKind(message.origin, shown)
+        if (message.xerxes_compaction_summary === true) blocks.push({ kind: 'notice', ...identity(), text: 'Earlier messages were summarized', error: false })
+        else if (kind === 'note' && shown.trim()) blocks.push({ kind: 'notice', ...identity(), text: formatInternalWakeNotice(shown), error: false })
+        else if (kind === 'person' && (shown.trim() || images > 0)) blocks.push({ kind: 'user', ...identity(), text: shown, images, ...compactObj({ imageUrls: imageUrls.length > 0 ? imageUrls : undefined }), steer: false })
       } else if (message.role === 'assistant' && text) {
-        blocks.push({ kind: 'assistant', ...identity(), text: fullText, streaming: false })
+        blocks.push({ kind: 'assistant', ...identity(), text: messageText(message.content), streaming: false })
       }
       for (const rawCall of arr(message.tool_calls)) {
         const call = rec(rawCall)
@@ -357,6 +364,14 @@ export interface SupervisorConfirmation {
   readonly auto?: boolean
   readonly confirmedBy?: string
   readonly createdAt?: string
+  /** The whole request, when the summary may be shortened. */
+  readonly detail?: string
+  /** The whole request has not arrived yet, so it cannot be confirmed. */
+  readonly needsDetail?: true
+  /** Only Xerxes on the owner's computer can confirm this one. */
+  readonly localOnly?: true
+  /** The answer that did not go through, so trying again repeats it. */
+  readonly failedDecision?: 'confirm' | 'cancel'
 }
 
 export function parseSupervisorMessage(raw: unknown): SupervisorMessage | undefined {
@@ -366,7 +381,7 @@ export function parseSupervisorMessage(raw: unknown): SupervisorMessage | undefi
   const role = m.role === 'user' || m.role === 'system' ? m.role : 'xerxes'
   const actor = asActor(m.actor)
   return {
-    id, role, text: clip(role === 'system' && m.text.startsWith('XERXES stopped: it could not reach its model')
+    id, role, text: clip(role === 'system' && /^xerxes stopped: it could not reach its model/i.test(m.text)
       ? m.text.replace(/did not answer within Infinity seconds(?:; raise XERXES_HUB_MODEL_TIMEOUT_MS or choose a faster model)?/, 'timed out')
       : m.text, 8000),
     at: isoOr(m.at ?? m.occurred_at ?? m.created_at ?? m.createdAt, EPOCH_ISO),
@@ -419,7 +434,7 @@ export function parseConfirmation(raw: unknown): SupervisorConfirmation | undefi
   return {
     id,
     tool: str(c.tool) ?? str(c.action) ?? 'action',
-    summary: str(c.summary) ?? str(c.description) ?? 'XERXES proposes an action.',
+    summary: str(c.summary) ?? str(c.description) ?? 'Xerxes proposes an action.',
     targets: mapFiltered(c.targets, t => (typeof t === 'string' ? t : str(rec(t).label))),
     state: oneOf<ConfirmationState>(c.state, CONFIRMATION_STATES, 'pending'),
     ...compactObj({
@@ -429,6 +444,9 @@ export function parseConfirmation(raw: unknown): SupervisorConfirmation | undefi
       requestedBy: str(c.requested_by) ?? str(actor.requested_by),
       expiresAt: isoOr(c.expires_at, '') || undefined,
       message: str(c.message),
+      detail: typeof c.detail === 'string' && c.detail !== '' ? c.detail : undefined,
+      needsDetail: c.needs_detail === true ? (true as const) : undefined,
+      localOnly: c.local_only === true ? (true as const) : undefined,
     }),
   }
 }

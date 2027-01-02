@@ -170,7 +170,7 @@ test('unconfirmed spawn requests stay visible without fake agent controls', () =
 
 test('long commands use a collapsed compact summary without constructing output', () => {
   const html = renderToStaticMarkup(createElement(CommandActivity, { row: { id: 'command-1', kind: 'shell', title: 'env ' + 'LONG_VARIABLE=value '.repeat(80) + 'bun test', detail: '/repo', state: 'running' }, sessionKey: 'session', online: true }))
-  expectMarkupContainsAll(html, ['command-activity__preview', '>running<'])
+  expectMarkupContainsAll(html, ['command-activity__preview', '>Running<'])
   notContainsAll(html, ['Shell command', 'aria-label="Command output"', '<strong>env '])
 })
 

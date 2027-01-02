@@ -5,7 +5,8 @@ import type { AutopilotInput, SupervisorConfigInput, SupervisorOptionsInput } fr
 import { parseAutopilotView, parseConfirmation, parseRiskPreview, parseSupervisorMessage, parseSupervisorStep, parseWorkingSince, type SupervisorAttachment, type SupervisorConfirmation, type SupervisorMessage, type SupervisorStep } from '../../client/hubParsers.js'
 import { initialHubState, initialSupervisorConfig, withStep, type AutopilotState, type HubState } from '../../client/hubStore.js'
 import type { AutopilotRow, EffortOption, MachineView, ModelOption, ProfileOption, WorkspaceView } from '../../client/hubTypes.js'
-import { parseSuperagentControl, type SuperagentControlClient, type SuperagentControlPatch, type SuperagentControlSnapshot, type SuperagentControlView } from '../../client/superagentControl.js'
+import { CONTROL_METRICS, parseSuperagentControl, type ControlMetric, type SuperagentControlClient, type SuperagentControlPatch, type SuperagentControlSnapshot, type SuperagentControlView } from '../../client/superagentControl.js'
+import { createNeedsClient, type NeedsClient } from '../../client/needs.js'
 import { upsertById } from '../../client/superagentCore.js'
 import { compactObj, isPlainObject, mapFiltered, num as numOpt, trimStr } from '../../client/wireSchema.js'
 import { EMPTY_SUPERAGENT_TODOS, type SuperagentTodoList } from './SuperagentTodos.js'
@@ -46,7 +47,9 @@ export interface DesktopMemoryEntry {
 }
 export interface DesktopScheduleEntry {
   readonly id: string; readonly timezone?: string; readonly cron: string; readonly prompt: string
-  readonly enabled: boolean; readonly nextRunAt?: string
+  readonly enabled: boolean; readonly nextRunAt?: string; readonly lastError?: string
+  /** Repeated failed checks paused it, not a person. */
+  readonly autoPaused?: true
 }
 export interface DesktopJobEntry {
   readonly id: string; readonly title: string; readonly status: string; readonly workspaceLabel?: string
@@ -59,6 +62,8 @@ export interface VoiceEvent { readonly id: string; readonly sentence?: string; r
 export interface LocalSuperagentSnapshot {
   readonly liveVoice?: boolean
   readonly panelErrors: Readonly<Partial<Record<PanelName, string>>>
+  /** Folders of the projects on this computer, by project ID. */
+  readonly projectDirs: Readonly<Record<string, string>>
   readonly hub: HubState; readonly hostname: string; readonly dots: readonly DesktopDotEntry[]; readonly dotsLoading: boolean
   readonly activeDotId: string | null; readonly activeDot: DesktopDotEntry | null; readonly inbox: readonly DesktopInboxEntry[]
   readonly inboxLoading: boolean; readonly inboxUnread: number; readonly watches: readonly DesktopWatchEntry[]; readonly watchesLoading: boolean
@@ -69,6 +74,7 @@ export interface LocalSuperagentSnapshot {
 }
 export interface LocalSuperagentSession {
   readonly controlClient: SuperagentControlClient
+  readonly needsClient: NeedsClient
   subscribe(listener: () => void): () => void
   getSnapshot(): LocalSuperagentSnapshot
   open(dotId?: string | null): Promise<void>
@@ -87,11 +93,14 @@ export interface LocalSuperagentSession {
   generateBriefing(): Promise<void>
   loadWatches(): Promise<void>
   controlWatch(watchId: string, action: 'toggle' | 'remove' | 'check_now', enabled?: boolean): Promise<void>
+  controlSchedule(scheduleId: string, action: 'toggle' | 'remove', enabled?: boolean): Promise<void>
   loadJobs(): Promise<void>
   dispose(): void
 }
 
 const LOCAL_MACHINE_ID = 'local'
+/** Any other project ID belongs to a linked computer. */
+const LOCAL_PROJECT_ID = /^(?:local|ws-[0-9a-f]{12})$/
 const DEFAULT_EFFORTS: readonly EffortOption[] = [
   { effort: 'low', label: 'Low' }, { effort: 'medium', label: 'Medium' }, { effort: 'high', label: 'High' }, { effort: 'xhigh', label: 'Extra high' },
 ]
@@ -137,7 +146,7 @@ function parseInboxItem(raw: unknown): DesktopInboxEntry | undefined {
   const sourceKind = raw.source_kind === 'dot' || raw.source_kind === 'watch' ? raw.source_kind : 'main'
   return {
     id, sourceKind, title, body: typeof raw.body === 'string' ? raw.body : '',
-    sourceName: trimStr(raw.source_name ?? raw.sourceName ?? raw.dot_name ?? raw.dotName) ?? (sourceKind === 'main' ? 'XERXES' : sourceKind),
+    sourceName: trimStr(raw.source_name ?? raw.sourceName ?? raw.dot_name ?? raw.dotName) ?? (sourceKind === 'main' ? 'Xerxes' : sourceKind),
     kind: raw.kind === 'briefing' || raw.kind === 'alert' || raw.kind === 'decision' || raw.kind === 'error' ? raw.kind : 'finding',
     priority: raw.priority === 'low' || raw.priority === 'high' || raw.priority === 'urgent' ? raw.priority : 'normal',
     read: raw.read === true || (raw.read_at !== undefined && raw.read_at !== null),
@@ -184,7 +193,8 @@ function parseSchedule(raw: unknown): DesktopScheduleEntry | undefined {
     id, cron: trimStr(raw.cron_expr ?? raw.cron ?? raw.expression) ?? '',
     prompt: trimStr(raw.prompt ?? raw.name ?? raw.label ?? raw.reason) ?? '',
     enabled: raw.enabled !== false && raw.paused !== true,
-    ...compactObj({ timezone: trimStr(raw.timezone), nextRunAt: isoTime(raw.next_run_at ?? raw.nextRunAt) }),
+    ...compactObj({ timezone: trimStr(raw.timezone), nextRunAt: isoTime(raw.next_run_at ?? raw.nextRunAt), lastError: trimStr(raw.last_error) }),
+    ...(raw.auto_paused === true ? { autoPaused: true as const } : {}),
   }
 }
 
@@ -234,15 +244,24 @@ function localAutopilot(raw: Record<string, unknown>): AutopilotState {
 
 function parseControlSnapshot(raw: unknown): SuperagentControlSnapshot {
   if (isPlainObject(raw) && isPlainObject(raw.control) && isPlainObject(raw.usage)) return parseSuperagentControl(raw)
-  const src = isPlainObject(raw) ? raw : {}, usage = isPlainObject(src.usage) ? src.usage : {}
+  const src = isPlainObject(raw) ? raw : {}, usage = isPlainObject(src.usage) ? src.usage : {}, saved = isPlainObject(src.limits) ? src.limits : {}
+  const limits: Partial<Record<ControlMetric, number>> = {}
+  for (const key of CONTROL_METRICS) { const value = saved[key]; if (typeof value === 'number') limits[key] = value }
   return {
-    revision: num(src.revision), paused: src.paused === true, killed: src.killed === true, limits: {},
+    revision: num(src.revision), paused: src.paused === true, killed: src.killed === true, limits,
     usage: {
       actions: num(usage.actions), wakes: num(usage.wakes), modelCalls: num(usage.modelCalls ?? usage.model_calls),
       tokens: typeof usage.tokens === 'number' ? usage.tokens : null, usd: typeof usage.usd === 'number' ? usage.usd : null,
     },
   }
 }
+
+/** Folders of the projects on this computer, from the `workspaces` of `superagent.open`. */
+const localProjectDirs = (raw: unknown): Record<string, string> => Object.fromEntries((Array.isArray(raw) ? raw : []).flatMap((item: unknown) => {
+  if (!isPlainObject(item)) return []
+  const id = trimStr(item.id), dir = trimStr(item.project_dir)
+  return id && dir && LOCAL_PROJECT_ID.test(id) ? [[id, dir] as const] : []
+}))
 
 // A snapshot can arrive after newer events. Only carry forward entries touched
 // during this request, so that a refresh can still drop obsolete history.
@@ -268,7 +287,7 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
       autopilot: { phase: 'ready', canEdit: true, rows: [], unsupported: false },
       watch: { phase: 'ready', canEdit: true, rows: [], unsupported: true },
     },
-    hostname: 'This Mac', panelErrors: {}, dots: [], dotsLoading: false, activeDotId: null, activeDot: null,
+    hostname: 'This Mac', projectDirs: {}, panelErrors: {}, dots: [], dotsLoading: false, activeDotId: null, activeDot: null,
     inbox: [], inboxLoading: false, inboxUnread: 0, watches: [], watchesLoading: false,
     memory: [], schedules: [], jobs: [], jobsLoading: false,
     todos: EMPTY_SUPERAGENT_TODOS,
@@ -297,25 +316,47 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
       } catch (e) { if (!disposed) publishControl({ phase: 'error', error: errText(e, 'Unable to read controls') }) }
     },
     async save(patch: SuperagentControlPatch) {
-      if (disposed) return false
-      const keep = controlView.data === undefined ? {} : { data: controlView.data }
-      if (typeof patch.paused !== 'boolean') {
-        publishControl({ phase: 'error', ...keep, error: 'Local Superagent currently supports pausing and resuming directly.' })
-        return false
-      }
-      publishControl({ phase: 'saving', ...keep })
+      const { data } = controlView
+      if (disposed || data === undefined) return false
+      publishControl({ phase: 'saving', data })
       try {
-        const res = await bridge.call('superagent.control', { paused: patch.paused })
+        const res = await bridge.call('superagent.safety', { ...patch, revision: data.revision })
         if (disposed) return false
-        publishControl({ phase: 'ready', data: parseControlSnapshot(isPlainObject(res) ? res.control ?? res : res) })
+        if (!isPlainObject(res) || res.ok !== true || !isPlainObject(res.control)) throw new Error((isPlainObject(res) && trimStr(res.error)) || 'The change was not confirmed')
+        publishControl({ phase: 'ready', data: parseControlSnapshot(res.control) })
         return true
       } catch (e) {
-        if (!disposed) publishControl({ phase: 'error', ...keep, error: errText(e, 'Unable to update controls') })
+        if (!disposed) publishControl({ phase: 'error', data, error: errText(e, 'Unable to update controls') })
         return false
       }
     },
     dispose: () => { controlListeners.clear() },
   }
+
+  const needsClient = createNeedsClient({
+    allowed: () => !disposed,
+    request: change => bridge.call('superagent.needs', change === undefined ? {} : { ...change }),
+    isUnsupported: e => e instanceof Error && e.message.startsWith('Unknown method'),
+  })
+
+  const lookedUp = new Set<string>()
+  /** A project added while this page is open is not in what `open` returned, so its folder is looked up once. */
+  const findNewProjects = async (): Promise<void> => {
+    if (disposed || snapshot.hub.supervisor.phase !== 'ready') return
+    const unknown = needsClient.getSnapshot().items.flatMap(({ taskId, workspaceId: id }) =>
+      taskId !== undefined && id !== undefined && LOCAL_PROJECT_ID.test(id) && snapshot.projectDirs[id] === undefined && !lookedUp.has(id) ? [id] : [])
+    if (unknown.length === 0) return
+    for (const id of unknown) lookedUp.add(id)
+    try {
+      const raw = await bridge.call('superagent.open', {})
+      if (!isPlainObject(raw) || raw.ok !== true) throw new Error('The projects could not be read')
+      update(p => ({ ...p, projectDirs: localProjectDirs(raw.workspaces) }))
+    } catch {
+      // The row says that this window cannot open the task. The next read of the list tries again.
+      for (const id of unknown) lookedUp.delete(id)
+    }
+  }
+  needsClient.subscribe(() => { void findNewProjects() })
 
   let activityRevision = 0, openRevision = 0, turnRevision = 0
   const loadRunPreview = async (card: SupervisorConfirmation): Promise<void> => {
@@ -359,6 +400,9 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
         void loadRunPreview(c)
       }
     }
+    else if (kind === 'needs') void needsClient.load()
+    // Paused, stopped or limited from the phone or another window.
+    else if (kind === 'control') publishControl({ phase: 'ready', data: parseControlSnapshot(p.control) })
     else if (kind === 'config') patchCfg((c, prev) => ({ ...parseLocalConfig(p.config, prev.hostname), options: c.options }))
     else if (kind === 'autopilot') {
       // Autopilot can expire, or change in another window, while this page is open.
@@ -405,7 +449,7 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
       const dots = before.dots === snapshot.dots ? mapFiltered(raw.dots, parseDot) : snapshot.dots
       const activeDot = parseDot(raw.active_dot) ?? (targetDotId ? dots.find(d => d.id === targetDotId) ?? null : null)
       if ((activeDot?.id ?? null) !== targetDotId) throw new Error('The requested Satrap is unavailable. Choose another conversation.')
-      const workspaces: Record<string, WorkspaceView> = {}, workspaceIds: string[] = []
+      const workspaces: Record<string, WorkspaceView> = {}, workspaceIds: string[] = [], projectDirs = localProjectDirs(raw.workspaces)
       if (Array.isArray(raw.workspaces)) {
         for (const item of raw.workspaces) {
           if (!isPlainObject(item)) continue
@@ -420,7 +464,7 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
       const working = opening === activityRevision ? raw.working === true : snapshot.hub.supervisor.busy
       const workingSince = opening === activityRevision ? parseWorkingSince(working, raw.working_since) : snapshot.hub.supervisor.workingSince ?? null
       update(p => ({
-        ...p, hostname, dots, activeDot, liveVoice: raw.live_voice === true, inboxUnread: p.inbox === before.inbox ? num(raw.inbox_unread) : p.inboxUnread,
+        ...p, hostname, projectDirs, dots, activeDot, liveVoice: raw.live_voice === true, inboxUnread: p.inbox === before.inbox ? num(raw.inbox_unread) : p.inboxUnread,
         todos: (() => { const opened = parseSuperagentTodos(raw.todos) ?? EMPTY_SUPERAGENT_TODOS; return p.todos.revision > opened.revision ? p.todos : opened })(),
         hub: {
           ...p.hub, connection: { state: 'live' }, selfUserId: 'local-owner',
@@ -575,7 +619,7 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
   }
 
   return {
-    controlClient,
+    controlClient, needsClient,
     subscribe: l => { listeners.add(l); return () => { listeners.delete(l) } },
     getSnapshot: () => snapshot,
     open,
@@ -651,10 +695,16 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
       checked(await bridge.call('superagent.control', { watch: { id: watchId, action, ...(enabled === undefined ? {} : { enabled }) } }))
       if (!disposed) await refreshWatches()
     }),
+    controlSchedule: (id, action, enabled) => runPanel('watches', async () => {
+      const res = checked(await bridge.call('superagent.control', { schedule: { id, action, ...(enabled === undefined ? {} : { enabled }) } }))
+      // A runtime older than this app ignores the request and still answers ok.
+      if (!isPlainObject(res.schedule)) throw new Error('The schedule was not changed. Restart Xerxes to finish updating, then try again.')
+      if (!disposed) await refreshWatches()
+    }),
     loadJobs: () => runPanel('jobs', async () => {
       const jobs = mapFiltered(await list('jobs'), parseJob)
       update(p => ({ ...p, jobs }))
     }),
-    dispose() { disposed = true; unsubEvents(); voiceListeners.clear(); listeners.clear(); controlClient.dispose() },
+    dispose() { disposed = true; unsubEvents(); voiceListeners.clear(); listeners.clear(); controlClient.dispose(); needsClient.dispose() },
   }
 }

@@ -6,7 +6,7 @@ import type { WatchAnomalyKind, WatchRow, WatchStats } from './hubTypes.js'
 
 /** Shared Watch wording, interval presets, and fact formatters for Desktop and Mobile. Browser-safe. */
 
-export const WATCH_EXPLANATION = 'The Hub reads every step of a watched run at no model cost. XERXES wakes only when something looks wrong (a loop, a stall, repeated test failures, an error burst, a full context or a blocked goal), or at the review interval you pick.'
+export const WATCH_EXPLANATION = 'The Hub reads every step of a watched run at no model cost. Xerxes wakes only when something looks wrong (a loop, a stall, repeated test failures, an error burst, a full context or a blocked goal), or at the review interval you pick.'
 export const WATCH_STRIP_NOTE = 'Read live from every step of the run, at no model cost.'
 export const WATCH_READ_ONLY_NOTE = 'Only the Hub owner can change Watch. This is how it is set now.'
 export const WATCH_EMPTY_NOTE = 'No task is being watched. Pick a task below to start.'

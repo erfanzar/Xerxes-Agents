@@ -156,7 +156,7 @@ export function SuperagentAgentsPanel({ error, dots, activeDotId, loading, now, 
 
 const inboxGroups = ['Needs review', 'New updates', 'Already read'] as const, inboxFilters = ['All', 'Unread', 'Needs review'] as const
 export const inboxGroup = (i: DesktopInboxEntry): typeof inboxGroups[number] => i.read ? 'Already read' : (['error', 'alert', 'decision'].includes(i.kind) || ['high', 'urgent'].includes(i.priority) ? 'Needs review' : 'New updates')
-/** Older runtimes sign the main thread's reports as "superagent" or "XERXES". */
+/** Older runtimes sign the main thread's reports as "superagent" or "Xerxes". */
 export const inboxSource = (i: DesktopInboxEntry): string => /^(?:superagent|xerxes)$/i.test(i.sourceName) ? 'Superagent' : i.sourceName
 /** The first line of prose, without its Markdown marks. */
 const inboxPreview = (body: string): string => (body.split('\n').find(l => l.trim() && !/^\s*#/.test(l)) ?? '').replace(/[*_`>]+/g, '').trim().slice(0, 200)
@@ -197,12 +197,16 @@ export function SuperagentInboxPanel({ error, items, unreadCount, loading, now, 
 
 const watchDetail = (w: DesktopWatchEntry): string => !w.enabled ? 'Paused' : w.lastError ? 'Last check failed' : w.kind === 'webhook' ? 'When notified' : `Every ${elapsedOf(w.cadenceSeconds)}`
 
-export function SuperagentWatchesPanel({ error, watches, memory, schedules, loading, now, openId, onControlWatch, onRefresh, onDraft }: Panel & {
+const scheduleDetail = (s: DesktopScheduleEntry): string => s.autoPaused ? 'Paused after repeated failures' : !s.enabled ? 'Paused' : s.lastError ? 'Last check failed' : cronInEnglish(s.cron)
+
+export function SuperagentWatchesPanel({ error, watches, memory, schedules, loading, now, openId, onControlWatch, onControlSchedule, onRefresh, onDraft }: Panel & {
   watches: readonly DesktopWatchEntry[]; memory: readonly DesktopMemoryEntry[]; schedules: readonly DesktopScheduleEntry[]
   onControlWatch(watchId: string, action: 'toggle' | 'remove' | 'check_now', enabled?: boolean): void; onDraft?: Draft
+  onControlSchedule(scheduleId: string, action: 'toggle' | 'remove', enabled?: boolean): void
 }): ReactElement {
   const { editing, setEditing, text: target, setText: setTarget, schedule: freq, setSchedule: setFreq, clear } = useSetupDraft('watch')
   const [query, setQuery] = useState(''), [removing, setRemoving] = useState<DesktopWatchEntry | null>(null)
+  const [removingSchedule, setRemovingSchedule] = useState<DesktopScheduleEntry | null>(null)
   const id = useId(), field = useRef<HTMLInputElement>(null)
   const matching = memory.filter(i => [i.key, i.value, i.kind, i.scope].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   const intro = Boolean(onDraft) && !watches.length && !schedules.length && !memory.length
@@ -211,6 +215,11 @@ export function SuperagentWatchesPanel({ error, watches, memory, schedules, load
       {removing && (
         <ActionDialog title={`Remove ${removing.name}?`} confirmLabel="Remove" destructive onCancel={() => setRemoving(null)} onConfirm={() => { setRemoving(null); onControlWatch(removing.id, 'remove') }}>
           <p>Superagent stops checking this source and deletes its check history. Reports already in your inbox stay there.</p>
+        </ActionDialog>
+      )}
+      {removingSchedule && (
+        <ActionDialog title={`Remove ${removingSchedule.prompt || 'this schedule'}?`} confirmLabel="Remove" destructive onCancel={() => setRemovingSchedule(null)} onConfirm={() => { setRemovingSchedule(null); onControlSchedule(removingSchedule.id, 'remove') }}>
+          <p>Superagent stops running this check. Messages it already sent stay in your chat.</p>
         </ActionDialog>
       )}
       <PanelHeader title="Watches & memory" description="Sources Superagent follows for you, and what it remembers" intro={intro} loading={loading} onRefresh={onRefresh}>
@@ -238,8 +247,13 @@ export function SuperagentWatchesPanel({ error, watches, memory, schedules, load
           </LedgerRow>
         ))}</Lane>}
         {!!schedules.length && <Lane title="Scheduled">{schedules.map(s => (
-          <LedgerRow key={s.id} open={s.id === openId} tone={s.enabled ? 'done' : 'off'} title={s.prompt || 'Scheduled check'} detail={s.enabled ? cronInEnglish(s.cron) : 'Paused'} time={s.enabled && s.nextRunAt ? upcoming(Date.parse(s.nextRunAt), now) : ''}>
+          <LedgerRow key={s.id} open={s.id === openId} tone={s.autoPaused || (s.enabled && s.lastError) ? 'failed' : s.enabled ? 'done' : 'off'} title={s.prompt || 'Scheduled check'} detail={scheduleDetail(s)} time={s.enabled && s.nextRunAt ? upcoming(Date.parse(s.nextRunAt), now) : ''}>
+            {s.lastError && <p className="studio-error">{s.lastError}</p>}
             <Facts items={[['Repeats', cronInEnglish(s.cron)], ['Time zone', s.timezone], ['Next run', s.enabled && s.nextRunAt ? exactTime(s.nextRunAt) : undefined]]} />
+            <Actions>
+              <button type="button" className="btn" disabled={loading} onClick={() => onControlSchedule(s.id, 'toggle', !s.enabled)}>{s.enabled ? 'Pause' : 'Resume'}</button>
+              <button type="button" className="btn" disabled={loading} onClick={() => setRemovingSchedule(s)}>Remove…</button>
+            </Actions>
           </LedgerRow>
         ))}</Lane>}
         <Lane title="Memory">

@@ -3,7 +3,7 @@
 
 /** Shared read-only guide; describes entry points, not live connection health. */
 export const FEATURES_GUIDE = [
-  'EXPLORE XERXES',
+  'Explore Xerxes',
   'Close this guide, then type a command to get started.',
   '',
   'DELEGATE WORK',

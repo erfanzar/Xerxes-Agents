@@ -50,7 +50,7 @@ export function createPushToTalk(options: PushToTalkOptions): VoiceControl {
     if (!supportsPushToTalk(capabilities)) throw new Error('Voice is not available on this Hub.')
     if (current !== undefined) throw new Error('A recording is already in progress.')
     const conversation = options.conversationId()
-    if (conversation === undefined) throw new Error('Open the XERXES tab first, then talk.')
+    if (conversation === undefined) throw new Error('Open the Xerxes chat first, then talk.')
     const format = chooseRecorderFormat(m => mic.isTypeSupported(m))
     if (format === undefined || (format.codec !== 'webm-opus' && format.codec !== 'ogg-opus' && format.codec !== 'mp4-aac')) {
       const error = new MicrophoneError('format', 'This browser cannot record in a format the Hub accepts. Type instead.')

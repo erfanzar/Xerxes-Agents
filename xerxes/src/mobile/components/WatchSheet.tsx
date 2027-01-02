@@ -1,165 +1,153 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { useEffect, useState, type ReactElement } from 'react'
+import { useState, type ReactElement } from 'react'
 
 import {
   AUTOPILOT_EXPIRY_LAPSED_NOTE, autopilotExpiresAt, autopilotExpiryOptions, defaultAutopilotExpiry, effectiveExpiryChoice, isExpiryLapsed,
   type AutopilotExpiryChoice,
 } from '../../client/autopilot.js'
-import { inboxTasks, watchKey } from '../../client/hubStore.js'
-import type { WatchRow } from '../../client/hubTypes.js'
+import { inboxTasks, watchKey, workspaceAvailable } from '../../client/hubStore.js'
+import type { TaskSummary, WatchRow } from '../../client/hubTypes.js'
 import {
-  WATCH_EXPLANATION, WATCH_NO_TASKS_NOTE, WATCH_READ_ONLY_NOTE, WATCH_STRIP_NOTE, activityAgo, anomalyLabel, reviewMinutesOf, reviewText, reviewValueOf,
+  WATCH_EXPLANATION, WATCH_NO_TASKS_NOTE, WATCH_READ_ONLY_NOTE, activityAgo, anomalyLabel, reviewMinutesOf, reviewText, reviewValueOf,
   watchCardRows, watchFacts, watchReviewOptions, watchStateText,
 } from '../../client/watch.js'
 import { useHubState, useNow, useServices } from '../context.js'
+import { placeLabel, untilText } from '../viewModel.js'
+import { Glyph } from './Glyph.js'
 import { ErrorBanner, SelectField, Sheet } from './Sheet.js'
 
-const fmtTime = (iso: string): ReactElement => <time dateTime={iso}>{new Date(iso).toLocaleString()}</time>
+/** Older tasks offered behind "Choose another task". */
+const OTHER_LIMIT = 30
 
-export function WatchCard({ row, now }: { row: WatchRow; now: number }): ReactElement {
+const healthText = (row: WatchRow, now: number): string => {
+  if (!row.active) return watchStateText(row)
+  if (row.stats === null) return 'Waiting for the first step'
+  const problem = row.stats.anomalies[0]
+  if (problem !== undefined) return anomalyLabel(problem.kind)
+  return row.stats.lastActivityAt === null ? 'No activity yet' : `Active ${activityAgo(row.stats.lastActivityAt, now)}`
+}
+
+function WatchStatsView({ row, now }: { readonly row: WatchRow; readonly now: number }): ReactElement {
   const { stats } = row
-  const anomalies = stats?.anomalies ?? []
-  return (
-    <li className={`card${anomalies.length > 0 ? ' card-attention' : ''}`} aria-label={`Watching ${row.title}`} data-task={row.taskId}>
-      <h3 className="card-title">{row.title}</h3>
-      <p className="block-meta">{row.workspaceLabel} · {watchStateText(row)}</p>
-      {stats === null ? <p className="block-meta">Waiting for the first step of the run…</p> : (
-        <>
-          <p className="block-meta">{stats.status} · last activity {stats.lastActivityAt === null ? activityAgo(null, now) : <time dateTime={stats.lastActivityAt}>{activityAgo(stats.lastActivityAt, now)}</time>}</p>
-          {stats.summaryLine === '' ? null : <p className="block-text">{stats.summaryLine}</p>}
-          <ul className="chips" aria-label="Counters">{watchFacts(stats).map(f => <li key={f.key} className={`chip${f.tone === 'bad' ? ' chip-bad' : ''}`}>{f.text}</li>)}</ul>
-          {stats.tests.last === 'fail' && stats.tests.lastFailing.length > 0 ? <p className="field-error">Failing: {stats.tests.lastFailing.join(', ')}</p> : null}
-          {anomalies.length === 0 ? null : <ul className="chips" aria-label="Problems found">{anomalies.map(a => <li key={a.kind} className="chip chip-anomaly" data-kind={a.kind}><strong>{anomalyLabel(a.kind)}</strong>{a.detail === '' ? '' : ` ${a.detail}`}</li>)}</ul>}
-        </>
-      )}
-      <p className="block-meta">{reviewText(row.reviewIntervalMinutes)}{row.expiresAt === null ? '' : <> · until {fmtTime(row.expiresAt)}</>}</p>
-    </li>
-  )
-}
-
-export function WatchCards(): ReactElement | null {
-  const { watch } = useHubState()
-  const now = useNow(1_000)
-  const cards = watch.unsupported ? [] : watchCardRows(watch.rows)
-  if (cards.length === 0) return null
-  return (
-    <section aria-label="Watching">
-      <h2 className="section-title">Watching</h2>
-      <p className="block-meta">{WATCH_STRIP_NOTE}</p>
-      <ul className="cards">{cards.map(row => <WatchCard key={watchKey(row.workspaceId, row.taskId)} row={row} now={now} />)}</ul>
-    </section>
-  )
-}
-
-function WatchSelects({ review, onReview, expiry, onExpiry, current, nowMs }: {
-  review: string; onReview: (v: string) => void; expiry: AutopilotExpiryChoice; onExpiry: (v: AutopilotExpiryChoice) => void
-  current: Pick<WatchRow, 'expiresAt' | 'reviewIntervalMinutes'>; nowMs: number
-}): ReactElement {
+  if (stats === null) return <p className="hint">Waiting for the first step of the run…</p>
   return (
     <>
-      <SelectField label="XERXES reviews the run" value={review} onChange={onReview}>
-        {watchReviewOptions(current.reviewIntervalMinutes).map(o => <option key={o.value} value={o.value}>{o.label === 'Off' ? 'Off' : `Every ${o.label}`}</option>)}
-      </SelectField>
-      <SelectField label="Stop watching automatically" value={effectiveExpiryChoice(expiry, current, nowMs)} onChange={v => onExpiry(v as AutopilotExpiryChoice)}>
-        {autopilotExpiryOptions(current, nowMs).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </SelectField>
+      {stats.anomalies.length === 0 ? null : <ul className="chips" aria-label="Problems found">{stats.anomalies.map(a => <li key={a.kind} className="chip chip-anomaly" data-kind={a.kind}><strong>{anomalyLabel(a.kind)}</strong>{a.detail === '' ? '' : ` ${a.detail}`}</li>)}</ul>}
+      <p className="hint">{stats.status} · last activity {activityAgo(stats.lastActivityAt, now)}</p>
+      {stats.summaryLine === '' ? null : <p className="block-text">{stats.summaryLine}</p>}
+      <ul className="chips" aria-label="Counters">{watchFacts(stats).map(f => <li key={f.key} className={`chip${f.tone === 'bad' ? ' chip-bad' : ''}`}>{f.text}</li>)}</ul>
+      {stats.tests.last === 'fail' && stats.tests.lastFailing.length > 0 ? <p className="field-error">Failing: {stats.tests.lastFailing.join(', ')}</p> : null}
     </>
   )
 }
 
-function EditableRow({ row }: { row: WatchRow }): ReactElement {
-  const { connection, watch } = useHubState()
+/** One watched task: how it is doing, then how it is watched. */
+export function WatchEditor({ row, onClose }: { readonly row: WatchRow; readonly onClose: () => void }): ReactElement {
+  const state = useHubState(), now = useNow(1_000), { connection, watch } = state
   const { controller } = useServices()
   const [review, setReview] = useState(() => reviewValueOf(row.reviewIntervalMinutes))
   const [expiry, setExpiry] = useState<AutopilotExpiryChoice>(() => defaultAutopilotExpiry(row, Date.now()))
+  const [failed, setFailed] = useState(false)
   const live = connection.state === 'live', saving = watch.savingKey === watchKey(row.workspaceId, row.taskId), nowMs = Date.now()
-  const choice = effectiveExpiryChoice(expiry, row, nowMs)
-  const save = async (): Promise<void> => {
+  const choice = effectiveExpiryChoice(expiry, row, nowMs), lapsed = isExpiryLapsed(row.expiresAt, nowMs)
+  const send = async (input: Parameters<typeof controller.setWatch>[0]): Promise<void> => {
     if (!live || saving) return
+    setFailed(false)
+    if (await controller.setWatch(input)) onClose(); else setFailed(true)
+  }
+  const save = (): void => {
     const minutes = reviewMinutesOf(review), expiresAt = autopilotExpiresAt(choice, Date.now())
-    if (await controller.setWatch({ workspaceId: row.workspaceId, taskId: row.taskId, enabled: true, ...(minutes === row.reviewIntervalMinutes ? {} : { reviewIntervalMinutes: minutes }), ...(expiresAt === undefined ? {} : { expiresAt }) }))
-      setExpiry(defaultAutopilotExpiry({ expiresAt: expiresAt === undefined ? row.expiresAt : expiresAt }, Date.now()))
+    void send({ workspaceId: row.workspaceId, taskId: row.taskId, enabled: true, ...(minutes === row.reviewIntervalMinutes ? {} : { reviewIntervalMinutes: minutes }), ...(expiresAt === undefined ? {} : { expiresAt }) })
   }
   return (
-    <li className="card" aria-label={`Watch for ${row.title}`}>
-      <form className="model-form" onSubmit={e => { e.preventDefault(); void save() }}>
-        <h3 className="card-title">{row.title} · {watchStateText(row)}</h3>
-        <p className="block-meta">{row.workspaceLabel}</p>
-        <WatchSelects review={review} onReview={setReview} expiry={expiry} onExpiry={setExpiry} current={row} nowMs={nowMs} />
-        {row.expiresAt === null ? null : isExpiryLapsed(row.expiresAt, nowMs) ? <p role="status" className="block-meta">{AUTOPILOT_EXPIRY_LAPSED_NOTE}</p> : <p className="block-meta">Currently until {fmtTime(row.expiresAt)}.</p>}
-        <div className="composer-row">
-          <button type="submit" className="btn btn-primary" disabled={!live || saving}>{saving ? 'Saving…' : 'Save'}</button>
-          <button type="button" className="btn" disabled={!live || saving} onClick={() => { void controller.setWatch({ workspaceId: row.workspaceId, taskId: row.taskId, enabled: false }) }}>Stop watching</button>
-        </div>
-      </form>
-    </li>
+    <Sheet title={row.title} onClose={onClose}>
+      <p className="hint">{placeLabel(state, row.workspaceId, row.workspaceLabel)} · {watchStateText(row)}{row.expiresAt === null || lapsed ? '' : ` ${untilText(row.expiresAt, now)}`}</p>
+      <WatchStatsView row={row} now={now} />
+      {!watch.canEdit ? <p className="hint">{reviewText(row.reviewIntervalMinutes)}{row.enabledBy === null ? '' : ` · Turned on by ${row.enabledBy.name}.`}</p> : (
+        <form className="sheet-form" onSubmit={e => { e.preventDefault(); save() }}>
+          <SelectField label="Xerxes also reviews the run" value={review} onChange={setReview}>
+            {watchReviewOptions(row.reviewIntervalMinutes).map(o => <option key={o.value} value={o.value}>{o.label === 'Off' ? 'Only when something looks wrong' : `Every ${o.label}`}</option>)}
+          </SelectField>
+          <SelectField label="Ends" value={choice} onChange={v => setExpiry(v as AutopilotExpiryChoice)}>
+            {autopilotExpiryOptions(row, nowMs).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </SelectField>
+          {lapsed ? <p role="status" className="hint">{AUTOPILOT_EXPIRY_LAPSED_NOTE}</p> : null}
+          {failed ? <p role="alert" className="field-error">{watch.saveError ?? 'That was not saved. Try again.'}</p> : null}
+          {live ? null : <p className="hint">Saving needs a live connection.</p>}
+          <div className="actions">
+            <button type="button" className="btn" disabled={!live || saving} onClick={() => { void send({ workspaceId: row.workspaceId, taskId: row.taskId, enabled: false }) }}>Stop watching</button>
+            <button type="submit" className="btn btn-primary" disabled={!live || saving}>{saving ? 'Saving…' : 'Save'}</button>
+          </div>
+        </form>
+      )}
+    </Sheet>
   )
 }
 
-function StartWatch({ watched }: { watched: ReadonlySet<string> }): ReactElement {
-  const state = useHubState()
-  const { controller } = useServices()
-  const [picked, setPicked] = useState('')
-  const [review, setReview] = useState('off')
-  const [expiry, setExpiry] = useState<AutopilotExpiryChoice>('none')
-  const candidates = inboxTasks(state).filter(t => !watched.has(watchKey(t.workspaceId, t.id))).slice(0, 100)
-  const task = candidates.find(c => watchKey(c.workspaceId, c.id) === picked)
-  const live = state.connection.state === 'live', saving = state.watch.savingKey !== undefined && !watched.has(state.watch.savingKey)
-  if (candidates.length === 0) return <p role="status" className="block-meta">{WATCH_NO_TASKS_NOTE}</p>
+function Candidate({ task }: { readonly task: TaskSummary }): ReactElement {
+  const state = useHubState(), { controller } = useServices()
+  const [failed, setFailed] = useState(false)
+  const live = state.connection.state === 'live', saving = state.watch.savingKey === watchKey(task.workspaceId, task.id)
   const start = async (): Promise<void> => {
-    if (task === undefined || !live || saving) return
-    const expiresAt = autopilotExpiresAt(expiry, Date.now())
-    if (await controller.setWatch({ workspaceId: task.workspaceId, taskId: task.id, enabled: true, reviewIntervalMinutes: reviewMinutesOf(review), ...(expiresAt === undefined ? {} : { expiresAt }) })) setPicked('')
+    setFailed(false)
+    if (!await controller.setWatch({ workspaceId: task.workspaceId, taskId: task.id, enabled: true, reviewIntervalMinutes: null })) setFailed(true)
   }
   return (
-    <form className="model-form card" aria-label="Watch another task" onSubmit={e => { e.preventDefault(); void start() }}>
-      <SelectField label="Task to watch" value={picked} onChange={setPicked}>
-        <option value="">Choose a task…</option>
-        {candidates.map(c => <option key={watchKey(c.workspaceId, c.id)} value={watchKey(c.workspaceId, c.id)}>{c.title} — {state.workspaces[c.workspaceId]?.label ?? c.workspaceId}</option>)}
-      </SelectField>
-      <WatchSelects review={review} onReview={setReview} expiry={expiry} onExpiry={setExpiry} current={{ expiresAt: null, reviewIntervalMinutes: null }} nowMs={Date.now()} />
-      <div className="composer-row"><button type="submit" className="btn btn-primary" disabled={!live || saving || task === undefined}>{saving ? 'Saving…' : 'Start watching'}</button></div>
-    </form>
+    <li>
+      <div className="row">
+        <span className="row-text"><span className="row-title">{task.title}</span><span className="row-sub">{saving ? 'Starting…' : placeLabel(state, task.workspaceId)}</span></span>
+        <button type="button" className="ap-switch" role="switch" aria-checked={false} aria-label={`Watch ${task.title}`} disabled={!live || saving} onClick={() => { void start() }} />
+      </div>
+      {failed ? <p role="alert" className="field-error row-error">{state.watch.saveError ?? 'Could not start watching. Try again.'}</p> : null}
+    </li>
   )
 }
 
 export function WatchBody(): ReactElement {
-  const { watch } = useHubState()
+  const state = useHubState(), now = useNow(), { watch } = state
   const { controller } = useServices()
-  const enabled = watch.rows.filter(r => r.enabled)
-  const watched = new Set(enabled.map(r => watchKey(r.workspaceId, r.taskId)))
+  const [picked, setPicked] = useState<string | undefined>(undefined)
+  const keyOf = (row: WatchRow): string => watchKey(row.workspaceId, row.taskId)
+  const watched = watchCardRows(watch.rows), keys = new Set(watched.map(keyOf)), open = watched.find(r => keyOf(r) === picked)
+  const candidates = inboxTasks(state).filter(t => !keys.has(watchKey(t.workspaceId, t.id)) && workspaceAvailable(state.workspaces[t.workspaceId]))
+  const running = candidates.filter(t => t.status === 'working'), others = candidates.filter(t => t.status !== 'working').slice(0, OTHER_LIMIT)
+  const list = (tasks: readonly TaskSummary[]): ReactElement => <ul className="card card-rows rows">{tasks.map(t => <Candidate key={watchKey(t.workspaceId, t.id)} task={t} />)}</ul>
   return (
     <>
-      <p className="summary">{WATCH_EXPLANATION}</p>
+      <p className="page-note">Xerxes keeps an eye on the tasks you pick and speaks up when something looks wrong.</p>
       {watch.phase === 'loading' && watch.rows.length === 0 ? <p role="status" aria-busy="true">Reading Watch settings…</p> : null}
       {watch.phase === 'error' ? <ErrorBanner message={`Could not read Watch: ${watch.error ?? 'unknown error'}`} onRetry={() => { void controller.loadWatches() }} /> : null}
       {watch.phase === 'ready' || watch.rows.length > 0 ? (
         <>
-          {watch.canEdit ? null : <p role="status" className="block-meta">{WATCH_READ_ONLY_NOTE}</p>}
-          {enabled.length === 0 ? <p role="status" className="notice">No task is being watched.</p> : (
-            <ul className="cards" aria-label="Watched tasks">
-              {enabled.map(row => watch.canEdit ? <EditableRow key={watchKey(row.workspaceId, row.taskId)} row={row} /> : (
-                <li key={watchKey(row.workspaceId, row.taskId)} className="card" aria-label={`Watch for ${row.title}`}>
-                  <h3 className="card-title">{row.title} · {watchStateText(row)}</h3>
-                  <p className="block-meta">{row.workspaceLabel} · {reviewText(row.reviewIntervalMinutes)}</p>
-                  {row.enabledBy === null ? null : <p className="block-meta">Turned on by {row.enabledBy.name}.</p>}
-                  {row.expiresAt === null ? null : <p className="block-meta">Until {fmtTime(row.expiresAt)}.</p>}
+          {watch.canEdit ? null : <p role="status" className="page-note">{WATCH_READ_ONLY_NOTE}</p>}
+          <h2 className="section-title">Watching</h2>
+          {watched.length === 0 ? <p role="status" className="page-note">No task is being watched.</p> : (
+            <ul className="card card-rows rows" aria-label="Watched tasks">
+              {watched.map(row => (
+                <li key={keyOf(row)}>
+                  <button type="button" className="row" aria-haspopup="dialog" onClick={() => setPicked(keyOf(row))}>
+                    <span className="row-text">
+                      <span className="row-title">{row.title}</span>
+                      <span className="row-sub"><span className={row.active && (row.stats?.anomalies.length ?? 0) > 0 ? 'is-bad' : undefined}>{healthText(row, now)}</span>{` · ${placeLabel(state, row.workspaceId, row.workspaceLabel)}`}</span>
+                    </span>
+                    <Glyph name="chev" size={17} />
+                  </button>
                 </li>
               ))}
             </ul>
           )}
-          {watch.canEdit ? <StartWatch watched={watched} /> : null}
+          {!watch.canEdit ? null : candidates.length === 0 && watched.length === 0 ? <p role="status" className="page-note">{WATCH_NO_TASKS_NOTE}</p> : (
+            <>
+              {running.length === 0 ? null : <><h2 className="section-title">Running tasks</h2>{list(running)}</>}
+              {others.length === 0 ? null : <details className="fold"><summary>Choose another task</summary>{list(others)}</details>}
+            </>
+          )}
         </>
       ) : null}
-      {watch.saveError === undefined ? null : <p role="alert" className="field-error">{watch.saveError}</p>}
+      <details className="fold"><summary>How Watch works</summary><p className="hint">{WATCH_EXPLANATION}</p></details>
+      {open === undefined ? null : <WatchEditor key={keyOf(open)} row={open} onClose={() => setPicked(undefined)} />}
     </>
   )
-}
-
-export function WatchSheet({ onClose }: { onClose: () => void }): ReactElement {
-  const { controller } = useServices()
-  useEffect(() => { void controller.loadWatches() }, [controller])
-  return <Sheet title="Watch" onClose={onClose} tall><WatchBody /></Sheet>
 }

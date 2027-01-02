@@ -5,7 +5,7 @@ import { isUserQuestionTool } from '../tools/askUserPolicy.js'
 import { retryReason, type RetryCause } from '../client/retryProgress.js'
 import { StreamTruncatedError } from '../core/errors.js'
 import { chargeModelCall, ModelCallBudgetError, ModelTokenBudgetError, ModelUsageCheckpointError } from '../llms/callBudget.js'
-import { isScreenshotToolResult, screenshotParts, supersedeScreenshotToolResults } from '../context/screenshotSuperseder.js'
+import { imageBudget, isScreenshotToolResult, screenshotParts, supersedeScreenshotToolResults } from '../context/screenshotSuperseder.js'
 import { errorMessage, revealedToolNames, toolSearchLoadedNames, type ToolExecutor, type ToolExecutionContext } from '../executors/toolRegistry.js'
 import { providerErrorText } from './providerErrorText.js'
 import type { ToolLoopBlockAuditInput } from '../audit/emitter.js'
@@ -448,7 +448,10 @@ export interface TurnRequest {
 
 /** Host-only, revocable data. Never copy into TurnRequest, state or hook payloads. */
 export interface PrivateTurnContext {
-  readonly prefix: string
+  /** Placed on the conversation's first human message, so it stays in the provider's cached prefix between turns. */
+  readonly standing: string
+  /** Placed on this turn's message. May differ every turn. */
+  readonly related?: string
   readonly valid: () => Promise<boolean>
   readonly onResponse: () => void
 }
@@ -640,7 +643,7 @@ export async function* runTurn(
     const recorded = normalized === hooked.result ? hooked : { ...hooked, result: normalized }
     let providerContent: string | undefined
     try { providerContent = dependencies.persistToolResult?.(recorded.name, recorded.result) } catch { providerContent = undefined }
-    appendToolResult(state, recorded, call, objectiveToolExecutions, providerContent === recorded.result ? undefined : providerContent)
+    appendToolResult(state, recorded, call, objectiveToolExecutions, providerContent === recorded.result ? undefined : providerContent, dependencies.contextWindow)
     answeredRoundToolCallIds.add(call.id)
     return recorded
   }
@@ -732,7 +735,7 @@ export async function* runTurn(
         const messages = projectToolSearchHistory(state.messages, visibleTools)
         if (!privateContext) return messages
         const index = messages.lastIndexOf(turnUser)
-        if (index >= 0) return withPrivateContext(messages, index, turnUser, privateContext.prefix)
+        if (index >= 0) return withPrivateContext(messages, index, privateContext)
         // The reducer replaced the turn boundary. Never guess which other
         // user message to annotate or send private data as a standalone prompt.
         privateContext = undefined
@@ -808,6 +811,7 @@ export async function* runTurn(
       let roundCompletedAt = 0
       let textDeduper = new ToolRoundTextDeduper(latestToolRoundText)
       let interruptedText: string | undefined
+      let declineReason: string | undefined
       let networkFailures = 0
 
       for (let attempt = 0; ; attempt += 1) {
@@ -841,6 +845,9 @@ export async function* runTurn(
         let attemptRejected = false
         let replyActing = false
         let replyReasoningChars = 0
+        let declineNotice = false
+        let answeredBy: string | undefined
+        declineReason = undefined
 
         try {
           attemptSignal.controller.signal.throwIfAborted()
@@ -884,6 +891,38 @@ export async function* runTurn(
             )) {
               if (!attemptStreamed) privateContext?.onResponse()
               attemptStreamed = true
+              if (delta.declined) {
+                // Nothing a declined attempt wrote is part of the answer, even if it was already shown.
+                parser = dependencies.thinkingParserFactory?.() ?? new ThinkingParser()
+                textDeduper = new ToolRoundTextDeduper(interruptedText ?? latestToolRoundText)
+                textParts = []
+                thinkingParts = []
+                thinkingSignature = undefined
+                thinkingBlocks = []
+                openThinkingBlock = ''
+                roundToolCallMap = new Map()
+                roundCallReasoning = new Map()
+                unclaimedThinking.length = 0
+                visibleText.length = 0
+                visibleThinking.length = 0
+                replyActing = false
+                replyReasoningChars = 0
+                roundFirstOutputAt = undefined
+                roundFirstStreamTokenAt = undefined
+                roundFirstContentAt = undefined
+                // Provider text can echo the request, so a private request keeps it out of the notice.
+                declineReason = privateContext ? undefined : delta.declined.explanation
+                declineNotice = delta.finishReason === undefined
+                answeredBy = undefined
+              }
+              if (delta.answeredBy) answeredBy = delta.answeredBy
+              if (declineNotice && hasModelOutput(delta)) {
+                declineNotice = false
+                yield {
+                  type: 'provider_retry', attempt: attempt + 1, maxAttempts: attempt + 2, delay: 0, final: false,
+                  error: `The model declined this request${answeredBy ? `, so ${answeredBy} is answering instead` : ' and was asked again'}. Anything it wrote before this notice is not part of the answer.`,
+                }
+              }
               const hasContent = Boolean(delta.content)
               const hasStreamToken = hasContent || Boolean(delta.thinking)
               const hasOutput = hasStreamToken || Boolean(delta.toolCalls?.length)
@@ -1200,7 +1239,7 @@ export async function* runTurn(
         if (filtered || (empty && finishReason && !isOutputLimitFinish(finishReason) && !NORMAL_FINISH.has(finishReason))) {
           persistUnfinishedRound = undefined
           yield { type: 'provider_retry', attempt: attempt + 1, maxAttempts: attempt + 1, delay: 0, final: true,
-            error: filtered ? 'The provider filtered or declined the reply.' : 'The provider stopped without an answer or a recognized finish reason.' }
+            error: filtered ? `The provider filtered or declined the reply.${declineReason ? ` It said: “${declineReason.replace(/\s+/g, ' ').trim().slice(0, 400)}”` : ''}` : 'The provider stopped without an answer or a recognized finish reason.' }
           stopReason = 'turn_failed'
           terminalProviderFailure = true
           break
@@ -1559,7 +1598,7 @@ export async function* runTurn(
           const decision = (await (registered ?? broker?.request(permissionRequest, signal))) ?? 'reject'
           if (signal?.aborted) { decisions.push({ call, kind: 'cancelled' }); continue }
           if (decision === 'reject') {
-            decisions.push({ call, kind: 'denied', reason: 'permission_rejected', ...(revision ? { detail: `XERXES sent the plan back: ${revision}` } : {}) })
+            decisions.push({ call, kind: 'denied', reason: 'permission_rejected', ...(revision ? { detail: `Xerxes sent the plan back: ${revision}` } : {}) })
             continue
           }
           dependencies.runSafety?.approved(effectiveCall)
@@ -2074,12 +2113,21 @@ function normalizeIdenticalFailedToolCeiling(value: number | null | undefined): 
   return value
 }
 
-function withPrivateContext(messages: readonly ChatMessage[], index: number, message: UserMessage, prefix: string): readonly ChatMessage[] {
-  const content: MessageContent = typeof message.content === 'string'
-    ? `${prefix}\n\n${message.content}`
-    : [{ type: 'text', text: `${prefix}\n\n` }, ...message.content]
+function withPrivateContext(messages: readonly ChatMessage[], turnIndex: number, context: PrivateTurnContext): readonly ChatMessage[] {
   const projected = messages.slice()
-  projected[index] = { ...message, content }
+  const prepend = (index: number, prefix: string | undefined): void => {
+    const message = projected[index]
+    if (!prefix || message?.role !== 'user') return
+    const content: MessageContent = typeof message.content === 'string'
+      ? `${prefix}\n\n${message.content}`
+      : [{ type: 'text', text: `${prefix}\n\n` }, ...message.content]
+    projected[index] = { ...message, content }
+  }
+  // Harness text, agent messages and compaction summaries are not the person's own words.
+  const first = messages.findIndex(m => m.role === 'user' && m.origin === undefined && !m.xerxes_compaction_summary
+    && m.xerxes_actor?.principal_kind !== 'agent')
+  prepend(turnIndex, context.related)
+  prepend(first >= 0 && first < turnIndex ? first : turnIndex, context.standing)
   return projected
 }
 
@@ -2203,6 +2251,7 @@ function appendToolResult(
   call: ToolCall,
   objectiveToolExecutions: ObjectiveToolExecutionEvidence[],
   providerContent?: string,
+  contextWindow?: number,
 ): void {
   const loadedNames = toolSearchLoadedNames(result.result)
   state.messages.push({
@@ -2212,7 +2261,7 @@ function appendToolResult(
     tool_call_id: result.toolCallId,
     ...(loadedNames.length ? { added_tool_names: loadedNames } : {}),
   })
-  if (isScreenshotToolResult(result.result)) supersedeScreenshotToolResults(state.messages)
+  if (isScreenshotToolResult(result.result)) supersedeScreenshotToolResults(state.messages, imageBudget(contextWindow))
   const execution = {
     name: result.name,
     inputs: call.function.arguments,

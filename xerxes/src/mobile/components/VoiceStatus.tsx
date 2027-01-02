@@ -5,7 +5,7 @@ import { useState, useSyncExternalStore, type ReactElement } from 'react'
 
 import type { VoiceControl } from '../../client/voiceControl.js'
 import { INITIAL_VOICE_STATE, voiceStatusView } from '../../client/voiceState.js'
-import { StatusBadge } from './StatusBadge.js'
+import { StatusGlyph } from './TaskRow.js'
 
 const NO_SUBSCRIBE = (): (() => void) => () => undefined
 const NO_SNAPSHOT = (): typeof INITIAL_VOICE_STATE => INITIAL_VOICE_STATE
@@ -28,7 +28,7 @@ export function VoiceStatus({ voice }: { voice: VoiceControl | undefined }): Rea
 
   return (
     <div className="voice-status" aria-live="polite">
-      <StatusBadge view={view.view} />
+      <p className="voice-line"><StatusGlyph view={view.view} /><span>{view.view.label}</span></p>
       {state.phase === 'listening' ? <progress className="voice-level" max={100} value={Math.round(view.level * 100)} aria-label="Microphone level" /> : null}
       {state.caption === undefined ? null : <p className="voice-caption">{state.caption}</p>}
       {view.recovery === undefined ? null : <p role="alert" className="field-error">{view.recovery}</p>}

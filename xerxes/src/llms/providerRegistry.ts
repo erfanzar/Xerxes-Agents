@@ -57,7 +57,7 @@ export const PROVIDERS = {
   'claude-code': p('claude-code', 'claude-code', { baseUrl: 'claude-code://local', modelsDevVendor: 'anthropic', billing: 'subscription' }),
   gemini: p('gemini', 'openai', { apiKeyEnv: 'GEMINI_API_KEY', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' }),
   kimi: p('kimi', 'openai', { apiKeyEnv: 'MOONSHOT_API_KEY', baseUrl: 'https://api.moonshot.cn/v1' }),
-  'kimi-code': p('kimi-code', 'openai', { apiKeyEnv: 'KIMI_CODE_API_KEY', baseUrl: 'https://api.kimi.com/coding/v1' }),
+  'kimi-code': p('kimi-code', 'openai', { apiKeyEnv: 'KIMI_CODE_API_KEY', baseUrl: 'https://api.kimi.com/coding/v1', billing: 'subscription' }),
   'google-vertex': p('google-vertex', 'openai', { baseUrl: 'https://aiplatform.googleapis.com' }),
   mistral: p('mistral', 'openai', { apiKeyEnv: 'MISTRAL_API_KEY', baseUrl: 'https://api.mistral.ai' }),
   'cloudflare-workers-ai': p('cloudflare-workers-ai', 'openai', { apiKeyEnv: 'CLOUDFLARE_API_KEY' }),

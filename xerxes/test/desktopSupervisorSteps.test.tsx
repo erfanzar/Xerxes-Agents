@@ -39,13 +39,13 @@ test('the store routes steps by thread and keeps them through working on/off', (
   expect(reduceHub(state, { type: 'supervisor', patch: { working: false } }).supervisor.steps?.map(s => s.id)).toEqual(['a'])
 })
 
-test('steps are live until a XERXES reply or a stop notice lands after them; mid-turn notices do not end them', () => {
+test('steps are live until a Xerxes reply or a stop notice lands after them; mid-turn notices do not end them', () => {
   const steps = [step('a', { state: 'done' }), step('b', { at: at(3) })]
-  const notice: SupervisorMessage = { id: 'n', role: 'system', text: 'XERXES did: task.steer', at: at(4), source: 'text' }
+  const notice: SupervisorMessage = { id: 'n', role: 'system', text: 'Xerxes did: task.steer', at: at(4), source: 'text' }
   const older: SupervisorMessage = { id: 'o', role: 'xerxes', text: 'old answer', at: at(0), source: 'text' }
   expect(stepsFinished(steps, [older, notice])).toBe(false); expect(liveSteps(steps, [older, notice])).toHaveLength(2)
   expect(stepsFinished(steps, [{ id: 'r', role: 'xerxes', text: 'Done.', at: at(5), source: 'text' }])).toBe(true)
-  expect(stepsFinished(steps, [{ id: 's', role: 'system', text: 'XERXES stopped: timeout', at: at(5), source: 'text' }])).toBe(true)
+  expect(stepsFinished(steps, [{ id: 's', role: 'system', text: 'Xerxes stopped: timeout', at: at(5), source: 'text' }])).toBe(true)
   expect(liveSteps(undefined, [])).toEqual([])
 })
 

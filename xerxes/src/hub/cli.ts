@@ -4,7 +4,7 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
 import { homedir, hostname, userInfo } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { version as packageVersion } from '../../package.json' with { type: 'json' }
 import type { ProfileStore } from '../bridge/profiles.js'
@@ -169,7 +169,8 @@ export async function daemonProjects(socketPath: string, timeoutMs = 8000): Prom
 
 export async function enrollOnLocalDaemon(input: { readonly socketPath: string; readonly hubId: string; readonly publicKeyPem: string }): Promise<void> {
   const { HubDaemonClient } = await import('./daemonClient.js')
-  const client = new HubDaemonClient({ socketPath: input.socketPath, projectDir: process.cwd(), retryBaseMs: 60_000, requestTimeoutMs: 10_000 })
+  // Connecting opens this folder as a project, so never use the one the Hub happened to start in.
+  const client = new HubDaemonClient({ socketPath: input.socketPath, projectDir: '/', retryBaseMs: 60_000, requestTimeoutMs: 10_000 })
   try {
     await client.connect()
     const res = await client.call('hub.enroll', { hub_id: input.hubId, public_key_pem: input.publicKeyPem, all_projects: true, replace: true })
@@ -186,6 +187,8 @@ async function syncSavedSshMachines(input: {
   readonly paths: HubPaths; readonly registry: WorkspaceRegistry; readonly run: CommandRunner
   readonly enrollLocal: (args: { readonly socketPath: string; readonly hubId: string; readonly publicKeyPem: string }) => Promise<void>
   readonly openTunnel: typeof openSshTunnel
+  /** SSH targets that need nothing. */
+  readonly skip?: ReadonlySet<string>
 }): Promise<SyncSshMachinesResult> {
   const empty: SyncSshMachinesResult = { total_saved: 0, synced_count: 0, synced: [], skipped: [] }
   let parsed: unknown
@@ -197,7 +200,7 @@ async function syncSavedSshMachines(input: {
   for (const row of list.slice(0, 100)) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) continue
     const rec = row as Record<string, unknown>, alias = typeof rec.alias === 'string' ? rec.alias.trim() : '', target = typeof rec.target === 'string' ? rec.target.trim() : ''
-    if (alias && target && isSshTarget(target) && !seen.has(target)) { seen.add(target); saved.push({ label: alias.slice(0, 200), target }) }
+    if (alias && target && isSshTarget(target) && !seen.has(target) && input.skip?.has(target) !== true) { seen.add(target); saved.push({ label: alias.slice(0, 200), target }) }
   }
   if (saved.length === 0) return empty
   const { loadOrCreateHubSigner } = await import('./signer.js')
@@ -558,7 +561,7 @@ async function cmdMachines(ctx: CliCtx, rest: readonly string[]): Promise<number
   }
   if (action === 'remove' && p.positional.length === 1) {
     await registry.remove(p.positional[0]!, (await registry.load()).revision)
-    ctx.out(json ? JSON.stringify({ removed: p.positional[0] }) : 'Machine removed. Its daemon was not stopped.'); return 0
+    ctx.out(json ? JSON.stringify({ removed: p.positional[0] }) : 'Machine removed. Its daemon was not stopped. If it is still one of your saved SSH machines, the Hub links it again.'); return 0
   }
   return -1
 }
@@ -573,13 +576,16 @@ async function cmdLinkTunnel(ctx: CliCtx, rest: readonly string[]): Promise<numb
 
 async function cmdRun(ctx: CliCtx, rest: readonly string[]): Promise<number> {
   if (rest.length) return -1
-  const [{ WorkspaceRegistry }, { runHub }, { loadOrCreateHubSigner }, { loadOrCreateRelayCredentials }, { exposureConfigFromEnvironment }, { createHubIdentity }, { createHubService }, { SLACK_BROKER_ENROLLMENT_ENV }, { slackBrokerFromEnvironment, slackOAuthFromEnvironment }, { createVoiceRuntimeConfig }, { autopilotCheckInFromEnvironment, watchStallFromEnvironment }] = await Promise.all([
+  const [{ WorkspaceRegistry }, { runHub }, { loadOrCreateHubSigner }, { loadOrCreateRelayCredentials }, { exposureConfigFromEnvironment }, { createHubIdentity }, { createHubService }, { SLACK_BROKER_ENROLLMENT_ENV }, { slackBrokerFromEnvironment, slackOAuthFromEnvironment }, { createVoiceRuntimeConfig }, { autopilotCheckInFromEnvironment, watchStallFromEnvironment }, { spawnCommand }, { openSshTunnel }] = await Promise.all([
     import('./workspaceRegistry.js'), import('./lifecycle.js'), import('./signer.js'), import('./relayState.js'), import('./exposure.js'), import('./identity/index.js'),
     import('./service.js'), import('./slack/broker.js'), import('./slack/integration.js'), import('./voice/providerFactory.js'), import('./supervisor/index.js'),
+    import('./commandRunner.js'), import('./sshTunnel.js'),
   ])
   const registry = await new WorkspaceRegistry(ctx.paths.workspacesPath).load()
   let service: HubService | undefined
-  const handle = await runHub({ ...ctx.lifecycle, workspaceHealth: () => service?.workspaceHealth() ?? registry.workspaces.map(w => ({ id: w.id, health: 'offline' })) })
+  // Two builds can share a version number. The app compares this to replace a Hub left over from before an update.
+  const buildId = ctx.lifecycle.buildId ?? await (await import('../daemon/sourceBuild.js')).daemonBuildIdForEntry(dirname(ctx.scriptPath), ctx.scriptPath)
+  const handle = await runHub({ ...ctx.lifecycle, ...(buildId === undefined ? {} : { buildId }), workspaceHealth: () => service?.workspaceHealth() ?? registry.workspaces.map(w => ({ id: w.id, health: 'offline' })) })
   try {
     const signer = await loadOrCreateHubSigner({ paths: ctx.paths }), env = ctx.baseEnvironment
     const configuredRelay = (env.XERXES_HUB_RELAY_ORIGIN ?? env.XERXES_RELAY_URL)?.trim()
@@ -605,16 +611,30 @@ async function cmdRun(ctx: CliCtx, rest: readonly string[]): Promise<number> {
     const voice: VoiceRuntimeConfig | undefined = tryCfg(() => createVoiceRuntimeConfig({ env }), 'Hub voice is off')
     const autopilotCheckIn = tryCfg(() => autopilotCheckInFromEnvironment(env), 'Hub Autopilot check-in uses the default')
     const watchStall = tryCfg(() => watchStallFromEnvironment(env), 'Hub Watch stall threshold uses the default')
+    // Trust is renewed once per Hub start, because a machine can be online without trusting this Hub's key.
+    const trusted = new Set<string>()
+    const linkMachines = async (online: ReadonlySet<string>): Promise<readonly string[]> => {
+      const { synced } = await syncSavedSshMachines({
+        paths: ctx.paths, registry: new WorkspaceRegistry(ctx.paths.workspacesPath), run: ctx.options.runCommand ?? spawnCommand,
+        enrollLocal: ctx.options.enrollLocal ?? enrollOnLocalDaemon, openTunnel: ctx.options.openTunnel ?? openSshTunnel,
+        skip: new Set([...online].filter(target => trusted.has(target))),
+      })
+      for (const machine of synced) if (machine.enrolled) trusted.add(machine.target)
+      return synced.map(machine => machine.machine_id)
+    }
     let info: Awaited<ReturnType<HubService['start']>>
     try {
       service = createHubService({
         paths: ctx.paths, signer, identity, lifecycle: handle, voiceModelsEnvironment: env, prefetchVoiceModels: true,
+        pool: { ownSocketPath: resolve((await import('../daemon/paths.js')).daemonPaths(process.cwd(), env).socketPath) },
+        speech: (await import('./voice/builtInSpeech.js')).createBuiltInSpeech({ modelsDirectory: resolve(ctx.paths.stateDir, '..', 'speech-models') }),
         exposure: { ...exposureConfig, ...(mergedOrigins.length ? { publicOrigins: mergedOrigins } : {}) },
         ...(relayCreds ? { relay: { relayOrigin: relayCreds.relayOrigin, roomId: relayCreds.roomId, hostSecret: relayCreds.hostSecret, roomKey: relayCreds.roomKey } } : {}),
         supervisor: supervisorConfigFromEnvironment(env), ...(slack ? { slack } : {}), ...(voice ? { voice } : {}),
         sendPush: (u, m) => identity.admin.sendPush(u, m), isHubOwner: u => identity.admin.ownerUserId() === u,
         ...(autopilotCheckIn !== undefined ? { autopilot: { checkInMs: autopilotCheckIn } } : {}),
         ...(watchStall !== undefined ? { watch: { stallMs: watchStall } } : {}),
+        ...(env.XERXES_HUB_SHARE?.trim().toLowerCase() === 'off' ? {} : { linkMachines }),
         onError: (e, c) => ctx.err(`Hub ${c} failed: ${errText(e)}`),
       })
       info = await service.start()

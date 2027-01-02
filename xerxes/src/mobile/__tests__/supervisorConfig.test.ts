@@ -65,7 +65,7 @@ describe('supervisor config controller', () => {
     expect(store.getSnapshot().supervisorConfig).toMatchObject({ status: 'configured', canEdit: true })
     expect(store.getSnapshot().supervisorConfig.config?.machineLabel).toBe('Mac'); expect(fake.requests).toEqual([])
   })
-  it('XERXES stays "working" from the Hub\'s activity event until it says idle or the reply lands', () => {
+  it('Xerxes stays "working" from the Hub\'s activity event until it says idle or the reply lands', () => {
     const { fake, store } = startFake(), working = () => store.getSnapshot().supervisor.working
     expect(working()).toBeFalsy()
     fake.notice('supervisor.thread_event', { activity: 'working' }); expect(working()).toBe(true)
@@ -73,7 +73,7 @@ describe('supervisor config controller', () => {
     fake.notice('supervisor.thread_event', { message: { id: 'x1', role: 'xerxes', text: 'hello', at: new Date().toISOString() } }); expect(working()).toBe(false)
     fake.notice('supervisor.thread_event', { activity: 'working' }); fake.notice('supervisor.thread_event', { activity: 'idle' }); expect(working()).toBe(false)
     fake.notice('supervisor.thread_event', { activity: 'working' })
-    fake.notice('supervisor.thread_event', { message: { id: 's1', role: 'system', text: 'XERXES stopped: provider failed', at: new Date().toISOString() } }); expect(working()).toBe(false)
+    fake.notice('supervisor.thread_event', { message: { id: 's1', role: 'system', text: 'Xerxes stopped: provider failed', at: new Date().toISOString() } }); expect(working()).toBe(false)
   })
   it('asks the Hub again when a config_changed payload is unreadable', () => {
     const { fake } = startFake(); fake.notice('supervisor.config_changed', { status: 'weird' }); expect(fake.requests).toEqual(['supervisor.config.get'])
@@ -109,7 +109,7 @@ describe('supervisor config controller', () => {
     const h = await createLiveMobileHarness(hub => {
       hub.handlers.set('supervisor.thread.open', () => ({ thread_id: 't1', messages: [], confirmations: [], config_status: 'unconfigured' }))
       hub.handlers.set('supervisor.config.get', () => ({ status: 'unconfigured', can_edit: true }))
-      hub.handlers.set('supervisor.message.submit', () => ({ __error: { code: 'unconfigured', message: "Choose XERXES's model in XERXES settings" } }))
+      hub.handlers.set('supervisor.message.submit', () => ({ __error: { code: 'unconfigured', message: "Choose Xerxes's model in Xerxes settings" } }))
     }, { start: true })
     await h.controller.supervisorOpen(); await settle(); expect(h.store.getSnapshot().supervisorConfig.status).toBe('unconfigured')
     expect(await h.controller.supervisorSend('hello')).toBe(false)

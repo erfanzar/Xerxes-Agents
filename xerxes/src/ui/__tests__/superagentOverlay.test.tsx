@@ -161,7 +161,7 @@ it('renders Job DAG dependencies, runtime/model badges, artifacts, Memory & Sche
   }, { width: 120, height: 32 })
 })
 
-it('shows inline / slash autocomplete, actionable unconfigured model hint, and opens/saves/closes XERXES Model Picker', async () => {
+it('shows inline / slash autocomplete, actionable unconfigured model hint, and opens/saves/closes Xerxes Model Picker', async () => {
   const savedCalls: Array<Record<string, unknown>> = []
   makeHubOpener((m, p) => {
     if (m === 'supervisor.thread.open') return { thread_id: 'sup', messages: [], confirmations: [], working: false }
@@ -180,28 +180,28 @@ it('shows inline / slash autocomplete, actionable unconfigured model hint, and o
   })
   patchOverlayState({ superagent: true })
   await withScreen(<SuperagentOverlay t={DARK_THEME} />, async ({ screen }) => {
-    expectFrame(await waitForFrame(screen, "Type /model to pick XERXES's model right here."), ['no model · type /model', "Type /model to pick XERXES's model right here."])
+    expectFrame(await waitForFrame(screen, "Type /model to pick Xerxes's model right here."), ['no model · type /model', "Type /model to pick Xerxes's model right here."])
     await typeText(screen, '/mo')
-    expectFrame(screen, ['/model', 'pick XERXES provider profile and model'])
+    expectFrame(screen, ['/model', 'pick Xerxes provider profile and model'])
     await pressKey(screen, 'RETURN')
-    expectFrame(await waitForFrame(screen, 'Claude Sonnet 4.6'), ['XERXES Model', 'Mac Studio', 'Claude Code', 'Claude Opus 4.6', 'Claude Sonnet 4.6'])
+    expectFrame(await waitForFrame(screen, 'Claude Sonnet 4.6'), ['Xerxes Model', 'Mac Studio', 'Claude Code', 'Claude Opus 4.6', 'Claude Sonnet 4.6'])
     await pressEscape(screen)
     expectFrame(await waitForFrame(screen, f => !f.includes('STEP 1 profile')), [], ['STEP 1 profile'])
     expect(getOverlayState().superagent).toBe(true)
     await pressKeys(screen, [{ type: '/model sonnet' }, 'RETURN'])
     expectFrame(await waitForFrame(screen, 'Claude Sonnet 4.6'), ['Claude Sonnet 4.6'])
     await pressKey(screen, 'RETURN')
-    const afterSave = await waitForFrame(screen, 'XERXES model set to claude-sonnet-4-6')
+    const afterSave = await waitForFrame(screen, 'Xerxes model set to claude-sonnet-4-6')
     expect(savedCalls).toHaveLength(1)
     expect(savedCalls[0]).toMatchObject({ machine_id: 'm1', profile: 'cc', model: 'claude-sonnet-4-6' })
-    expectFrame(afterSave, ['claude-sonnet-4-6', 'XERXES model set to claude-sonnet-4-6'])
+    expectFrame(afterSave, ['claude-sonnet-4-6', 'Xerxes model set to claude-sonnet-4-6'])
   }, { width: 120, height: 34 })
 })
 
 it('shows visible Machine strip with (this machine), jumps to local Mac on broken remote model, and resets profile on Tab switch', async () => {
   const optionRequests: Array<Record<string, unknown>> = []
   makeHubOpener((m, p) => {
-    if (m === 'supervisor.thread.open') return { thread_id: 'sup', messages: [{ id: 'err-1', role: 'system', text: 'XERXES could not reach its model: Not logged in', at: '2026-12-07T10:00:00Z', source: 'system' }], confirmations: [], working: false }
+    if (m === 'supervisor.thread.open') return { thread_id: 'sup', messages: [{ id: 'err-1', role: 'system', text: 'Xerxes could not reach its model: Not logged in', at: '2026-12-07T10:00:00Z', source: 'system' }], confirmations: [], working: false }
     if (m === 'hub.machines.list') return { machines: [
       { id: 'tpu-pod', label: 'demo-remote', health: 'online', read_only: false, models_supported: true, workspace_ids: [] },
       { id: 'local', label: 'Local Mac', health: 'online', read_only: false, models_supported: true, workspace_ids: [] }
@@ -253,12 +253,12 @@ it('runs local-first by default and mounts the exact CLI ModelPicker with local 
   await run(async ({ screen }) => {
     expectFrame(await waitForFrame(screen, 'Local MacBook Superagent online.'), ['Superagent · demo-host', 'openrouter/anthropic/claude-opus-4-6 · high', 'Local MacBook Superagent online.'])
     await pressKeys(screen, [{ type: '/model' }, 'RETURN'])
-    expectFrame(await waitForFrame(screen, 'anthropic/claude-sonnet-4-6'), ['XERXES Model (Local)', 'OpenRouter', 'QwenPlan', 'anthropic/claude-sonnet-4-6', '(superagent)', 'Ctrl+E'], ['Claude-ACP', '(session)'])
+    expectFrame(await waitForFrame(screen, 'anthropic/claude-sonnet-4-6'), ['Xerxes Model (Local)', 'OpenRouter', 'QwenPlan', 'anthropic/claude-sonnet-4-6', '(superagent)', 'Ctrl+E'], ['Claude-ACP', '(session)'])
     await pressKeys(screen, [{ arrow: 'right' }, { arrow: 'down' }, 'RETURN'])
-    const updated = await waitForFrame(screen, 'XERXES model set to openrouter/anthropic/claude-sonnet-4-6.')
+    const updated = await waitForFrame(screen, 'Xerxes model set to openrouter/anthropic/claude-sonnet-4-6.')
     expect(savedConfigs).toHaveLength(1)
     expect(savedConfigs[0]).toMatchObject({ profile: 'openrouter', model: 'anthropic/claude-sonnet-4-6' })
-    expectFrame(updated, ['openrouter/anthropic/claude-sonnet-4-6', 'XERXES model set to openrouter/anthropic/claude-sonnet-4-6.'])
+    expectFrame(updated, ['openrouter/anthropic/claude-sonnet-4-6', 'Xerxes model set to openrouter/anthropic/claude-sonnet-4-6.'])
     expect(getOverlayState().superagent).toBe(true)
   })
 })
@@ -275,7 +275,7 @@ it('dedupes profile/model prefixes, strips .local from hostname, trims leading w
     expectFrame(await waitForFrame(screen, 'Hey! Ready to help.'), [
       'Superagent · demo-host-Pro', 'claude-code/opus · high', '● Chat', '2 Satraps', '3 Jobs',
       '4 Memory & Watches', '5 Inbox', '6 Fleet (1)', '> hey', 'Hey! Ready to help.', '> Ask anything, or / for commands', 'local · claude-code/opus · high'
-    ], ['✦ XERXES', 'demo-host-Pro.local', 'claude-code/claude-code/opus', /^\s*You\s*$/m])
+    ], ['✦ Xerxes', 'demo-host-Pro.local', 'claude-code/claude-code/opus', /^\s*You\s*$/m])
   })
 })
 
@@ -321,13 +321,13 @@ it('opens Local Effort Picker on /effort and Ctrl+E from local /model, queries r
   await run(async ({ screen }) => {
     await waitForFrame(screen, 'Ready.')
     await pressKeys(screen, [{ type: '/model' }, 'RETURN'])
-    await waitForFrame(screen, 'XERXES Model (Local)')
+    await waitForFrame(screen, 'Xerxes Model (Local)')
     await pressKey(screen, 'e', { ctrl: true })
     const effortFrame = await waitForFrame(screen, 'Balanced reasoning')
     expect(queriedMethods).toContain('reasoning_levels')
     expectFrame(effortFrame, ['Thinking Effort (Local)', 'default', 'Provider default (medium)', 'low', 'medium', 'high ●'])
     await pressKeys(screen, [{ arrow: 'up' }, 'RETURN'])
-    const saved = await waitForFrame(screen, 'XERXES effort set to medium.')
+    const saved = await waitForFrame(screen, 'Xerxes effort set to medium.')
     expect(savedConfigs).toHaveLength(1)
     expect(savedConfigs[0]).toMatchObject({ profile: 'openrouter', model: 'anthropic/claude-opus-4-6', effort: 'medium' })
     expectFrame(saved, ['openrouter/anthropic/claude-opus-4-6 · medium'])

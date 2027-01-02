@@ -3,7 +3,7 @@
 
 import { isRecord, type HubActor } from '../hub/protocol.js'
 import { NO_ACTIVITY, activityAfter, taskStatusOf, toolBaseName, toolFamily, type TaskActivity, type TaskStatus, type TodoItem } from './taskTypes.js'
-import { withoutTurnContext } from './transcriptCore.js'
+import { formatInternalWakeNotice, userMessageKind, withoutTurnContext } from './transcriptCore.js'
 import { arr, clip, compactObj, mapFiltered, num, oneOf, rec, str } from './wireSchema.js'
 
 /** Pure immutable reducer folding daemon-vocabulary events into bounded session display blocks. Browser-safe. */
@@ -44,6 +44,12 @@ export interface PendingInteraction {
   readonly inputs: readonly (readonly [string, string])[]
   readonly workspace?: string
   readonly detailsHidden: boolean
+  /** The request is longer than this client shows, so what is on screen is not all of it. */
+  readonly cut?: true
+  /** Must be asked every time, so it can never be allowed for a whole session. */
+  readonly onceOnly?: true
+  /** The plan a "Plan ready" request asks to start. */
+  readonly plan?: { readonly title: string; readonly text: string }
   readonly questions: readonly QuestionItem[]
   readonly requestedBy?: string
 }
@@ -95,7 +101,7 @@ const DIFF_FIELDS: Readonly<Record<string, readonly string[]>> = {
 }
 const TODO_STATUSES: ReadonlySet<string> = new Set(['pending', 'in_progress', 'completed'])
 const PERMISSION_REQUESTS: ReadonlySet<string> = new Set(['approval_request', 'permission_request'])
-const RESOLUTIONS: ReadonlySet<string> = new Set([
+export const RESOLUTIONS: ReadonlySet<string> = new Set([
   'approval_response', 'permission_response', 'permission_resolved', 'question_response', 'question_resolved', 'interaction_resolved',
 ])
 
@@ -211,31 +217,57 @@ export function toolOutput(raw: unknown): string | undefined {
   return clip(typeof raw === 'string' ? raw : JSON.stringify(raw) ?? '', TOOL_OUTPUT_LIMIT)
 }
 
-function inputRows(args: Readonly<Record<string, unknown>>): (readonly [string, string])[] {
-  const rows: (readonly [string, string])[] = []
+const COMMAND_LIMIT = 8_000
+const INPUT_LIMIT = 4_000
+const INPUT_ROWS = 12
+const PLAN_LIMIT = 16_384
+const PLAN_TOOL = 'ExitPlanModeTool'
+
+/** The command a request would run, and the argument keys it already shows in full. Every other key stays visible as an input row. */
+function requestedCommand(payloadCommand: string | undefined, args: Readonly<Record<string, unknown>>): { readonly command?: string; readonly covers: readonly string[] } {
+  if (payloadCommand !== undefined) return { command: payloadCommand, covers: args.command === payloadCommand ? ['command'] : [] }
+  if (typeof args.command === 'string' && args.command.trim()) return { command: args.command, covers: ['command'] }
+  const wholeArgv = args.args === undefined || (Array.isArray(args.args) && args.args.every(item => typeof item === 'string'))
+  const command = wholeArgv ? commandLine(args) : undefined
+  if (command === undefined) return { covers: [] }
+  return { command, covers: typeof args.cmd === 'string' && args.cmd.trim() ? ['cmd', 'args'] : Array.isArray(args.command) ? ['command'] : ['cmd'] }
+}
+
+function inputRows(args: Readonly<Record<string, unknown>>, covers: readonly string[]): { readonly rows: (readonly [string, string])[]; readonly cut: boolean } {
+  const all: (readonly [string, string])[] = []
   for (const [key, value] of Object.entries(args)) {
-    if (rows.length >= 8) break
     const text = typeof value === 'string' ? value : JSON.stringify(value)
-    if (text !== undefined && key !== 'command') rows.push([key, clip(text, 600)])
+    if (text !== undefined && !covers.includes(key)) all.push([key, text])
   }
-  return rows
+  return {
+    rows: all.slice(0, INPUT_ROWS).map(([key, text]) => [key, clip(text, INPUT_LIMIT)] as const),
+    cut: all.length > INPUT_ROWS || all.some(([, text]) => text.length > INPUT_LIMIT),
+  }
 }
 
 function permissionOf(input: FoldInput): PendingInteraction | undefined {
   const p = input.payload, id = str(p.request_id) ?? str(p.id)
   if (!id) return undefined
-  const args = argumentsOf(p.arguments ?? p.inputs ?? p.input).record ?? {}
-  const command = str(p.command) ?? (typeof args.command === 'string' ? args.command : undefined)
+  const parsed = argumentsOf(p.arguments ?? p.inputs ?? p.input)
+  const args = parsed.record ?? (parsed.text === undefined ? {} : { arguments: parsed.text })
+  const { command, covers } = requestedCommand(str(p.command), args)
+  const description = str(p.description) ?? '', inputs = inputRows(args, covers)
+  const planText = p.tool_name === PLAN_TOOL && p.redacted !== true && typeof p.plan_text === 'string' && p.plan_text.trim() ? p.plan_text : undefined
+  const cut = inputs.cut || description.length > INPUT_LIMIT || (command?.length ?? 0) > COMMAND_LIMIT
+    || (planText !== undefined && (p.plan_truncated === true || planText.length > PLAN_LIMIT))
   return {
     id, kind: 'permission',
     toolName: str(p.tool_name) ?? str(p.tool) ?? str(p.action) ?? str(p.name) ?? 'tool',
     title: str(p.title) ?? 'Allow this action?',
-    description: clip(str(p.description) ?? '', 600),
-    inputs: inputRows(args),
+    description: clip(description, INPUT_LIMIT),
+    inputs: inputs.rows,
     detailsHidden: p.redacted === true || p.details_hidden === true,
     questions: [],
     ...compactObj({
-      command: command ? clip(command, 2000) : undefined,
+      command: command ? clip(command, COMMAND_LIMIT) : undefined,
+      cut: cut ? (true as const) : undefined,
+      onceOnly: p.allow_permanent === false ? (true as const) : undefined,
+      plan: planText === undefined ? undefined : { title: clip(str(p.plan_title) ?? 'Plan', 200), text: clip(planText, PLAN_LIMIT) },
       workspace: str(p.cwd) ?? str(p.workspace) ?? str(p.project_dir),
       requestedBy: actorName(input.actor),
     }),
@@ -291,7 +323,9 @@ export function foldSessionEvent(tail: SessionTail, input: FoldInput): SessionTa
       const parsed = userInputOf(payload.user_input ?? payload.text)
       const imageUrls = parsed.imageUrls.length > 0 ? parsed.imageUrls : safeImageDataUrls(payload.images)
       const count = Math.max(parsed.images, imageUrls.length, num(payload.image_count) ?? 0)
-      const added = pushBlock(settleStreaming(base.blocks), {
+      const kind = userMessageKind(payload.origin, parsed.text), blank = !parsed.text.trim() && count === 0
+      if (kind === 'hidden' || blank) return { ...base, blocks: settleStreaming(base.blocks), status: 'working' }
+      const added = pushBlock(settleStreaming(base.blocks), kind === 'note' ? { kind: 'notice', id: input.id, text: formatInternalWakeNotice(parsed.text), error: false } : {
         kind: 'user', id: input.id, text: parsed.text, images: count, steer: false,
         ...compactObj({ imageUrls: imageUrls.length > 0 ? imageUrls : undefined, author: actorName(input.actor) }),
       })

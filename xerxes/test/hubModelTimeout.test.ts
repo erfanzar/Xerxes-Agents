@@ -6,7 +6,7 @@ import { expect, test } from 'bun:test'
 import { HUB_MODEL_MIN_TIMEOUT_MS, HUB_MODEL_TIMEOUT_MS, hubModelTimeoutMs } from '../src/daemon/hubModels.js'
 import { completeLlm, type LlmClient } from '../src/llms/client.js'
 
-test('a XERXES model call has no time limit unless one is set explicitly', () => {
+test('a Xerxes model call has no time limit unless one is set explicitly', () => {
   expect(HUB_MODEL_TIMEOUT_MS).toBe(Number.POSITIVE_INFINITY)
   expect(hubModelTimeoutMs({})).toBe(Number.POSITIVE_INFINITY)
   expect(hubModelTimeoutMs({ XERXES_HUB_MODEL_TIMEOUT_MS: '3600000' })).toBe(3_600_000)

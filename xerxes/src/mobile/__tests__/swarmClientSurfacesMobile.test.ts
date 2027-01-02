@@ -16,8 +16,8 @@ describe('Mobile PWA client/gateway surface fixes', () => {
   afterEach(() => vi.useRealTimers())
 
   it('CallEngine flushes deferred offline pendingSend after transient noise settles on a reconnected link', async () => {
-    const f = makeCallRig({ settleSteps: 12 }), transcripts: (string | null)[] = ['Deploy staging', null], sent: { text: string; messageId: string }[] = []
-    vi.mocked(f.model.transcribe).mockImplementation(async () => transcripts.shift() ?? null)
+    const f = makeCallRig({ settleSteps: 12 }), transcripts = ['Deploy staging', ''], sent: { text: string; messageId: string }[] = []
+    vi.mocked(f.model.transcribe).mockImplementation(async () => transcripts.shift() ?? '')
     vi.mocked(f.output.play).mockResolvedValue(undefined)
     f.reply.mockImplementation(async (text, _s, _t, messageId) => { sent.push({ text, messageId }); return { id: 'reply-1', text: 'Deploying now.', role: 'assistant' } })
     await f.engine.start('standard'); f.engine.setConnected(false)

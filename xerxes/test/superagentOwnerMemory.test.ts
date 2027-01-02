@@ -128,10 +128,24 @@ test('captures life, plans, preferences and decisions, deduplicates speech, reje
   // Momentary activity is not a lasting fact; a dated plan still is.
   expect(extractMemoryCandidates("I'm working on the login bug right now.\nI am going to the gym tonight.\nI'm visiting the office this afternoon.\nI am studying at the moment.")).toEqual([])
   expect(extractMemoryCandidates('I am going to Kyoto in April.').map(c => c.text)).toEqual(['I am going to Kyoto in April.'])
+  for (const text of ['Never mind.', "I'm going to go to the hospital."]) expect(extractMemoryCandidates(text), text).toEqual([])
   for (const text of ['My API key is abc.', 'Bearer aaabbbccc', 'ghp_abcdefghijklmnopqrstuvwxyz', 'https://a:b@example.net', 'token: x', 'sk-proj-123456789012345']) {
     expect(() => f.notes.put('owner', { key: 'unsafe', kind: 'fact', text })).toThrow()
   }
   expect(f.errors).toEqual([])
+})
+
+test('a note the owner calls wrong can be removed, but not when they said nothing against it', async () => {
+  const remove = (key: string) => ({ text: '', toolCalls: [toolCall('memory_remove', { key })] })
+  const f = fixture(join(await tempDir(), 'wrong.sqlite'), [remove('tea'), answer, remove('city'), answer])
+  f.notes.put('owner', { key: 'tea', kind: 'preference', text: 'I love red tea.' })
+  f.notes.put('owner', { key: 'city', kind: 'fact', text: 'I live in Utrecht.' })
+  await f.send('Tell me about tea.')
+  expect(f.notes.list('owner')).toHaveLength(2)
+  await f.send('That note about Utrecht is wrong, I never said that.')
+  const left = f.notes.list('owner').map(e => e.text)
+  expect(left).toContain('I love red tea.')
+  expect(left).not.toContain('I live in Utrecht.')
 })
 
 test('model captures a spoken detail and an unverified observation cannot overwrite it', async () => {
@@ -392,7 +406,7 @@ for (const update of ['Actually keep two app backups per update', 'Remember: Kee
   })
 }
 
-test('a short voice decision retains the verified quote separately from XERXES’s reading', async () => {
+test('a short voice decision retains the verified quote separately from Xerxes’s reading', async () => {
   const path = join(await tempDir(), 'quote.sqlite')
   const quote = 'the second one, go', text = 'The owner chose Miles.'
   const f = fixture(path, [put('choice', text, quote), answer])

@@ -3,11 +3,13 @@
 
 import { useEffect, useSyncExternalStore, type ReactElement } from 'react'
 
+import { VoiceOrb } from '../../client/VoiceOrb.js'
 import { useCallService, useHubState } from '../context.js'
-import { voiceStateLine } from '../voice/call/presentation.js'
+import { voiceOrbInput, voiceStateLine } from '../voice/call/presentation.js'
 import { isCallActive } from '../voice/call/service.js'
 import { CallDebugCapture } from './CallDebugCapture.js'
 import { CallView } from './CallView.js'
+import { Glyph } from './Glyph.js'
 
 export function AppCallHost(): ReactElement | null {
   const call = useCallService()
@@ -25,15 +27,14 @@ export function AppCallHost(): ReactElement | null {
   return state.view === 'voice' ? <CallView /> : null
 }
 
+/** Starts a live call with Xerxes. Always opens: the voice screen says what is missing when a call cannot start yet. */
 export function ComposerVoiceButton(): ReactElement {
   const call = useCallService()
   const state = useSyncExternalStore(call.subscribe, call.getSnapshot, call.getSnapshot)
-  const hub = useHubState()
   const active = isCallActive(state.call)
   return (
-    <button type="button" className={`composer-voice${active ? ' is-active' : ''}`} aria-label={active ? 'Return to voice mode' : 'Start voice mode'} title={active ? 'Return to voice' : 'Voice mode'} aria-haspopup="dialog" disabled={!active && (hub.connection.state !== 'live' || hub.supervisor.phase !== 'ready' || hub.supervisorConfig.status === 'unconfigured')} onClick={() => call.open()}>
-      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true"><path d="M4 10v4m4-7v10m4-13v16m4-13v10m4-7v4" /></svg>
-      <span className="visually-hidden">Voice</span>
+    <button type="button" className={`composer-voice${active ? ' is-active' : ''}`} aria-label={active ? 'Return to voice mode' : 'Talk to Xerxes'} title={active ? 'Return to voice' : 'Talk to Xerxes'} aria-haspopup="dialog" onClick={() => call.open()}>
+      {active ? <VoiceOrb {...voiceOrbInput(state)} contained /> : <Glyph name="wave" />}
     </button>
   )
 }
@@ -44,7 +45,7 @@ export function CallPill(): ReactElement | null {
   if (state.view !== 'chat' || !isCallActive(state.call)) return null
   return (
     <div className="voice-pill" role="region" aria-label="Voice call in progress">
-      <button type="button" className="voice-pill-return" aria-label={`Return to voice mode — ${voiceStateLine(state)}`} onClick={() => call.open()}><span className="voice-live-dot" aria-hidden="true" /><span><strong>Voice is on</strong><span className="voice-pill-state" role="status">{voiceStateLine(state)}</span></span><span className="voice-pill-open" aria-hidden="true">↗</span></button>
+      <button type="button" className="voice-pill-return" aria-label={`Return to voice mode — ${voiceStateLine(state)}`} onClick={() => call.open()}><span className="pill-orb"><VoiceOrb {...voiceOrbInput(state)} contained /></span><span><strong>Voice is on</strong><span className="voice-pill-state" role="status">{voiceStateLine(state)}</span></span><span className="voice-pill-open" aria-hidden="true">↗</span></button>
       <button type="button" className="voice-pill-end" aria-label="End voice call" onClick={() => call.end()}><span aria-hidden="true">×</span></button>
       {state.debugCaptureEnabled ? <details className="voice-settings">
         <summary aria-label="Voice debugging">⚙</summary>

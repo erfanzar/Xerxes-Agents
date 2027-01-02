@@ -39,7 +39,7 @@ import { imageUrlContentParts, type TurnImage } from './images.js';
 import type { FactoryWorkerControl } from './factoryWorker.js';
 import type { FactoryBoardRow } from '../client/factoryBoard.js';
 import { DEFAULT_PERMISSION_MODE } from '../streaming/permissions.js';
-import { steerMessage, steerText, type SteerAuthor, type SteerInput } from '../streaming/steer.js';
+import { steerAttachments, steerMessage, steerText, type SteerAuthor, type SteerInput } from '../streaming/steer.js';
 import type { LlmClient } from '../llms/client.js';
 import type { XerxesActor } from '../types/messages.js';
 import { applyInteractionRecords, authorSummary } from './collaboration.js';
@@ -125,6 +125,13 @@ export interface DaemonSession {
     readonly systemPrompt?: string;
     readonly toolSchemas?: readonly Readonly<Record<string, unknown>>[];
   };
+  /** The running turn's own message list. `messages` only catches up when the turn ends. Never saved. */
+  liveContext?: {
+    readonly messages: readonly Readonly<Record<string, unknown>>[];
+    /** How many messages the turn started with, and the last of them, so a mid-turn summary can be noticed. */
+    readonly startCount: number;
+    readonly lastStart: object | undefined;
+  };
   readonly sessionKey: string;
   status: 'idle' | 'starting' | 'waiting' | 'working';
   systemPromptAddendum?: string;
@@ -204,7 +211,7 @@ export type TurnOrigin = 'human' | 'schedule' | 'monitor' | 'agent';
 
 /** Local human request capability. Never part of a session, replay or event. */
 export interface PersonalTurn {
-  readonly store: Pick<PersonalizationStore, 'get' | 'suggest' | 'recordUsed'>;
+  readonly store: Pick<PersonalizationStore, 'get' | 'learn' | 'recordUsed' | 'remember'>;
   readonly text: string;
   readonly context: ProfileContext;
   readonly eligible: () => boolean;
@@ -1237,7 +1244,8 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
             const appliedTexts = drained.map(steerText);
             const recorded = appliedTexts.map(e => e.trim()).filter(Boolean).map(e => ({ text: e }));
             if (recorded.length > 0) session.inflightSteers = [...(session.inflightSteers ?? []), ...recorded];
-            emitSessionEvent({ type: 'steer_applied', payload: { contents: appliedTexts, count: drained.length } });
+            const attachments = steerAttachments(drained);
+            emitSessionEvent({ type: 'steer_applied', payload: { contents: appliedTexts, count: drained.length, ...(attachments.length ? { attachments } : {}) } });
           }
           return drained;
         },

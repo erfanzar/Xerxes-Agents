@@ -17,7 +17,7 @@ describe('tool rows and tool groups', () => {
   it('folds consecutive commands into one collapsed group whose every call still expands on its own', () => {
     const html = renderEl(<BlockList blocks={[tool('1'), tool('2', 'error'), tool('3'), tool('4', 'error')]} prefix="test" />)
     expect(html.match(/class="fold tool-group"/g)).toHaveLength(1)
-    expect(html).toContain('<summary>Ran 4 commands<span class="tool-state tool-error"> · 2 failed</span></summary>')
+    expect(html).toContain('<summary><span>Ran 4 commands<span class="tool-state tool-error"> · 2 failed</span></span></summary>')
     for (const re of [/class="fold tool-row"/g, />Ran</g, /<code class="tool-target">bun test<\/code>/g, />output<\/pre>/g]) expect(html.match(re)).toHaveLength(4)
     expect(html).not.toMatch(/<details[^>]*\sopen[\s=>]/)
   })

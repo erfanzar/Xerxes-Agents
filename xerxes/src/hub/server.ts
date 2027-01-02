@@ -4,6 +4,8 @@
 import { realpath, stat } from 'node:fs/promises'
 import { basename, extname, resolve, sep } from 'node:path'
 import type { ServerWebSocket } from 'bun'
+import { parseUsageReport, type UsageProfileView } from '../auth/usageView.js'
+import { HUB_SPEECH_MAX_BYTES, HUB_SPEECH_MEDIA_TYPE, HUB_SPEECH_PATH } from '../client/hubSpeech.js'
 import { VOICE_MODELS_PATH_PREFIX } from '../client/voiceModelManifest.js'
 import { canSeeWorkspace, effectiveScopes, grantedSessionIds, hasScope, type AccessTarget, type HubGrant, type HubScope } from '../security/principal.js'
 import { resolveSessionKey, type CommandBackend, type HubCommandRouter } from './commandRouter.js'
@@ -21,6 +23,7 @@ import {
 import type { PoolHealth } from './runtimePool.js'
 import { SLACK_CALLBACK_PATH } from './slack/integration.js'
 import type { SubscriptionManager, SubscriptionSink } from './subscriptions.js'
+import { HubSpeechError, SPEECH_UNAVAILABLE, type HubSpeech, type HubSpeechFailure } from './voice/builtInSpeech.js'
 import { VoiceModelsUnavailable, type HubVoiceModelStore } from './voice/modelStore.js'
 import { voiceSocketData, type HubVoiceRoute, type VoiceSocketData } from './voice/route.js'
 
@@ -48,7 +51,7 @@ export interface HubServerOptions {
   readonly rateLimit?: { readonly principal?: RateWindow; readonly api?: RateWindow; readonly assets?: RateWindow }
   readonly presenceTtlMs?: number; readonly methodHandlers?: Readonly<Partial<Record<HubMethod, HubMethodHandler>>>
   readonly slack?: Pick<import('./slack/integration.js').HubSlackIntegration, 'callback' | 'handlers'>
-  readonly voice?: HubVoiceRoute; readonly voiceModels?: HubVoiceModelStore
+  readonly voice?: HubVoiceRoute; readonly voiceModels?: HubVoiceModelStore; readonly speech?: HubSpeech
   readonly setRequestTimeout?: (request: Request, seconds: number) => void
   readonly ready?: () => boolean; readonly onError?: (error: unknown, context: string) => void
 }
@@ -83,6 +86,23 @@ class SlidingWindow {
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers } })
+const SPEECH_RATE: RateWindow = { limit: 60, windowMs: 60_000 }
+const SPEECH_STATUS: Readonly<Record<HubSpeechFailure, number>> = { speech_unavailable: 503, speech_busy: 503, speech_timeout: 504, speech_language: 422, speech_failed: 500, invalid_audio: 400 }
+
+/** The whole body, or undefined as soon as it is larger than allowed. */
+async function readBounded(request: Request, maxBytes: number): Promise<Uint8Array | undefined> {
+  if (Number(request.headers.get('content-length') ?? 0) > maxBytes) return undefined
+  const reader = request.body?.getReader(), chunks: Uint8Array[] = []
+  let size = 0
+  for (let part = await reader?.read(); reader && part && !part.done; part = await reader.read()) {
+    if ((size += part.value.byteLength) > maxBytes) { void reader.cancel().catch(() => undefined); return undefined }
+    chunks.push(part.value)
+  }
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+  return bytes
+}
 const isHashedAsset = (path: string): boolean => path.startsWith('/assets/') && /[-.][A-Za-z0-9_]{8,}\.(?:js|mjs|css|woff2?|png|jpe?g|svg|webp|ico|map)$/.test(basename(path))
 
 type AgentStepKind = 'text' | 'thinking' | 'tool' | 'notice'
@@ -270,10 +290,38 @@ export class HubServer {
       if (this.options.voice && path === this.options.voice.path) return await this.upgrade(request, server, info, address, this.options.voice)
       const rawPath = /^https?:\/\/[^/]+([^?#]*)/u.exec(request.url)?.[1] ?? path
       if (rawPath.startsWith(VOICE_MODELS_PATH_PREFIX) || path.startsWith(VOICE_MODELS_PATH_PREFIX) || path === '/api/hub/v1/voice/models') return await this.serveVoiceModels(request, info, rawPath, server)
+      if (path === HUB_SPEECH_PATH) return await this.serveSpeech(request, info, server)
       const handled = await identity.handleHttp(request, info)
       if (handled !== undefined) return this.secure(handled)
       return api ? this.secure(json(404, { error: 'not_found' })) : await this.serveStatic(request, path)
     } catch (e) { this.options.onError?.(e, 'http'); return this.secure(json(500, { error: 'internal' })) }
+  }
+
+  /** Speech from the owner's own devices. Recordings and what was said stay in memory and are never logged. */
+  private async serveSpeech(request: Request, info: HubHttpRequestInfo, server: Bun.Server<SocketData>): Promise<Response> {
+    const refuse = (status: number, error: string, message: string, headers: Record<string, string> = {}): Response => this.secure(json(status, { error, message }, headers))
+    let context: AuthenticatedContext | null
+    try { context = await this.options.identity!.authenticate(info) }
+    catch (e) { this.options.onError?.(e, 'authenticate speech'); return refuse(503, 'authentication_unavailable', 'The Hub could not check who is signed in. Try again.') }
+    if (!context) return refuse(401, 'unauthorized', 'Sign in to the Hub again to use voice.')
+    const { principal } = context, speech = this.options.speech
+    if (principal.kind !== 'user' || !principal.hubOwner) return refuse(403, 'forbidden', 'Only the Hub owner can use voice on this Hub.')
+    if (request.method === 'GET') return this.secure(json(200, speech?.available ? { available: true } : { available: false, message: SPEECH_UNAVAILABLE }))
+    if (request.method !== 'POST') return refuse(405, 'method_not_allowed', 'Unsupported method.', { allow: 'GET, POST' })
+    if (!originAllowed(request.headers.get('origin'), this.allowedOrigins)) return refuse(403, 'origin_not_allowed', 'This page may not send speech to the Hub.')
+    if (!speech?.available) return refuse(503, 'speech_unavailable', SPEECH_UNAVAILABLE)
+    if (request.headers.get('content-type') !== HUB_SPEECH_MEDIA_TYPE) return refuse(415, 'unsupported_audio', 'The Hub cannot read this kind of recording.')
+    if (!this.limiter.allow(`speech:${principal.id}`, SPEECH_RATE, this.clock())) return refuse(429, 'rate_limited', 'Too many recordings in a minute. Wait a moment and try again.', { 'retry-after': '60' })
+    if (this.options.setRequestTimeout) this.options.setRequestTimeout(request, 60); else server.timeout(request, 60)
+    try {
+      const audio = await readBounded(request, HUB_SPEECH_MAX_BYTES)
+      if (!audio) return refuse(413, 'recording_too_long', 'The recording is longer than 30 seconds.')
+      return this.secure(json(200, { text: await speech.transcribe(audio, request.signal) }))
+    } catch (e) {
+      const failure = e instanceof HubSpeechError ? e : new HubSpeechError('speech_failed', 'The recording did not arrive completely. Try again.')
+      if (!request.signal.aborted && (failure.code === 'speech_failed' || failure.code === 'speech_timeout')) this.options.onError?.(failure, 'speech recognition')
+      return refuse(SPEECH_STATUS[failure.code], failure.code, failure.message)
+    }
   }
 
   private async serveVoiceModels(request: Request, info: HubHttpRequestInfo, rawPath: string, server: Bun.Server<SocketData>): Promise<Response> {
@@ -785,26 +833,34 @@ export class HubServer {
     if (requested.length > 0 && allowed.length === 0) throw new HubProtocolError('forbidden', 'not permitted: usage.read is required')
     const groups = new Map<string, string[]>()
     for (const id of allowed) { const rt = this.options.workspaces.health(id)?.runtimeId ?? `workspace:${id}`; groups.set(rt, [...(groups.get(rt) ?? []), id]) }
-    const unavailable: string[] = [], rows: Record<string, unknown>[] = []
-    const merged = new Map<string, { model: string; profile?: string; calls: number; input_tokens: number; output_tokens: number; cost_usd?: number; cost_basis?: string }>()
+    const unavailable: string[] = [], rows: Record<string, unknown>[] = [], profiles: UsageProfileView[] = []
+    // Plan limits and balances describe the owner's accounts, so usage.read alone does not show them.
+    const owner = conn.context.principal.kind === 'user' && conn.context.principal.hubOwner
+    let since: number | undefined
+    const merged = new Map<string, { model: string; profile?: string; calls: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost_usd?: number; cost_basis?: string; local?: boolean }>()
     await Promise.all([...groups.entries()].map(async ([rt, ids]) => {
       const first = ids[0]!, listed = await this.options.backend.call(first, 'session.active_list', {})
       const sessKey = (listed.state === 'accepted' && Array.isArray(listed.result.sessions) ? listed.result.sessions.find(r => isRecord(r) && typeof r.key === 'string' && r.key) as { key: string } | undefined : undefined)?.key ?? 'hub:usage'
       const out = await this.options.backend.call(first, 'usage.report', { session_key: sessKey })
       if (out.state !== 'accepted') { unavailable.push(...ids); return }
+      if (owner) profiles.push(...parseUsageReport({ profiles: out.result.profiles }).profiles)
+      const from = numberField(out.result.models_since)
+      if (from !== undefined) since = Math.min(since ?? from, from)
       for (const m of Array.isArray(out.result.models) ? out.result.models : []) {
         if (!isRecord(m) || typeof m.model !== 'string') continue
         const basis = m.cost_basis === 'subscription' ? 'subscription' : undefined, profile = typeof m.profile === 'string' ? m.profile : undefined
         const key = JSON.stringify([m.model, profile ?? null, basis ?? null])
-        const prev = merged.get(key) ?? { model: m.model, ...(profile ? { profile } : {}), calls: 0, input_tokens: 0, output_tokens: 0, ...(basis ? { cost_basis: basis } : {}) }
+        const prev = merged.get(key) ?? { model: m.model, ...(profile ? { profile } : {}), calls: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, ...(basis ? { cost_basis: basis } : {}), ...(typeof m.local === 'boolean' ? { local: m.local } : {}) }
+        if (prev.local !== m.local) delete prev.local
         const inTok = numberField(m.input_tokens) ?? 0, outTok = numberField(m.output_tokens) ?? 0, cost = numberField(m.cost_usd)
         prev.calls += numberField(m.calls) ?? 0; prev.input_tokens += inTok; prev.output_tokens += outTok
+        prev.cache_read_tokens += numberField(m.cache_read_tokens) ?? 0; prev.cache_write_tokens += numberField(m.cache_write_tokens) ?? 0
         if (cost !== undefined) prev.cost_usd = (prev.cost_usd ?? 0) + cost
         merged.set(key, prev)
         rows.push({ id: `${rt}\0${key}`, input_tokens: inTok, output_tokens: outTok, ...(typeof m.cost_usd === 'number' ? { cost_usd: m.cost_usd } : {}), ...(basis ? { cost_basis: basis } : {}) })
       }
     }))
-    return { totals: aggregateUsage(rows), by_model: [...merged.values()].sort((a, b) => b.input_tokens + b.output_tokens - (a.input_tokens + a.output_tokens)), runtimes: groups.size, unavailable_workspaces: unavailable.sort() }
+    return { totals: aggregateUsage(rows), by_model: [...merged.values()].sort((a, b) => b.input_tokens + b.output_tokens - (a.input_tokens + a.output_tokens)), runtimes: groups.size, unavailable_workspaces: unavailable.sort(), ...(since === undefined ? {} : { models_since: since }), ...(owner ? { profiles } : {}) }
   }
 
   private command(conn: Conn, params: Readonly<Record<string, unknown>>): Promise<Handled> {

@@ -129,7 +129,7 @@ test('session statistics align metrics and omit duplicate context and connection
     llmDurationMs: 515 * 60_000 + 47_000, llmSteps: 1_200, toolDurationMs: 120_100, toolSteps: 906,
     inputTokens: 142_000, ttftMs: 8_500, tokensPerSecond: 43, cacheHitRate: 0.98,
   }))
-  expectMarkupContainsAll(html, ['<dl class="session-diagnostics session-diagnostics__values" aria-label="Session statistics">', '<dt>Turns</dt><dd>39</dd>', '<dt>Steps</dt><dd>2106</dd>', '<dd>8h 35m</dd>', '2m', '8.5s', '43.0 tokens/s', '<dt>Cache hit</dt><dd>98%</dd>', '142K', 'kimi-for-coding'])
+  expectMarkupContainsAll(html, ['<dl class="session-diagnostics session-diagnostics__values" aria-label="Session statistics">', '<dt>Turns</dt><dd>39</dd>', '<dt>Calls</dt><dd>2106</dd>', '<dd>8h 35m</dd>', '2m', '8.5s', '43.0 tokens/s', '<dt>Cache hit</dt><dd>98%</dd>', '142K', 'kimi-for-coding'])
   const acting = renderStats(snapshot({ turnActive: true }))
   expectNone(acting, ['connected', 'Context:', 'Unavailable', '<dt>Cache hit</dt>'])
   expect(acting).toContain('<dt>Turns</dt>')
@@ -154,7 +154,7 @@ test('session edits, the plan and the log each render as a view with a way back'
     log: [{ id: 1, turn: 1, type: 'text_part', summary: 'text=hi' }],
     tab: 'changes',
   }))
-  expectMarkupContainsAll(tabs, ['Activity', 'Session edits', 'Conversation', 'src/a.ts', 'Keep all', 'Event log', '+12', '>1/2<'])
+  expectMarkupContainsAll(tabs, ['Activity', 'Session edits', 'Back to conversation', 'src/a.ts', 'Keep all', 'Event log', '+12', '1 of 2 steps'])
   expect(render(snapshot({ tab: 'plan', planMode: true, plan: { markdown: '- [ ] one', items: [{ text: 'one', done: false }], turn: 1 } }))).toContain('Working plan')
   expectMarkupContainsAll(render(snapshot({ tab: 'log', log: [{ id: 1, turn: 2, type: 'tool_call', summary: 'name=read' }] })), ['tool_call', 'name=read'])
 })
@@ -363,7 +363,7 @@ test('the workspace menu lists known folders current-first with an add row', () 
 
 test('nonempty plans appear only in the pinned composer summary', () => {
   const html = render(snapshot({ turnActive: true, plan: { markdown: '- [x] one\n- [ ] two\n- [ ] three', items: [{ text: 'one', done: true }, { text: 'two', done: false }, { text: 'three', done: false }], turn: 2 } }))
-  expectMarkupContainsAll(html, ['aria-label="Current task"', '>1/3</span>'])
+  expectMarkupContainsAll(html, ['aria-label="Current task"', '2 left · 1/3</span>'])
   expect(html).not.toContain('class="todos"')
   expect(html.indexOf('aria-label="Current task"')).toBeGreaterThan(html.indexOf('class="composer-wrap"'))
   expect(html.indexOf('aria-label="Current task"')).toBeLessThan(html.indexOf('class="composer-dock"'))
@@ -742,12 +742,34 @@ test('the status head shows the running tool and omits unreported measurements',
     todos: [{ id: '1', content: 'one', status: 'completed' }, { id: '2', content: 'two', status: 'in_progress' }],
     blocks: [{ kind: 'tools', id: 1, running: true, items: [{ id: 't', verb: 'exec_command', arg: 'bun test', dur: '', state: 'working' }] }],
   } as Partial<Snapshot>) }))
-  expectMarkupContainsAll(html, ['Running bun test', '1 of 2', '<dt>To-dos</dt><dd>1 of 2</dd>', '50%'])
-  expect(html).not.toContain('<dt>Steps</dt><dd>1 of 2</dd>')
+  expectMarkupContainsAll(html, ['Running bun test', '>50%</span>', '1 of 2 steps', 'aria-label="Run progress"', 'aria-valuenow="50"'])
+  // Context and memory, further down the panel, shows this.
+  expect(html).not.toContain('Context used')
+  expect(html.match(/role="progressbar"/g)).toHaveLength(1)
   const head = (markup: string) => markup.slice(0, markup.indexOf('</div>'))
   expect(head(html)).not.toContain('$0.42')
   expect(head(htmlOf(createElement(RailStatus, { snap: snapshot({ costUsd: 0.42 }) })))).toContain('$0.42')
-  expectNone(htmlOf(createElement(RailStatus, { snap: snapshot({ turnActive: true, contextMax: 256_000 }) })), ['railstatus__track', 'context'])
+  expectNone(htmlOf(createElement(RailStatus, { snap: snapshot({ turnActive: true, contextMax: 256_000 }) })), ['progressbar', 'Context used'])
+})
+
+test('the current run shows a percentage only for steps that belong to it', () => {
+  const rail = (overrides: Partial<Snapshot>) => htmlOf(createElement(RailStatus, { snap: snapshot(overrides) }))
+  const steps = (done: number, total: number) => Array.from({ length: total }, (_, i) => ({ id: `${i}`, content: `Step ${i + 1}`, status: i < done ? 'completed' as const : 'pending' as const }))
+  const ask = (id: number) => ({ kind: 'user' as const, id, text: 'Go' })
+  const wrote = { kind: 'tools' as const, id: 2, running: false, items: [{ id: 't', verb: 'Update to-dos', name: 'TodoWriteTool', arg: '', dur: '', state: 'done' as const }] }
+  // No plan, no number.
+  expectNone(rail({ turnActive: true, todos: null }), ['runprogress', '%'])
+  // Rounds down: 100% means every step is finished.
+  expect(rail({ turnActive: true, todos: steps(199, 200) })).toContain('>99%</span>')
+  // A finished list from an earlier run does not open the next one at 100%.
+  expectNone(rail({ turnActive: true, todos: steps(4, 4), blocks: [ask(1), wrote, ask(3)] }), ['runprogress', 'Step 1'])
+  expect(rail({ turnActive: true, todos: steps(4, 4), blocks: [ask(1), wrote] })).toContain('>100%</span>')
+  // A message still waiting in the queue has not started a run.
+  expect(rail({ turnActive: true, todos: steps(4, 4), blocks: [ask(1), wrote, ask(3)], queue: [{ id: 3, blockId: 3, text: 'Go' }] } as Partial<Snapshot>)).toContain('>100%</span>')
+  expectMarkupContainsAll(rail({ turnActive: false, todos: steps(4, 4), blocks: [ask(1), wrote] }), ['<strong>Finished</strong>', '4 of 4 steps'])
+  expect(rail({ turnActive: false, todos: steps(2, 4) })).toContain('<strong>Idle</strong>')
+  // Finished steps fold, so what is left comes first.
+  expectMarkupContainsAll(rail({ turnActive: true, todos: steps(6, 10) }), ['>60%</span>', '6 finished</summary>', 'aria-label="Steps"'])
 })
 
 test('the header view buttons keep one line beside a long task title', async () => {
@@ -756,9 +778,16 @@ test('the header view buttons keep one line beside a long task title', async () 
   expect(/:root\[data-layout='claude'\] \.atelier \.chat__head--minimal \.chat__title\{([^}]*)\}/.exec(css)?.[1] ?? '').toContain('flex:0 1 auto')
 })
 
-test('the rail folds its utilities into one drawer instead of six siblings', () => {
+test('the rail shows monitors, context and memory without opening anything', () => {
   const html = renderRail(snapshot({ changes: [{ path: 'src/a.ts', adds: 5, dels: 2, isNew: false, hunks: [] }] } as Partial<Snapshot>))
-  expectMarkupContainsAll(html, ['Terminals, monitors and diagnostics', 'Open terminals', 'Conversation usage', 'Monitors', '<dl class="session-diagnostics session-diagnostics__values" aria-label="Session statistics">', '>Touched</span>', '1 file', '>a.ts</span>', '+5', '−2'])
+  expectMarkupContainsAll(html, ['<h3>Monitors</h3>', 'New monitor', '<h3>Context and memory</h3>', 'Appears after your first message', 'Event log', 'Export log', 'Terminals', '<dl class="session-diagnostics session-diagnostics__values" aria-label="Session statistics">', '>Touched</span>', '1 file', '>a.ts</span>', '+5', '−2'])
+  expectNone(html, ['rail-drawer', 'Terminals, monitors and diagnostics', 'Conversation usage'])
+  const inChat = renderRail(snapshot({ currentId: 'session-1', sessionKey: 'session-1' }))
+  // Sizes come from the runtime, so the first paint says it is loading instead of showing empty rows.
+  const context = inChat.slice(inChat.indexOf('context-inspector'))
+  expect(context).toContain('role="status">Loading…</p>')
+  expectNone(context, ['context-section__row', 'Not assembled yet', 'Compaction'])
+  expectMarkupContainsAll(renderRail(snapshot({ connection: 'offline' })), ['Reconnect to see monitors', 'Reconnect to see what the agent has in context'])
 })
 
 test('the rail lists agents as rows, ordered by urgency, never folded away', () => {
@@ -810,7 +839,7 @@ test('Usage separates the overview, accounts and models while task statistics st
   const usage = htmlOf(createElement(DesktopRail, { panel: 'usage', snap, close: () => {}, activityDetails: null }))
   expectMarkupContainsAll(usage, ['<button role="tab" aria-selected="true" class="desktop-rail__tabmain" tabindex="0" aria-label="Usage" title="Usage">', 'role="group" aria-label="Usage view"', 'aria-pressed="true">Overview</button>', 'aria-pressed="false">Accounts</button>', 'aria-pressed="false">Models</button>', 'aria-label="Refresh usage"'])
   expectNone(usage, ['title="Activity"', 'This session', 'Cache written'])
-  expectMarkupContainsAll(htmlOf(createElement(RailStatus, { snap })), ['Session statistics', 'Turns', '>3<', 'Steps', '>9<', 'Model time', 'First response', '640ms', '58.4 tokens/s', 'Cache hit', '79%', 'Cache read', '240K', 'Cache written', '12K', 'Uncached input', '51K', 'Context'])
+  expectMarkupContainsAll(htmlOf(createElement(RailStatus, { snap })), ['Session statistics', 'Turns', '>3<', 'Calls', '>9<', 'Model time', 'First response', '640ms', '58.4 tokens/s', 'Cache hit', '79%', 'Cache read', '240K', 'Cache written', '12K', 'Uncached input', '51K'])
 })
 
 test('a Usage plan card shows its windows with reset countdowns, a balance, or the reason there is nothing', async () => {
@@ -882,8 +911,8 @@ test('the header counts the task’s sub-agents in a switcher, as DeepSeek Harne
   expect(render(snapshot({ currentTitle: 'Review vnext', fleet: [] }))).not.toContain('agent-menu--count')
 })
 
-test('to-dos live in the Activity rail in the Claude layout', () => {
-  expectMarkupContainsAll(render(snapshot({ todos: [{ id: '1', content: 'Read the diff', status: 'completed' }, { id: '2', content: 'Patch the guard', status: 'in_progress' }] as unknown as Snapshot['todos'] })), ['aria-label="To-dos"', 'Patch the guard', '>1/2<'])
+test('steps live in the Current run block of the Activity rail', () => {
+  expectMarkupContainsAll(render(snapshot({ todos: [{ id: '1', content: 'Read the diff', status: 'completed' }, { id: '2', content: 'Patch the guard', status: 'in_progress' }] as unknown as Snapshot['todos'] })), ['aria-label="Current run"', 'aria-label="Steps"', 'Patch the guard', '1 of 2 steps'])
 })
 
 test('the subagents card shows progress, each agent’s model kind, and why one failed', () => {
@@ -930,7 +959,7 @@ test('composer renders expandable steps checklist with remaining count and live 
   expectMarkupContainsAll(html, ['Inspecting Antigravity steps bridge', '2 left · 1/3', 'aria-label="Steps"', 'aria-label="Hide steps"', 'Audit daemon', 'Wire live focus', 'Verify release'])
   const doneHtml = render(snapshot({ todos: [{ id: 'plan-1', content: 'Audit daemon', status: 'completed' }, { id: 'plan-2', content: 'Wire live focus', status: 'completed' }] as unknown as Snapshot['todos'] }))
   expectMarkupContainsAll(doneHtml, ['All tasks completed', '>2/2<', 'aria-label="Show steps"'])
-  expect(doneHtml).not.toContain('aria-label="Steps"')
+  expect(doneHtml).not.toContain('composer-task-summary__steps')
 })
 
 test('NotificationToastStack renders clickable artifact, attention, failed, and finished alerts', () => {

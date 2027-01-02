@@ -19,7 +19,7 @@ export async function registerSelection(home: string, source: unknown, extension
     await mkdir(root, { mode: 0o700, recursive: true })
     const info = await lstat(root)
     if (!info.isDirectory() || (info.mode & 0o777) !== 0o700 || info.uid !== process.getuid?.() || await realpath(root) !== root) {
-      throw new Error('XERXES needs a private clipboard directory (0700).')
+      throw new Error('Xerxes needs a private clipboard directory (0700).')
     }
     // A previous process may have crashed between writing the image and removing it.
     let active = 0

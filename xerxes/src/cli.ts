@@ -21,7 +21,7 @@ const HELP_GROUPS: readonly { readonly title: string; readonly commands: readonl
       ['xerxes --agent <name|path> [prompt]', 'run one turn as a named or file-defined agent'],
       ['xerxes --resume <session_id> [prompt]', 'continue an earlier session'],
       ['xerxes headless [--prompt-file <f>] [--cwd <dir>] [--max-rounds <n>] [--approvals deny|accept-all]', 'run one unattended turn and stream JSONL events (see headless --help)'],
-      ['xerxes superagent [message]', 'open the TUI in a full-screen chat with XERXES, the Hub superagent (alias: --superagent)'],
+      ['xerxes superagent [message]', 'open the TUI in a full-screen chat with Xerxes, the Hub superagent (alias: --superagent)'],
     ],
   },
   {

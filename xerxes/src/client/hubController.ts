@@ -9,10 +9,11 @@ import {
   parseAgentDetail, parseAgentList, parseAutopilotRow, parseAutopilotView, parseConfirmation, parseHistoryPage, parseMachines, parsePresence, parseSummaries, parseSupervisorConfig, parseSupervisorMessage, parseSupervisorStep,
   parseSupervisorOptions, parseTaskOptions, parseWatchRow, parseWatchView, parseWorkingSince, parseWorkspaceDiff, parseWorkspaces, snapshotSessions, type SupervisorConfirmation,
 } from './hubParsers.js'
-import { IDLE_AGENT_DETAIL, canMutate, isHubOwner, watchKey, type DecisionKind, type HubStore } from './hubStore.js'
+import { IDLE_AGENT_DETAIL, canMutate, isHubOwner, requestSignature, watchKey, type DecisionKind, type DecisionState, type HubStore } from './hubStore.js'
 import { taskKey, type DeviceView, type WorkspaceView } from './hubTypes.js'
+import { createNeedsClient, type NeedsClient } from './needs.js'
 import type { PreparedImage } from './preparedImage.js'
-import { EMPTY_TAIL, foldSessionEvent } from './sessionFold.js'
+import { EMPTY_TAIL, foldSessionEvent, type PendingInteraction } from './sessionFold.js'
 import { createSuperagentControlClient, type SuperagentControlClient } from './superagentControl.js'
 import { usageExtrasFromResult, usageFromResult } from './usageMerge.js'
 import { arr, compactObj, mapFiltered, rec, str } from './wireSchema.js'
@@ -25,6 +26,8 @@ type ActionOutcome = { readonly ok: boolean; readonly message?: string }
 export interface HubController {
   readonly imagesSupported: boolean
   readonly superagentControl: SuperagentControlClient
+  /** What needs the Hub owner. Loads nothing for anyone else. */
+  readonly needs: NeedsClient
   start(): void
   dispose(): void
   refreshInbox(): Promise<void>
@@ -39,8 +42,12 @@ export interface HubController {
   submit(text: string, images: readonly PreparedImage[]): Promise<boolean>
   steer(text: string, images: readonly PreparedImage[]): Promise<boolean>
   stopTurn(): Promise<boolean>
-  decide(interactionId: string, decision: DecisionKind): Promise<void>
-  answerQuestion(interactionId: string, answers: Readonly<Record<string, string>>): Promise<void>
+  /** Read what a task is waiting for without opening it. */
+  loadRequests(workspaceId: string, sessionId: string): Promise<void>
+  decideFor(workspaceId: string, sessionId: string, interactionId: string, decision: DecisionKind): Promise<void>
+  answerFor(workspaceId: string, sessionId: string, interactionId: string, answers: Readonly<Record<string, string>>): Promise<void>
+  /** Send a note to the task, then decline its waiting plan so it keeps planning. */
+  revisePlanFor(workspaceId: string, sessionId: string, interactionId: string, note: string): Promise<void>
   setModel(profile: string | undefined, model: string): Promise<void>
   setEffort?(effort: string): Promise<void>
   setMode?(mode: string): Promise<void>
@@ -93,7 +100,7 @@ export const SUBSCRIBE_RETRY_MAX_MS = 30_000
 export const TYPING_IDLE_MS = 8_000
 export const RESYNC_PROBE_MS = 3_000
 export const AGENTS_UNSUPPORTED = "This Hub cannot list a task's agents yet. Update the Hub to see them."
-export const UNCONFIGURED_PROMPT = "Choose XERXES's model first. Open the Model settings and save a choice."
+export const UNCONFIGURED_PROMPT = "Choose Xerxes's model first. Open the Model settings and save a choice."
 export const IMAGES_UNSUPPORTED = 'This Hub does not accept image attachments yet. Remove the images to send your message.'
 
 const RETRIABLE_SUBSCRIBE: ReadonlySet<string> = new Set(['timeout', 'unavailable', 'rate_limited', 'internal'])
@@ -104,6 +111,17 @@ const PENDING_META_TYPES: ReadonlySet<string> = new Set([
 ])
 const DECISION_RESPONSE: Readonly<Record<DecisionKind, string>> = { once: 'approve', deny: 'reject', session: 'approve_for_session' }
 const UNKNOWN_OUTCOME = 'Could not confirm whether this was applied. Check the task before trying again.'
+export const REQUESTS_UNSUPPORTED = 'This Hub cannot show the request here. Open the task to decide.'
+
+/** The requests a `hub.history` answer says are still waiting. */
+function pendingFromHistory(frames: readonly unknown[]): readonly PendingInteraction[] {
+  let folded = EMPTY_TAIL
+  frames.forEach((raw, index) => {
+    const frame = rec(raw), type = str(frame.type)
+    if (type) folded = foldSessionEvent(folded, { id: `pending:${index}`, type, payload: rec(frame.payload) })
+  })
+  return folded.pending.slice(-50)
+}
 
 const failureMessage = (error: unknown): string => (error instanceof Error ? error.message : 'Something went wrong.')
 const isUnknownMethodMsg = (e: HubRequestError): boolean => e.code === 'invalid_request' && /unknown hub method/.test(e.message)
@@ -112,6 +130,7 @@ const isLegacyUnsupported = (e: unknown): boolean => e instanceof HubRequestErro
 const isLostSocket = (e: HubRequestError): boolean => e.code === 'disconnected' || e.code === 'offline'
 const parseMessages = (value: unknown) => mapFiltered(value, parseSupervisorMessage)
 const parseCards = (value: unknown) => mapFiltered(value, parseConfirmation)
+const CARD_DETAIL_RETRY_MS = 3_000, CARD_DETAIL_RETRY_MAX_MS = 30_000
 const imageArgs = (images: readonly PreparedImage[]): readonly Record<string, unknown>[] =>
   images.map(({ media_type, data, width, height }) => ({ media_type, data, width, height }))
 
@@ -135,9 +154,11 @@ export function createHubController(options: HubControllerOptions): HubControlle
   let detailToken = 0, detailTimer: unknown, detailLastAt = Number.NEGATIVE_INFINITY
   let presenceState: PresenceState = 'idle', typingTimer: unknown
   let relistTimer: ReturnType<typeof setTimeout> | undefined, lastRelistAt = Number.NEGATIVE_INFINITY
+  let cardDetailTimer: unknown, cardDetailTries = 0
   let wasLive = false, historyServesPending = false
   const pendingMessageIds = new Map<string, string>()
   const uncheckedCards = new Map<string, 'shared' | 'autopilot'>()
+  const sentPlanNotes = new Map<string, string>()
 
   const retryDelay = (attempt: number): number => Math.min(SUBSCRIBE_RETRY_MAX_MS, SUBSCRIBE_RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1))
   const clearTimer = (handle: unknown): undefined => { if (handle !== undefined) timers.clearTimeout(handle); return undefined }
@@ -149,6 +170,11 @@ export function createHubController(options: HubControllerOptions): HubControlle
   const superagentControl = createSuperagentControlClient({
     allowed: () => live() && isHubOwner(store.getSnapshot()),
     request: (method, params) => connection.request(method, params),
+  })
+  const needs = createNeedsClient({
+    allowed: () => live() && isHubOwner(store.getSnapshot()),
+    request: change => change === undefined ? connection.request('supervisor.needs.list', {}) : connection.request('supervisor.needs.update', { ...change }),
+    isUnsupported: isCockpitUnsupported,
   })
 
   // ── inbox ──────────────────────────────────────────────────────────
@@ -226,12 +252,7 @@ export function createHubController(options: HubControllerOptions): HubControlle
     store.dispatch({ type: 'historyLoaded', workspaceId: current.workspaceId, sessionId: current.sessionId, page, throughIds })
     if (Array.isArray(result.pending_interactions)) {
       historyServesPending = result.pending_complete !== false
-      let folded = EMPTY_TAIL
-      result.pending_interactions.forEach((raw, index) => {
-        const frame = rec(raw), type = str(frame.type)
-        if (type) folded = foldSessionEvent(folded, { id: `pending:${index}`, type, payload: rec(frame.payload) })
-      })
-      store.dispatch({ type: 'pendingRestored', workspaceId: current.workspaceId, sessionId: current.sessionId, pending: folded.pending.slice(-50), complete: historyServesPending, throughIds: pendingThrough })
+      store.dispatch({ type: 'pendingRestored', workspaceId: current.workspaceId, sessionId: current.sessionId, pending: pendingFromHistory(result.pending_interactions), complete: historyServesPending, throughIds: pendingThrough })
     }
   }
 
@@ -578,22 +599,80 @@ export function createHubController(options: HubControllerOptions): HubControlle
     }
   }
 
-  async function respond(interactionId: string, decision: DecisionKind, action: 'permission.respond' | 'question.respond', args: Record<string, unknown>): Promise<void> {
-    const current = selected()
-    if (!current) return
-    const scope = { workspaceId: current.workspaceId, sessionId: current.sessionId }
-    store.dispatch({ type: 'decision', interactionId, state: { phase: 'sending', decision }, ...scope })
-    const result = await connection.command({ ...scope, action, args })
-    if (result.state === 'accepted') store.dispatch({ type: 'decision', interactionId, state: { phase: 'resolved', decision }, ...scope })
-    else if (result.error?.code === 'interaction_already_resolved') store.dispatch({ type: 'decision', interactionId, state: { phase: 'resolved', decision, already: true, message: result.error.message }, ...scope })
-    else if (result.state === 'unknown') store.dispatch({ type: 'decision', interactionId, state: { phase: 'unknown', decision, message: UNKNOWN_OUTCOME }, ...scope })
-    else store.dispatch({ type: 'decision', interactionId, state: { phase: 'failed', decision, message: result.error?.message ?? 'The decision was not applied.' }, ...scope })
+  interface TaskScope { readonly workspaceId: string; readonly sessionId: string }
+  type RespondAction = 'permission.respond' | 'question.respond'
+
+  function publishDecision(scope: TaskScope, interactionId: string, state: DecisionState): void {
+    store.dispatch({ type: 'decision', interactionId, state, ...scope })
+    store.dispatch({ type: 'requestDecision', interactionId, state, ...scope })
   }
 
-  const decide = (interactionId: string, decision: DecisionKind): Promise<void> =>
-    respond(interactionId, decision, 'permission.respond', { request_id: interactionId, response: DECISION_RESPONSE[decision] })
-  const answerQuestion = (interactionId: string, answers: Readonly<Record<string, string>>): Promise<void> =>
-    respond(interactionId, 'once', 'question.respond', { request_id: interactionId, answers })
+  /** One path for the open task and the home screen, so a decision shows the same state in both. */
+  async function respondIn(scope: TaskScope, interactionId: string, decision: DecisionKind, action: RespondAction, args: Record<string, unknown>): Promise<void> {
+    const publish = (state: DecisionState): void => publishDecision(scope, interactionId, state)
+    publish({ phase: 'sending', decision })
+    const result = await connection.command({ ...scope, action, args })
+    if (result.state === 'accepted') publish({ phase: 'resolved', decision })
+    else if (result.error?.code === 'interaction_already_resolved') publish({ phase: 'resolved', decision, already: true, message: result.error.message })
+    else if (result.state === 'unknown') publish({ phase: 'unknown', decision, message: UNKNOWN_OUTCOME })
+    else publish({ phase: 'failed', decision, message: result.error?.message ?? 'The decision was not applied.' })
+  }
+
+  /** Only answer a request this client has read, and never twice while the first answer is open. */
+  function answerable(scope: TaskScope, interactionId: string, decision: DecisionKind): boolean {
+    const s = store.getSnapshot(), entry = s.requests[taskKey(scope.workspaceId, scope.sessionId)]
+    const open = s.selected?.workspaceId === scope.workspaceId && s.selected.sessionId === scope.sessionId ? s.selected : undefined
+    if (!entry?.items.some(i => i.id === interactionId) && !open?.tail.pending.some(i => i.id === interactionId)) return false
+    const phases = [entry?.decisions[interactionId]?.phase, open?.decisions[interactionId]?.phase]
+    if (phases.some(p => p === 'sending' || p === 'unknown' || p === 'resolved')) return false
+    if (canMutate(s, scope.workspaceId)) return true
+    publishDecision(scope, interactionId, { phase: 'failed', decision, message: 'Offline. Nothing was sent.' })
+    return false
+  }
+
+  async function respondFromHome(scope: TaskScope, interactionId: string, decision: DecisionKind, action: RespondAction, args: Record<string, unknown>): Promise<void> {
+    if (answerable(scope, interactionId, decision)) await respondIn(scope, interactionId, decision, action, args)
+  }
+
+  async function revisePlanFor(workspaceId: string, sessionId: string, interactionId: string, note: string): Promise<void> {
+    const scope = { workspaceId, sessionId }, text = note.trim()
+    if (text === '' || !answerable(scope, interactionId, 'deny')) return
+    // The note goes first: once the plan is declined the task moves on, and it must already have the reason.
+    if (sentPlanNotes.get(interactionId) !== text) {
+      publishDecision(scope, interactionId, { phase: 'sending', decision: 'deny' })
+      const sent = await connection.command({ ...scope, action: 'turn.steer', args: { text } })
+      if (sent.state !== 'accepted') {
+        const why = sent.state === 'unknown' ? 'Could not confirm that your note was sent.' : sent.error?.message ?? 'Your note was not sent.'
+        publishDecision(scope, interactionId, { phase: 'failed', decision: 'deny', message: `${why} The plan is still waiting.` })
+        return
+      }
+      sentPlanNotes.set(interactionId, text)
+      while (sentPlanNotes.size > 20) sentPlanNotes.delete(sentPlanNotes.keys().next().value as string)
+    }
+    await respondIn(scope, interactionId, 'deny', 'permission.respond', { request_id: interactionId, response: DECISION_RESPONSE.deny })
+  }
+
+  const decideFor = (workspaceId: string, sessionId: string, interactionId: string, decision: DecisionKind): Promise<void> =>
+    respondFromHome({ workspaceId, sessionId }, interactionId, decision, 'permission.respond', { request_id: interactionId, response: DECISION_RESPONSE[decision] })
+  const answerFor = (workspaceId: string, sessionId: string, interactionId: string, answers: Readonly<Record<string, string>>): Promise<void> =>
+    respondFromHome({ workspaceId, sessionId }, interactionId, 'once', 'question.respond', { request_id: interactionId, answers })
+
+  async function loadRequests(workspaceId: string, sessionId: string): Promise<void> {
+    const s = store.getSnapshot(), key = taskKey(workspaceId, sessionId), task = s.tasks[key], previous = s.requests[key]
+    if (task === undefined || !live()) return
+    const signature = requestSignature(task), items = previous?.items ?? []
+    if (previous?.phase === 'loading' && previous.signature === signature) return
+    const publish = (state: { readonly phase: 'loading' | 'ready' | 'error'; readonly items: readonly PendingInteraction[]; readonly complete: boolean; readonly error?: string }): void =>
+      store.dispatch({ type: 'requests', workspaceId, sessionId, state: { ...state, signature } })
+    publish({ phase: 'loading', items, complete: false })
+    try {
+      const result = await connection.request('hub.history', { workspace_id: workspaceId, session_id: sessionId, limit: 1 })
+      if (!Array.isArray(result.pending_interactions)) publish({ phase: 'error', items: [], complete: false, error: REQUESTS_UNSUPPORTED })
+      else publish({ phase: 'ready', items: pendingFromHistory(result.pending_interactions), complete: result.pending_complete !== false })
+    } catch (error) {
+      publish({ phase: 'error', items, complete: false, error: failureMessage(error) })
+    }
+  }
 
   async function configure(field: 'model' | 'effort' | 'mode' | 'goal', requested: string, action: 'model.set' | 'effort.set' | 'mode.set' | 'goal.set', args: Record<string, unknown>, expectedRevision?: number): Promise<void> {
     const current = selected()
@@ -649,10 +728,10 @@ export function createHubController(options: HubControllerOptions): HubControlle
   }
 
   async function revokeDevice(deviceId: string): Promise<boolean> {
-    const previous = store.getSnapshot().devices
+    const { revokeError: _, ...previous } = store.getSnapshot().devices
     store.dispatch({ type: 'devices', state: { ...previous, revokingId: deviceId } })
     try { await connection.request('hub.devices.revoke', { device_id: deviceId }); await loadDevices(); return true }
-    catch (error) { store.dispatch({ type: 'devices', state: { ...previous, phase: 'error', error: failureMessage(error) } }); return false }
+    catch (error) { store.dispatch({ type: 'devices', state: { ...previous, revokeError: { deviceId, message: failureMessage(error) } } }); return false }
   }
 
   async function loadUsage(): Promise<void> {
@@ -747,14 +826,25 @@ export function createHubController(options: HubControllerOptions): HubControlle
       const result = await connection.request('supervisor.thread.open', threadId ? { thread_id: threadId } : {})
       const resolvedId = str(result.thread_id) ?? (thread === 'shared' ? supervisorThread : threadId)
       if (thread === 'shared') supervisorThread = resolvedId
-      restoreSupervisorSteps(thread, result.steps)
       store.dispatch({
         type: 'threadRefreshed', thread, messages: parseMessages(result.messages), confirmations: parseCards(result.confirmations),
         working: result.busy === true, workingSince: parseWorkingSince(result.busy, result.working_since), ...compactObj({ threadId: resolvedId }),
       })
+      restoreSupervisorSteps(thread, result.steps)
+      if (thread === 'shared') {
+        cardDetailTries = 0
+        // The first open failed before it could read the model.
+        if (store.getSnapshot().supervisorConfig.phase === 'idle') void supervisorConfigGet()
+      }
     } catch (error) {
       if (thread === 'shared' && error instanceof HubRequestError && error.code === 'unsupported') store.dispatch({ type: 'supervisor', patch: { phase: 'unsupported' } })
       else if (thread === 'autopilot' && error instanceof HubRequestError && AUTOPILOT_HIDDEN_CODES.has(error.code)) store.dispatch({ type: 'autopilotThread', patch: { phase: 'hidden' } })
+      else if (thread === 'shared' && live() && !(error instanceof HubRequestError && error.code === 'forbidden')
+        && store.getSnapshot().supervisor.confirmations.some(c => c.needsDetail && c.state === 'pending' && !(c.expiresAt !== undefined && Date.parse(c.expiresAt) <= now()))) {
+        // A card still waits for its full request and cannot be confirmed without it. After a reconnect every thread is read again anyway.
+        cardDetailTimer = clearTimer(cardDetailTimer)
+        cardDetailTimer = timers.setTimeout(() => { cardDetailTimer = undefined; if (live()) void refreshOneThread('shared') }, Math.min(CARD_DETAIL_RETRY_MAX_MS, CARD_DETAIL_RETRY_MS * 2 ** Math.min(cardDetailTries++, 8)))
+      }
     }
   }
 
@@ -930,8 +1020,19 @@ export function createHubController(options: HubControllerOptions): HubControlle
     return true
   }
 
+  /** A live update may settle a card before its answer arrives. Nothing unknown or late may undo that. */
+  function cardSettled(confirmationId: string, thread: 'shared' | 'autopilot'): boolean {
+    const view = store.getSnapshot(), shown = (thread === 'shared' ? view.supervisor : view.autopilotThread).confirmations.find(c => c.id === confirmationId)
+    return shown !== undefined && shown.state !== 'pending' && shown.state !== 'confirming'
+  }
+
   async function recheckCard(confirmationId: string, thread: 'shared' | 'autopilot'): Promise<void> {
-    try { await readCardOutcome(confirmationId, thread) } catch { /* re-checked on next reconnect */ }
+    if (cardSettled(confirmationId, thread)) { uncheckedCards.delete(confirmationId); return }
+    try { await readCardOutcome(confirmationId, thread) } catch (error) {
+      // Anything else is checked again on the next reconnect.
+      if (!(error instanceof HubRequestError && error.code === 'not_found') || !uncheckedCards.delete(confirmationId) || cardSettled(confirmationId, thread)) return
+      patchCardIn(thread)(confirmationId, { state: 'failed', message: 'This is settled, but its outcome is no longer listed. Check the chat before you ask again.' })
+    }
   }
 
   async function respondToCard(threadId: string | undefined, thread: 'shared' | 'autopilot', confirmationId: string, decision: 'confirm' | 'cancel'): Promise<void> {
@@ -944,19 +1045,25 @@ export function createHubController(options: HubControllerOptions): HubControlle
       uncheckedCards.delete(confirmationId)
       const fallbackState = decision === 'confirm' ? 'confirmed' : 'cancelled'
       const updated = parseConfirmation(result.confirmation ?? { id: confirmationId, state: fallbackState })
+      if (updated?.state === 'confirming' && cardSettled(confirmationId, thread)) return
       patchCard(confirmationId, updated ? { state: updated.state, ...compactObj({ message: updated.message }) } : { state: fallbackState })
+      // Not settled yet: ask again after the next reconnect if no update arrives.
+      if (updated?.state === 'confirming') uncheckedCards.set(confirmationId, thread)
     } catch (error) {
+      if (cardSettled(confirmationId, thread)) return
       if (error instanceof HubRequestError && error.uncertain) {
         try { if (await readCardOutcome(confirmationId, thread)) return } catch { /* fall through */ }
+        if (cardSettled(confirmationId, thread)) return
         uncheckedCards.set(confirmationId, thread)
         patchCard(confirmationId, { state: 'confirming', message: 'Checking what happened…' })
         return
       }
       if (error instanceof HubRequestError && TRANSIENT_CARD.has(error.code)) {
-        patchCard(confirmationId, { state: before === 'confirming' ? 'pending' : before, message: `${failureMessage(error)} Try again.` })
+        // A card that had already failed keeps its Try again button, for the answer just given.
+        patchCard(confirmationId, { state: before === 'confirming' ? 'pending' : before, message: `${failureMessage(error)} Try again.`, ...(before === 'failed' ? { failedDecision: decision } : {}) })
         return
       }
-      patchCard(confirmationId, { state: error instanceof HubRequestError && error.code === 'conflict' ? 'expired' : 'failed', message: failureMessage(error) })
+      patchCard(confirmationId, { state: error instanceof HubRequestError && error.code === 'conflict' ? 'expired' : 'failed', message: failureMessage(error), failedDecision: decision })
     }
   }
 
@@ -970,7 +1077,9 @@ export function createHubController(options: HubControllerOptions): HubControlle
     if (s.supervisorConfig.phase !== 'idle') void supervisorConfigGet()
     if (s.autopilot.phase !== 'idle' && !s.autopilot.unsupported) void loadAutopilot()
     if (s.watch.phase !== 'idle' && !s.watch.unsupported) void loadWatches()
+    if (needs.getSnapshot().phase !== 'idle') void needs.load()
     void refreshThreads()
+    for (const key of Object.keys(s.requests)) { const task = s.tasks[key]; if (task) void loadRequests(task.workspaceId, task.id) }
     const current = selected()
     if (reconnected && current?.send.phase === 'failed') store.dispatch({ type: 'send', state: { phase: 'idle' }, workspaceId: current.workspaceId, sessionId: current.sessionId })
     if (current && !sessionSub && !startingSelected) void startSelected(current.workspaceId, current.sessionId)
@@ -993,7 +1102,7 @@ export function createHubController(options: HubControllerOptions): HubControlle
     const step = parseSupervisorStep(payload.step)
     if (step) store.dispatch({ type: 'supervisorStep', thread, step })
     const stopped = thread === 'shared'
-      ? messages.some(m => m.role === 'xerxes' || (m.role === 'system' && m.text.startsWith('XERXES stopped')))
+      ? messages.some(m => m.role === 'xerxes' || (m.role === 'system' && /^xerxes stopped/i.test(m.text)))
       : messages.some(m => m.role === 'xerxes')
     const working = payload.activity === 'working'
     if (working || payload.activity === 'idle' || stopped) {
@@ -1020,12 +1129,19 @@ export function createHubController(options: HubControllerOptions): HubControlle
       if (type === 'hub.presence') {
         const p = parsePresence(payload)
         if (p) store.dispatch({ type: 'presence', workspaceId: p.workspaceId, ...compactObj({ sessionId: p.sessionId }), entries: p.entries })
+      } else if (type === 'supervisor.thread_event' && payload.needs_changed === true) {
+        // The list is the same whichever thread is on screen.
+        void needs.load()
       } else if ((type === 'supervisor.thread_event' || type === 'supervisor.confirmation') && isAutopilotThread(payload.thread_id)) {
         applyThreadEvent('autopilot', type === 'supervisor.confirmation', payload)
       } else if ((type === 'supervisor.thread_event' || type === 'supervisor.confirmation') && typeof payload.thread_id === 'string' && payload.thread_id.startsWith(AUTOPILOT_THREAD_PREFIX)) {
         // Another owner's Autopilot thread, or ours before selfUserId is known; ignore.
+      } else if ((type === 'supervisor.thread_event' || type === 'supervisor.confirmation') && supervisorThread !== undefined && typeof payload.thread_id === 'string' && payload.thread_id !== supervisorThread) {
+        // A different thread from the one on screen, such as the Hub's Team thread beside the owner's own chat.
       } else if (type === 'supervisor.thread_event') {
         applyThreadEvent('shared', false, payload)
+        const { phase } = store.getSnapshot().supervisor
+        if (payload.refresh === true && (phase === 'ready' || phase === 'error')) void refreshOneThread('shared')
       } else if ((type as string) === 'supervisor.config_changed') {
         const view = parseSupervisorConfig(payload)
         if (view.status === 'invalid' && payload.status !== 'invalid') void supervisorConfigGet()
@@ -1048,11 +1164,12 @@ export function createHubController(options: HubControllerOptions): HubControlle
   }
 
   function dispose(): void {
-    superagentControl.dispose()
+    superagentControl.dispose(); needs.dispose()
     stopSelected()
     typingTimer = clearTimer(typingTimer)
     inboxRetryTimer = clearTimer(inboxRetryTimer)
     for (const stop of disposers.splice(0)) stop()
+    cardDetailTimer = clearTimer(cardDetailTimer)
     if (relistTimer !== undefined) clearTimeout(relistTimer)
     relistTimer = undefined
     inboxSub?.dispose(); inboxSub = undefined
@@ -1062,10 +1179,10 @@ export function createHubController(options: HubControllerOptions): HubControlle
   }
 
   return {
-    imagesSupported, superagentControl,
+    imagesSupported, superagentControl, needs,
     start, dispose, refreshInbox, openSession, closeSession, loadOlder, loadAgents, inspectAgent, closeAgent, resync,
     reconnectNow: () => { connection.reconnectNow() },
-    submit, steer, stopTurn, reconnectAcp, decide, answerQuestion,
+    submit, steer, stopTurn, reconnectAcp, loadRequests, decideFor, answerFor, revisePlanFor,
     setModel, setEffort, setMode, setGoal, loadTaskOptions, loadWorkspaceDiff,
     steerAgent, interruptAgent, renameTask, deleteTask,
     createTask, loadDevices, revokeDevice, loadUsage, setPresence, supervisorOpen, supervisorSend, supervisorRespond, supervisorCancel,

@@ -6,7 +6,7 @@ import { PROFILE_BYTES_LIMIT, PROFILE_CATEGORIES, PROFILE_PASTE_LIMIT, PROFILE_S
 import { PROFILE_PROMPT, type ProfileRejection } from '../../client/profileParse.js'
 import { profileIndex } from '../../client/personalizationRecall.js'
 import { CopyButton } from './CopyButton.js'
-import { SettingsChoices, SettingsSection } from './panelPrimitives.js'
+import { SettingsChoices, SettingsSection, SettingsSwitchRow } from './panelPrimitives.js'
 import { previewImport, previewLocalSources, reviewSelection, selectImportable, tooLong, type ImportCandidate, type ImportPreview } from './profileImport.js'
 import { readImportFiles, type ImportInput } from './profileImportFiles.js'
 import { MAX_PARTS, ProfileImportError } from './profileImportZip.js'
@@ -17,7 +17,7 @@ interface Props {
   update: (mutation: ProfileMutation) => Promise<boolean>
   project: boolean
   scan: () => Promise<LocalProfilePreview[]>
-  onClose: (imported?: number) => void
+  onClose: (imported?: number, recallOn?: boolean) => void
   onDirty: (dirty: boolean) => void
 }
 
@@ -44,6 +44,13 @@ export function ProfileCategoryChoices({ value, change, disabled }: { value: Pro
 }
 
 const PAGE = 50
+
+/** Shown only while memory is off. Turning it off was a choice, so saving a note must not undo it silently. */
+export function UseNotesSwitch({ checked, busy, change }: { checked: boolean; busy: boolean; change: (on: boolean) => void }) {
+  return <div className="rowlist settings-group">
+    <SettingsSwitchRow title="Use my notes in chats" description="Turns personal memory on, which sends your saved notes to the model you choose in private Xerxes chats" checked={checked} busy={busy} onChange={change} />
+  </div>
+}
 
 function Pager({ page, total, go }: { page: number; total: number; go: (page: number) => void }) {
   if (total <= PAGE) return null
@@ -135,6 +142,8 @@ export function ImportReview({ preview, profile, busy, save, project }: {
 }) {
   const [candidates, setCandidates] = useState(preview.candidates)
   const [page, setPage] = useState(0)
+  const [use, setUse] = useState(true)
+  const enable = use && !profile.enabled ? { enable: true as const } : {}
   const saved = useMemo(() => profileIndex(profile.notes), [profile.notes])
   const { checks, entries } = useMemo(() => reviewSelection(candidates, profile.notes, saved), [candidates, profile.notes, saved])
   const all = useMemo(() => selectImportable(candidates, profile.notes), [candidates, profile.notes])
@@ -149,8 +158,9 @@ export function ImportReview({ preview, profile, busy, save, project }: {
     <Rejected rows={preview.rejected} />
     {!candidates.length ? <p>No notes found. Try one fact per line, such as “I prefer concise answers.”</p> : <>
       <p>Import everything at once, or check only the notes you want to keep. Leave out private details. {project ? 'Project notes apply only here. Global notes apply across projects.' : 'These notes will apply across projects.'}</p>
+      {!profile.enabled && <UseNotesSwitch checked={use} busy={busy} change={setUse} />}
       <div className="profile-actions">
-        <button className="btn btn--solid" type="button" disabled={busy || !ready} onClick={() => save({ action: 'import', entries: reviewSelection(all, profile.notes, saved).entries })}>Import all {ready} {ready === 1 ? 'note' : 'notes'}</button>
+        <button className="btn btn--solid" type="button" disabled={busy || !ready} onClick={() => save({ action: 'import', entries: reviewSelection(all, profile.notes, saved).entries, ...enable })}>Import all {ready} {ready === 1 ? 'note' : 'notes'}</button>
         <button className="btn" type="button" disabled={busy || !ready} onClick={() => setCandidates(all)}>Select all</button>
         <button className="btn" type="button" disabled={busy || !count} onClick={() => setCandidates(rows => rows.map(row => ({ ...row, selected: false, replacement: null })))}>Clear all</button>
         <span role="status">{count} selected</span>
@@ -183,7 +193,7 @@ export function ImportReview({ preview, profile, busy, save, project }: {
         })}
       </div>
       <div className="profile-actions">
-        <button className="btn btn--solid" type="button" disabled={busy || !entries.length} onClick={() => save({ action: 'import', entries })}>Import {count} {count === 1 ? 'note' : 'notes'}</button>
+        <button className="btn btn--solid" type="button" disabled={busy || !entries.length} onClick={() => save({ action: 'import', entries, ...enable })}>Import {count} {count === 1 ? 'note' : 'notes'}</button>
         {count > 0 && !entries.length && <span role="alert">Resolve the checked notes marked below before importing: {candidates.flatMap((c, i) => c.selected && checks[i]!.error ? i + 1 : []).slice(0, 20).join(', ')}</span>}
       </div>
     </>}
@@ -204,13 +214,13 @@ export function PersonalizationImport({ profile, busy, update, scan, project, on
   useLayoutEffect(() => () => active.current?.abort(), [])
   useLayoutEffect(() => title.current?.focus(), [stage.step])
 
-  function reset(close: boolean, imported?: number) {
+  function reset(close: boolean, imported?: number, recallOn?: boolean) {
     active.current?.abort()
     setStage({ step: 'source' })
     setPaste('')
     setError('')
     onDirty(false)
-    if (close) onClose(imported)
+    if (close) onClose(imported, recallOn)
   }
   async function load(request: Request) {
     const { kind } = request
@@ -260,7 +270,7 @@ export function PersonalizationImport({ profile, busy, update, scan, project, on
     sending.current = true
     setSaving(true)
     try {
-      if (await update(mutation) && !active.current?.signal.aborted) reset(true, mutation.entries.length)
+      if (await update(mutation) && !active.current?.signal.aborted) reset(true, mutation.entries.length, profile.enabled || mutation.enable === true)
     } finally {
       sending.current = false
       setSaving(false)

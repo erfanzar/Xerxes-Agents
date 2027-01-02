@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { useEffect, useId, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react'
 
 import { checkPairLink } from '../repairLink.js'
 import { cameraErrorMessage, startQrScanner, type RunningScanner } from '../repairScanner.js'
@@ -12,7 +12,8 @@ function openInPlace(href: string): void {
   if (before === '/pair') window.location.reload()
 }
 
-export function SignedOut({ reason, openLink = openInPlace }: { reason: string; openLink?: (href: string) => void }): ReactElement {
+/** Scan a pairing code, or paste its link. */
+export function PairScanner({ openLink = openInPlace, children }: { openLink?: ((href: string) => void) | undefined; children?: ReactNode }): ReactElement {
   const [scanning, setScanning] = useState(false)
   const [message, setMessage] = useState<string | undefined>(undefined)
   const [pasted, setPasted] = useState('')
@@ -39,14 +40,7 @@ export function SignedOut({ reason, openLink = openInPlace }: { reason: string; 
   }, [scanning])
 
   return (
-    <section aria-labelledby="revoked-title" className="repair">
-      <h1 id="revoked-title" className="page-title">Signed out</h1>
-      <p>{reason}</p>
-      <ol className="repair-steps">
-        <li>On the desktop, open the Hub and choose <strong>Pair a phone</strong>.</li>
-        <li>Tap <strong>Scan pairing QR code</strong> below and point this phone at the code.</li>
-        <li>If the desktop asks, check that both screens show the same code and confirm it.</li>
-      </ol>
+    <>
       {scanning ? (
         <div className="repair-scanner">
           <video ref={video} className="repair-video" muted playsInline aria-label="Camera view for the pairing QR code" />
@@ -54,7 +48,7 @@ export function SignedOut({ reason, openLink = openInPlace }: { reason: string; 
           <button type="button" className="btn" onClick={() => setScanning(false)}>Cancel</button>
         </div>
       ) : <button type="button" className="btn btn-primary repair-scan" onClick={() => { setMessage(undefined); setScanning(true) }}>Scan pairing QR code</button>}
-      <p className="repair-note">Scan here rather than with the iPhone Camera app: the Camera app opens Safari, which signs in Safari instead of this app.</p>
+      {children}
       <details className="repair-paste">
         <summary>Paste the pairing link instead</summary>
         <form onSubmit={e => { e.preventDefault(); open(pasted) }}>
@@ -63,6 +57,23 @@ export function SignedOut({ reason, openLink = openInPlace }: { reason: string; 
         </form>
       </details>
       {message === undefined ? null : <p id={errorId} role="alert" className="field-error">{message}</p>}
+    </>
+  )
+}
+
+export function SignedOut({ reason, openLink }: { reason: string; openLink?: (href: string) => void }): ReactElement {
+  return (
+    <section aria-labelledby="revoked-title" className="repair">
+      <h1 id="revoked-title" className="page-title">Signed out</h1>
+      <p>{reason}</p>
+      <ol className="repair-steps">
+        <li>On the desktop, open the Hub and choose <strong>Pair a phone</strong>.</li>
+        <li>Tap <strong>Scan pairing QR code</strong> below and point this phone at the code.</li>
+        <li>If the desktop asks, check that both screens show the same code and confirm it.</li>
+      </ol>
+      <PairScanner openLink={openLink}>
+        <p className="repair-note">Scan here rather than with the iPhone Camera app: the Camera app opens Safari, which signs in Safari instead of this app.</p>
+      </PairScanner>
       <p className="repair-note">This page will not reconnect on its own.</p>
     </section>
   )

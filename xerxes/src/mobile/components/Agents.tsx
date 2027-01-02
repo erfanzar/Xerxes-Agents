@@ -27,6 +27,10 @@ const agentLine = (agent: AgentRow, now: number): string => {
   return [agent.toolCalls !== undefined ? plural(agent.toolCalls, 'tool call') : '', agent.model ?? '', when !== undefined ? `updated ${relativeTime(when, now)}` : ''].filter(Boolean).join(' · ')
 }
 
+/** Above this many agents the list takes the whole screen. */
+const SHORT_LIST = 4
+const agentRank = (agent: AgentRow): number => { const s = agentStatus(agent.status); return s.tone === 'problem' ? 0 : s.active ? 1 : 2 }
+
 export function TodoCard({ todos }: { todos: readonly TodoItem[] | undefined }): ReactElement | null {
   if (!todos?.length) return null
   const done = todos.filter(t => t.status === 'completed').length
@@ -67,7 +71,7 @@ function AgentList({ agents, now, onOpen, onRetryList }: Pick<AgentsPanelProps, 
       {agents.phase === 'ready' && agents.rows.length === 0 ? <p className="empty">This task has not started any agents.</p> : null}
       {agents.rows.length === 0 ? null : (
         <ul className="agent-list" aria-label="Agents">
-          {agents.rows.map(agent => {
+          {[...agents.rows].sort((a, b) => agentRank(a) - agentRank(b)).map(agent => {
             const meta = agentLine(agent, now)
             return (
               <li key={agent.id}>
@@ -112,7 +116,7 @@ function AgentDetail({ detail, now, canMutate, onBack, onRetryDetail, onSteerAge
               <button type="submit" className="btn btn-primary" disabled={busy || steerDraft.trim() === ''}>Send</button>
             </form>
           ) : null}
-          {onInterruptAgent !== undefined ? <button type="button" className="btn btn-danger" disabled={busy} onClick={() => { if (!busy) void run(() => onInterruptAgent(detail.agentId!), 'Stop requested.', 'Could not stop agent.') }}>Stop agent</button> : null}
+          {onInterruptAgent !== undefined ? <button type="button" className="btn" disabled={busy} onClick={() => { if (!busy) void run(() => onInterruptAgent(detail.agentId!), 'Stop requested.', 'Could not stop agent.') }}>Stop agent</button> : null}
           {feedback !== undefined ? <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'field-error' : 'block-meta'}>{feedback.text}</p> : null}
         </div>
       ) : null}
@@ -134,7 +138,8 @@ export function AgentsPanel(props: AgentsPanelProps): ReactElement {
 }
 
 export function AgentsSheet({ onClose, ...panel }: AgentsPanelProps & { readonly onClose: () => void }): ReactElement {
-  return <Sheet title={panel.detail.agentId === undefined ? 'Agents' : panel.detail.agent === undefined ? 'Agent' : agentTitle(panel.detail.agent)} onClose={onClose} fullScreen><AgentsPanel {...panel} /></Sheet>
+  const full = panel.detail.agentId !== undefined || panel.agents.rows.length > SHORT_LIST
+  return <Sheet title={panel.detail.agentId === undefined ? 'Agents' : panel.detail.agent === undefined ? 'Agent' : agentTitle(panel.detail.agent)} onClose={onClose} fullScreen={full}><AgentsPanel {...panel} /></Sheet>
 }
 
 export function agentsButtonLabel(rows: readonly AgentRow[], counts: { readonly total: number; readonly active: number } | undefined): string | undefined {

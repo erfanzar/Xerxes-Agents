@@ -6,6 +6,7 @@ import { FunctionExecutionError, ValidationError } from '../core/errors.js'
 import { errorMessage } from '../core/parse.js'
 import type { BoundCommandSandbox } from '../security/commandSandbox.js'
 import { isReadOnlyInvocation } from '../security/shellAnalysis.js'
+import type { RememberAboutUser } from '../memory/rememberAboutUser.js'
 import { validateToolArguments } from '../runtime/argumentValidation.js'
 import type { ChatMessage } from '../types/messages.js'
 import type { JsonObject, ToolCall, ToolDefinition } from '../types/toolCalls.js'
@@ -19,6 +20,8 @@ export interface ToolExecutionContext {
   readonly visibleToolNames?: readonly string[]
   /** Lean turns send a smaller core than deferred loading, so every tool outside visibleToolNames is loadable. */
   readonly loadHidden?: boolean
+  /** Set only for the RememberAboutUser call of a private Desktop turn, never for delegated agents. */
+  readonly rememberAboutUser?: RememberAboutUser
 }
 
 export interface ToolCapabilities {

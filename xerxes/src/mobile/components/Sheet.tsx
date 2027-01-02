@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject } from 'react'
 
 import type { PresenceChip } from '../../client/hubTypes.js'
 
@@ -131,8 +131,11 @@ export function PresenceChips({ chips, showDevices = false }: { chips: readonly 
   )
 }
 
+/** Set around a sheet that was opened from another one, so it can go back there. */
+export const SheetBack = createContext<(() => void) | undefined>(undefined)
+
 export function Sheet({ title, onClose, children, tall = false, fullScreen = false }: { title: string; onClose: () => void; children: ReactNode; tall?: boolean; fullScreen?: boolean }): ReactElement {
-  const titleId = useId()
+  const titleId = useId(), back = useContext(SheetBack)
   const panel = useRef<HTMLDivElement>(null)
   const onKeyDown = useFocusTrap(panel, onClose)
   return (
@@ -140,6 +143,7 @@ export function Sheet({ title, onClose, children, tall = false, fullScreen = fal
       <button type="button" className="sheet-backdrop" aria-label="Close" tabIndex={-1} onClick={onClose} />
       <div ref={panel} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className={`sheet${tall ? ' sheet-tall' : ''}${fullScreen ? ' sheet-fullscreen' : ''}`} onKeyDown={onKeyDown}>
         <header className="sheet-head">
+          {back === undefined ? null : <button type="button" className="btn btn-quiet sheet-close sheet-back" aria-label="Back" onClick={back}><Icon d="M10 3.5L5.5 8l4.5 4.5" size={17} strokeWidth={1.7} roundJoin /></button>}
           <h2 id={titleId}>{title}</h2>
           <button type="button" className="btn btn-quiet sheet-close" aria-label="Close dialog" onClick={onClose}>
             <Icon d="M4 4l8 8M12 4l-8 8" size={15} strokeWidth={1.9} /><span className="visually-hidden">Close</span>

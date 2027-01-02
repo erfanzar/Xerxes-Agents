@@ -6,7 +6,7 @@ import {
   compressFailureSalientText, fitSurrogateSafeText, hasSalientFailureLines,
   isCommandOrDiagnosticTool, safeSlicePrefix,
 } from './failureSalientPreview.js'
-import { omittedScreenshotMarker, SCREENSHOT_RESULT_PREFIX } from './screenshotSuperseder.js'
+import { omittedScreenshotMarker, savedImagePaths, SCREENSHOT_RESULT_PREFIX } from './screenshotSuperseder.js'
 import { isRecord } from './shared.js'
 
 export const DEFAULT_TOOL_RESULT_MAX_CHARS = 4_000
@@ -158,6 +158,8 @@ const RECOVERY_ARG_KEYS = ['file_path', 'path', 'notebook_path', 'cmd', 'command
 export function toolResultRecoveryHint(content: unknown, toolName: string | undefined, args: Readonly<Record<string, unknown>> | undefined): string {
   const path = persistedOutputPath(content)
   if (path) return `full output saved at ${path}`
+  const images = savedImagePaths(content)
+  if (images.length) return `reopen the images with ViewImage: ${images.join(', ')}`
   let arg = ''
   for (const k of RECOVERY_ARG_KEYS) {
     const v = args?.[k]

@@ -13,12 +13,12 @@ const areas: Record<string, readonly string[]> = {
   'Data and Excel': ['CSVProcessor', 'XlsxReader', 'XlsxWriter', 'XlsxConvert', 'JSONProcessor', 'TextProcessor', 'DataConverter', 'DateTimeProcessor'],
   Web: ['DuckDuckGoSearch', 'GoogleSearch', 'WebScraper', 'RSSReader', 'APIClient', 'URLAnalyzer'],
   'Mail and calendar': ['gmail_search', 'gmail_read', 'gmail_draft', 'gmail_send', 'calendar_list', 'calendar_create', 'calendar_update', 'calendar_delete'],
-  'Images and audio': ['vision_analyze', 'generate_image', 'text_to_speech', 'transcribe_audio'],
+  'Images and audio': ['ViewImage', 'vision_analyze', 'generate_image', 'text_to_speech', 'transcribe_audio'],
   'Desktop control': ['computer_use'],
-  'Persistent memory': ['agent_memory_status', 'agent_memory_read', 'agent_memory_write', 'agent_memory_append', 'agent_memory_list', 'agent_memory_search', 'agent_memory_journal'],
+  'Persistent memory': ['agent_memory_status', 'agent_memory_read', 'agent_memory_write', 'agent_memory_append', 'agent_memory_list', 'agent_memory_search', 'agent_memory_journal', 'RememberAboutUser'],
   'Agents and tasks': ['AgentTool', 'SpawnAgents', 'Workflow', 'SendMessageTool', 'TaskCreateTool', 'TaskGetTool', 'TaskListTool', 'TaskOutputTool', 'TaskStopTool', 'TaskUpdateTool', 'AwaitAgents', 'CheckAgentMessages', 'PeekAgent', 'ResetAgent', 'HandoffTool', 'AskAdvisor', 'list_available_models'],
   'Plans, documents and modes': ['PlanTool', 'TodoWriteTool', 'ArtifactTool', 'EnterPlanModeTool', 'ExitPlanModeTool', 'SetInteractionModeTool', 'get_goal', 'create_goal', 'update_goal'],
-  'Skills and setup': ['SkillTool', 'create_project_setup', 'PluginManageTool'],
+  'Skills and setup': ['SkillTool', 'create_project_setup', 'PluginManageTool', 'ReconnectMcpServerTool'],
   'Schedules and watchers': ['manage_schedule', 'list_schedules', 'monitor_terminal', 'monitor_file', 'monitor_websocket', 'list_monitor_sources', 'monitor_webhook', 'list_monitors', 'stop_monitor'],
 }
 

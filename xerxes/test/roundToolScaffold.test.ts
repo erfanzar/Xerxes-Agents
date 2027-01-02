@@ -64,6 +64,28 @@ test('deferred runner records live schemas, estimates projected history and keep
   })
 })
 
+for (const ending of ['finishes', 'is stopped'] as const) {
+  test(`a running turn exposes its live messages and drops them when it ${ending}`, () => withTempDir(async cwd => {
+    const session = sessionFor(cwd), controller = new AbortController()
+    session.messages = [{ role: 'user', content: 'earlier question' }, { role: 'assistant', content: 'earlier answer' }]
+    const seen: { start: number; added: number; saved: number }[] = []
+    const runner = new AgentTurnRunner({
+      model, tools: [search], permissionMode: 'accept-all', toolExecutor: { execute: async () => 'found' },
+      llm: { async *stream() {
+        const live = session.liveContext
+        if (live) seen.push({ start: live.startCount, added: live.messages.length - live.startCount, saved: session.messages.length })
+        if (seen.length === 1) yield { toolCalls: [call(1)] }
+        else if (ending === 'is stopped') { controller.abort(); controller.signal.throwIfAborted() }
+        else yield { content: 'done' }
+      } },
+    })
+    try { for await (const event of runner.run(session, 'continue', controller.signal)) void event } catch (error) { if (!controller.signal.aborted) throw error }
+    // The prompt, then the prompt with the tool call and its result. The saved list has not moved yet.
+    expect(seen).toEqual([{ start: 2, added: 1, saved: 2 }, { start: 2, added: 3, saved: 2 }])
+    expect(session.liveContext).toBeUndefined()
+  }))
+}
+
 for (const mode of ['no reducer', 'disabled', 'cooldown', 'retry'] as const) {
   test(`output room matches the actual prompt during ${mode}`, () => withTempDir(async cwd => {
     const session = sessionFor(cwd)

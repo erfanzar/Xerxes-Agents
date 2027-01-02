@@ -1,29 +1,27 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { useEffect, useId, useRef, useState, type ReactElement } from 'react'
+import { useId, useRef, useState, type ReactElement } from 'react'
 
-import { AUTOPILOT_THREAD_NOTE, autoCardNote, autopilotChipText, pendingBadgeLabel } from '../../client/autopilot.js'
+import { AUTOPILOT_THREAD_NOTE, autoCardNote, pendingBadgeLabel } from '../../client/autopilot.js'
 import { newCommandId } from '../../client/bridge.js'
 import { relativeTime } from '../../client/format.js'
 import type { ConfirmationState, SupervisorConfirmation, SupervisorMessage, SupervisorStep } from '../../client/hubParsers.js'
-import { activeAutopilotRows, autopilotPendingCount, autopilotThreadAvailable, isHubOwner } from '../../client/hubStore.js'
-import { SuperagentControlPanel } from '../../client/SuperagentControlPanel.js'
+import { autopilotPendingCount, autopilotThreadAvailable } from '../../client/hubStore.js'
 import { splitCards, withRecords } from '../../client/supervisorRecords.js'
 import { liveSteps, stepPhrase, threadTimeline } from '../../client/supervisorSteps.js'
-import { watchChipText } from '../../client/watch.js'
 import { useHubState, useNow, useServices } from '../context.js'
-import { supervisorHeading } from '../viewModel.js'
-import { AutopilotSheet } from './AutopilotSheet.js'
-import { CallPill, ComposerVoiceButton } from './CallControls.js'
+import { AppLink } from './AppLink.js'
+import { ComposerVoiceButton } from './CallControls.js'
 import { remainingAfterSend, withTranscript } from './Composer.js'
+import { Glyph, NeedsTile } from './Glyph.js'
 import { Markdown } from './Markdown.js'
-import { ModelChooser, ModelSheet } from './ModelChooser.js'
+import { BackButton } from './Page.js'
 import { ErrorBanner, Sheet, onCtrlEnter, useAutoGrow, useCopyText } from './Sheet.js'
 import { TalkButton } from './TalkButton.js'
 import { JumpToLatest, useFollowScroll } from './TaskTranscript.js'
 import { VoiceStatus } from './VoiceStatus.js'
-import { WatchCards, WatchSheet } from './WatchSheet.js'
+import { XerxesSettingsRows } from './You.js'
 
 export const SUPERVISOR_UNAVAILABLE = 'Supervisor not available on this hub'
 
@@ -31,11 +29,11 @@ const QUICK_PROMPTS = ['What needs me right now?', 'Summarize active tasks', 'Ch
 const STEP_MARK = { running: '…', done: '✓', error: '✕' } as const
 const SETTLED: Readonly<Record<ConfirmationState, string | undefined>> = {
   pending: undefined, confirming: undefined, confirmed: 'Confirmed.', cancelled: 'Cancelled.',
-  expired: 'Expired. Ask XERXES again if you still want this.', failed: undefined,
+  expired: 'Expired. Ask Xerxes again if you still want this.', failed: undefined,
 }
 
 export function supervisorAuthor(m: Pick<SupervisorMessage, 'role' | 'text' | 'author'>): string {
-  if (m.role === 'xerxes') return 'XERXES'
+  if (m.role === 'xerxes') return 'Xerxes'
   if (m.role === 'system') return /^autopilot\b/i.test(m.text) ? 'Autopilot' : /^watch\b/i.test(m.text) ? 'Watch' : 'Notice'
   return m.author ?? 'You'
 }
@@ -58,13 +56,14 @@ function ThreadMessage({ message: m, now }: { message: SupervisorMessage; now: n
 }
 
 export function ConfirmationCard({ item, canAct, onRespond }: { item: SupervisorConfirmation; canAct: boolean; onRespond: (decision: 'confirm' | 'cancel') => void }): ReactElement {
-  const settled = SETTLED[item.state]
+  // Only an answer that failed to send can be sent again. A card that settled as failed needs a new request.
+  const settled = SETTLED[item.state], retry = item.failedDecision
   const targets = item.targets.length === 0 ? null : <ul className="notes">{item.targets.map(t => <li key={t}>{t}</li>)}</ul>
   if (item.auto === true) {
     const running = item.state === 'pending' || item.state === 'confirming'
     return (
       <li className="card" data-auto="true">
-        <h3 className="card-title">{running ? 'XERXES is doing' : 'XERXES did'}: {item.tool}</h3>
+        <h3 className="card-title">{running ? 'Xerxes is doing' : 'Xerxes did'}: {item.tool}</h3>
         <p>{item.summary}</p>{targets}
         {item.state === 'failed'
           ? <p role="alert" className="field-error">{item.message ?? 'Autopilot tried this and it did not go through.'}</p>
@@ -74,14 +73,17 @@ export function ConfirmationCard({ item, canAct, onRespond }: { item: Supervisor
   }
   return (
     <li className="card card-attention">
-      <span className="badge badge-attention">Proposal</span>
-      <h3 className="card-title">XERXES proposes: {item.tool}</h3>
+      <p className="request-from"><NeedsTile name="shield" /><span>Proposal</span></p>
+      <h3 className="card-title">Xerxes proposes: {item.tool}</h3>
       <p>{item.summary}</p>{targets}
+      {item.detail === undefined ? null : <pre className="request-code" aria-label="Full request">{item.detail}</pre>}
+      {item.state !== 'pending' ? null : item.localOnly ? <p role="status">Confirm this one in Xerxes on your computer. You can still cancel it here.</p>
+        : item.needsDetail ? <p role="status" aria-busy="true">Loading the full request…</p> : null}
       {item.requestedBy === undefined ? null : <p className="block-meta">Requested by {item.requestedBy}. Nothing runs until you confirm.</p>}
       {item.state === 'pending' ? (
-        <div className="approval-actions" role="group" aria-label="Confirm or cancel this action">
-          <button type="button" className="btn btn-primary" disabled={!canAct} onClick={() => onRespond('confirm')}>Confirm</button>
+        <div className="actions" role="group" aria-label="Confirm or cancel this action">
           <button type="button" className="btn" disabled={!canAct} onClick={() => onRespond('cancel')}>Cancel</button>
+          {item.localOnly ? null : <button type="button" className="btn btn-primary" disabled={!canAct || item.needsDetail === true} onClick={() => onRespond('confirm')}>Confirm</button>}
         </div>
       ) : null}
       {item.state === 'confirming' ? <p role="status">Sending…</p> : null}
@@ -89,7 +91,8 @@ export function ConfirmationCard({ item, canAct, onRespond }: { item: Supervisor
       {item.state === 'failed' ? (
         <>
           <p role="alert" className="field-error">{item.message ?? 'That did not go through.'}</p>
-          <div className="approval-actions" role="group" aria-label="Try this action again"><button type="button" className="btn" disabled={!canAct} onClick={() => onRespond('confirm')}>Try again</button></div>
+          {retry === undefined || (retry === 'confirm' && (item.localOnly || item.needsDetail)) ? null
+            : <div className="actions" role="group" aria-label="Try this action again"><button type="button" className="btn" disabled={!canAct} onClick={() => onRespond(retry)}>{retry === 'cancel' ? 'Try cancelling again' : 'Try again'}</button></div>}
         </>
       ) : null}
     </li>
@@ -158,11 +161,9 @@ export function XerxesTab(): ReactElement {
   const { controller, drafts, voice } = useServices()
   const { supervisor, supervisorConfig: config } = state
   const unconfigured = config.status === 'unconfigured'
-  const [openSheet, setOpenSheet] = useState<'model' | 'autopilot' | 'watch' | 'safety' | undefined>(undefined)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [threadView, setThreadView] = useState(false)
   const [stopping, setStopping] = useState(false)
-  const autopilotChip = autopilotChipText(activeAutopilotRows(state), state.autopilot.all)
-  const watchChip = state.watch.unsupported ? undefined : watchChipText(state.watch.rows)
   const threadAvailable = autopilotThreadAvailable(state)
   const showThread = threadAvailable && threadView
   const threadPending = autopilotPendingCount(state)
@@ -170,7 +171,8 @@ export function XerxesTab(): ReactElement {
   const [fromVoice, setFromVoice] = useState(false)
   const live = state.connection.state === 'live'
   const conversation = useRef<HTMLDivElement>(null)
-  const follow = useFollowScroll(conversation, supervisor.phase === 'ready' && !showThread, [supervisor.messages, supervisor.confirmations, supervisor.working, supervisor.steps, showThread])
+  const started = supervisor.messages.length > 0 || supervisor.confirmations.length > 0
+  const follow = useFollowScroll(conversation, supervisor.phase === 'ready' && !showThread && started, [supervisor.messages, supervisor.confirmations, supervisor.working, supervisor.steps, showThread])
   const latest = useRef(text)
   const sending = useRef(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -178,7 +180,6 @@ export function XerxesTab(): ReactElement {
   const [dismissedError, setDismissedError] = useState<string | undefined>(undefined)
   const errorId = useId()
 
-  useEffect(() => { if (live) void controller.supervisorOpen() }, [controller, live])
   useAutoGrow(inputRef, text)
 
   const update = (value: string): void => {
@@ -189,7 +190,7 @@ export function XerxesTab(): ReactElement {
   const send = async (overrideText?: string): Promise<void> => {
     const raw = overrideText ?? latest.current
     const sent = raw.trim()
-    if (sending.current || sent === '' || supervisor.busy || !live) return
+    if (sending.current || sent === '' || supervisor.busy || !live || unconfigured) return
     sending.current = true; setDismissedError(undefined)
     try {
       const voiceSend = overrideText === undefined && fromVoice
@@ -212,91 +213,86 @@ export function XerxesTab(): ReactElement {
     setStopping(true); try { await controller.supervisorCancel() } finally { setStopping(false) }
   }
   const shownError = supervisor.error !== undefined && supervisor.error !== dismissedError && !supervisor.busy ? supervisor.error : undefined
-  const close = (): void => setOpenSheet(undefined)
+  const empty = text.trim() === ''
+  const model = config.config === undefined ? '' : `${config.config.model} · ${config.config.effort ?? 'default effort'}`
+  const subtitle = showThread ? 'Autopilot thread' : supervisor.working === true ? <span className="shine">Working</span> : model
+  const toggleThread = (): void => { const next = !threadView; setThreadView(next); if (next) void controller.autopilotThreadOpen() }
 
   return (
     <section className="xerxes-page" aria-labelledby="xerxes-title">
-      <CallPill />
-      <div className="page-head">
-        <div className="page-title-group">
-          <h1 id="xerxes-title" className="page-title page-title-compact">{supervisorHeading(config.config)}</h1>
-          <p className="xerxes-safety-note">Permissions stay human-only except for eligible Plan ready cards; risky actions always need the owner’s Confirm.</p>
+      <header className="bar">
+        <BackButton fallback={{ name: 'inbox' }} />
+        <div className="bar-text">
+          <h1 id="xerxes-title" className="bar-title bar-mark">Xerxes</h1>
+          {subtitle === '' ? null : <p className="bar-sub" role="status">{subtitle}</p>}
         </div>
-        <div className="page-actions">
-          {supervisor.working === true ? <span className="chip xerxes-live-badge" role="status"><span className="live-pulse" aria-hidden="true" /><span>Working</span></span> : null}
-          {isHubOwner(state) ? <button type="button" className="btn" aria-haspopup="dialog" aria-expanded={openSheet === 'safety'} onClick={() => setOpenSheet('safety')}>Safety</button> : null}
-        </div>
-      </div>
-      {openSheet === 'safety' && isHubOwner(state) ? <Sheet title="Superagent safety" onClose={close}><SuperagentControlPanel client={controller.superagentControl} online={live} /></Sheet> : null}
+        {threadAvailable ? (
+          <button type="button" className="icon-btn" aria-pressed={showThread} aria-label={showThread ? 'Back to chat' : threadPending > 0 ? `Autopilot thread, ${pendingBadgeLabel(threadPending)}` : 'Autopilot thread'} onClick={toggleThread}>
+            <Glyph name={showThread ? 'chat' : 'auto'} />{threadPending > 0 && !showThread ? <span className="icon-count" aria-hidden="true">{threadPending}</span> : null}
+          </button>
+        ) : null}
+        {supervisor.phase === 'unsupported' ? null : <button type="button" className="icon-btn" aria-haspopup="dialog" aria-label="Xerxes settings" onClick={() => setSettingsOpen(true)}><Glyph name="tune" /></button>}
+      </header>
+      {settingsOpen ? (
+        <Sheet title="Xerxes settings" onClose={() => setSettingsOpen(false)}>
+          <XerxesSettingsRows />
+        </Sheet>
+      ) : null}
       {supervisor.phase === 'unsupported' ? (
         <div role="status" className="empty-state">
           <h2>{SUPERVISOR_UNAVAILABLE}</h2>
-          <p>XERXES watches every workspace for you and proposes actions you confirm. This Hub does not offer it.</p>
-          <p className="block-meta">The Inbox, Task and Usage tabs work without it.</p>
+          <p>Xerxes watches every workspace for you and proposes actions you confirm. This Hub does not offer it.</p>
+          <p className="block-meta">Everything else works without it.</p>
         </div>
       ) : supervisor.phase === 'error' ? (
         <ErrorBanner message={`Could not open the supervisor: ${supervisor.error ?? 'unknown error'}`} onRetry={() => { void controller.supervisorOpen() }} />
       ) : (
         <>
-          <div className="config-row task-pills">
-            <button type="button" className="btn" aria-haspopup="dialog" onClick={() => setOpenSheet('model')}>{config.canEdit ? 'Model' : 'Model (view)'}</button>
-            {state.autopilot.unsupported ? null : <button type="button" className="btn" aria-haspopup="dialog" onClick={() => setOpenSheet('autopilot')}>{state.autopilot.canEdit || state.autopilot.phase !== 'ready' ? 'Autopilot' : 'Autopilot (view)'}</button>}
-            {state.watch.unsupported ? null : <button type="button" className="btn" aria-haspopup="dialog" onClick={() => setOpenSheet('watch')}>{state.watch.canEdit || state.watch.phase !== 'ready' ? 'Watch' : 'Watch (view)'}</button>}
-            {threadAvailable ? (
-              <button type="button" className="btn" aria-pressed={showThread} onClick={() => { const next = !threadView; setThreadView(next); if (next) void controller.autopilotThreadOpen() }}>
-                {showThread ? 'Back to chat' : 'Autopilot thread'}
-                {threadPending > 0 ? <span className="chip" aria-label={pendingBadgeLabel(threadPending)}> {threadPending}</span> : null}
-              </button>
-            ) : null}
-            {autopilotChip === undefined ? null : <span className="chip" role="status" aria-label="Autopilot status">{autopilotChip}</span>}
-            {watchChip === undefined ? null : <span className="chip" role="status" aria-label="Watch status">{watchChip}</span>}
-          </div>
-          {openSheet === 'model' ? <ModelSheet onClose={close} /> : null}
-          {openSheet === 'autopilot' ? <AutopilotSheet onClose={close} /> : null}
-          {openSheet === 'watch' ? <WatchSheet onClose={close} /> : null}
-          <WatchCards />
-          {unconfigured ? (
-            <div className="empty-state" role="status">
-              <h2>Choose XERXES's model</h2>
-              <p>XERXES needs a model before it can answer. {config.canEdit ? 'Pick a machine, provider profile, model and thinking effort.' : 'The Hub owner chooses it from the Xerxes tab.'}</p>
-              <ModelChooser />
-            </div>
-          ) : null}
           {showThread ? <AutopilotThreadBody /> : (
             <>
               {supervisor.phase === 'loading' || supervisor.phase === 'idle' ? <p role="status" aria-busy="true">{live ? 'Opening…' : 'Waiting for connection…'}</p> : null}
               <div ref={conversation} className="xerxes-body">
-                {supervisor.messages.length === 0 && supervisor.phase === 'ready' ? (
+                {supervisor.messages.length === 0 && supervisor.phase === 'ready' && !unconfigured ? (
                   <div className="xerxes-hero">
                     <span className="xerxes-hero-logo" aria-hidden="true" />
-                    <h2>Ask XERXES across every workspace</h2>
+                    <h2>Ask Xerxes across every workspace</h2>
                     <p>Monitor, steer, or start tasks across connected machines. Risky actions always wait for your Confirm.</p>
                     <div className="prompt-chips" role="group" aria-label="Suggested prompts">
-                      {QUICK_PROMPTS.map(p => <button key={p} type="button" className="btn prompt-chip" disabled={!live || supervisor.busy || unconfigured} onClick={() => { void send(p) }}><span>{p}</span><span className="prompt-arrow" aria-hidden="true">↗</span></button>)}
+                      {QUICK_PROMPTS.map(p => <button key={p} type="button" className="btn prompt-chip" disabled={!live || supervisor.busy} onClick={() => { void send(p) }}><span>{p}</span><span className="prompt-arrow" aria-hidden="true">↗</span></button>)}
                     </div>
                   </div>
                 ) : null}
-                <ThreadFeed messages={supervisor.messages} confirmations={supervisor.confirmations} working={supervisor.working === true} steps={supervisor.steps} idle="XERXES is thinking…" now={now} canAct={live} conversationLabel="Conversation" pendingLabel="Waiting for your confirmation" showSteps={supervisor.phase === 'ready'} onRespond={(id, d) => { void controller.supervisorRespond(id, d) }} />
+                <ThreadFeed messages={supervisor.messages} confirmations={supervisor.confirmations} working={supervisor.working === true} steps={supervisor.steps} idle="Xerxes is thinking…" now={now} canAct={live} conversationLabel="Conversation" pendingLabel="Waiting for your confirmation" showSteps={supervisor.phase === 'ready'} onRespond={(id, d) => { void controller.supervisorRespond(id, d) }} />
                 <JumpToLatest visible={follow.away} onJump={follow.toBottom} />
               </div>
               {shownError !== undefined && supervisor.phase === 'ready' ? <p id={errorId} role="alert" className="field-error">{shownError}</p> : null}
-              <VoiceStatus voice={voice} />
-              <form className="composer" data-mode="supervisor" aria-label="Message to XERXES" onSubmit={e => { e.preventDefault(); void send() }}>
+              {unconfigured ? null : <VoiceStatus voice={voice} />}
+              {unconfigured ? null : <form className="composer" data-mode="supervisor" aria-label="Message to Xerxes" onSubmit={e => { e.preventDefault(); void send() }}>
                 <div className="composer-bar">
                   <label className="field composer-field">
-                    <span className="visually-hidden">Message to XERXES</span>
-                    <textarea ref={inputRef} rows={1} value={text} placeholder="Ask XERXES…" disabled={supervisor.phase !== 'ready'} aria-invalid={shownError !== undefined ? true : undefined} aria-describedby={shownError !== undefined ? errorId : undefined} onChange={e => { update(e.target.value); setFromVoice(false) }} onKeyDown={e => onCtrlEnter(e, () => { void send() })} />
+                    <span className="visually-hidden">Message to Xerxes</span>
+                    <textarea ref={inputRef} rows={1} value={text} placeholder="Ask Xerxes…" disabled={supervisor.phase !== 'ready'} aria-invalid={shownError !== undefined ? true : undefined} aria-describedby={shownError !== undefined ? errorId : undefined} onChange={e => { update(e.target.value); setFromVoice(false) }} onKeyDown={e => onCtrlEnter(e, () => { void send() })} />
                   </label>
                   <div className="composer-submit">
+                    {/* Stop keeps its own place, so a second tap on Send can never stop Xerxes. */}
+                    {supervisor.working === true ? <button type="button" className="btn composer-disc composer-stop" disabled={!live || stopping} onClick={() => { void stopSupervisor() }}><Glyph name="stop" /><span className="visually-hidden">{stopping ? 'Stopping…' : 'Stop'}</span></button> : null}
                     <TalkButton voice={voice} onTranscript={s => { update(withTranscript(latest.current, s)); setFromVoice(true) }} />
-                    <ComposerVoiceButton />
-                    {supervisor.working === true ? <button type="button" className="btn btn-danger composer-stop" disabled={!live || stopping} onClick={() => { void stopSupervisor() }}><span className="stop-glyph" aria-hidden="true" /><span>{stopping ? 'Stopping…' : 'Stop'}</span></button> : null}
-                    <button type="submit" className="btn btn-primary composer-pill-send" disabled={supervisor.phase !== 'ready' || !live || supervisor.busy || text.trim() === ''}>{supervisor.busy ? 'Sending…' : 'Send'}</button>
+                    {empty ? <ComposerVoiceButton /> : (
+                      <button type="submit" className="btn btn-primary composer-disc" disabled={supervisor.phase !== 'ready' || !live || supervisor.busy}><Glyph name="up" /><span className="visually-hidden">{supervisor.busy ? 'Sending…' : 'Send'}</span></button>
+                    )}
                   </div>
                 </div>
-              </form>
+              </form>}
             </>
           )}
+          {unconfigured ? (
+            <div className="empty-state" role="status">
+              <span className="xerxes-hero-logo" aria-hidden="true" />
+              <h2>Choose a model to start</h2>
+              <p>{config.canEdit ? 'Xerxes needs a model before it can answer you.' : 'Xerxes needs a model before it can answer. The Hub owner chooses it under You, then Model.'}</p>
+              {config.canEdit ? <AppLink route={{ name: 'model' }} className="btn btn-primary">Choose a model</AppLink> : null}
+            </div>
+          ) : null}
         </>
       )}
     </section>

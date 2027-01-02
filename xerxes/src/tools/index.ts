@@ -33,6 +33,7 @@ import { registerPtyTools } from './ptyTools.js'
 import { registerSendMessageTool, type SendMessageToolOptions } from './sendMessage.js'
 import { registerSkillManageTool, type SkillManageOptions } from './skillManage.js'
 import { registerSystemTools } from './systemTools.js'
+import { registerViewImageTool } from './viewImage.js'
 import { PublicWebClient, registerWebTools } from './webTools.js'
 import { registerWorkspaceMemoryTools, type WorkspaceMemoryToolsOptions } from './workspaceMemory.js'
 import { registerXlsxTools } from './xlsxTools.js'
@@ -61,6 +62,7 @@ export interface CoreToolsOptions {
   readonly skillManageTools?: SkillManageOptions; readonly ptySessions?: PtySessionManager; readonly webClient?: PublicWebClient
   readonly workspaceMemoryTools?: WorkspaceMemoryToolsOptions; readonly workspaceRoot?: string
   readonly activeWorkspaceRoot?: () => string | undefined; readonly readOnlyRoots?: readonly string[]
+  readonly scratchRoot?: () => string | undefined
 }
 
 /**
@@ -98,8 +100,8 @@ export function registerCoreTools(registry: ToolRegistry, o: CoreToolsOptions = 
     throw new ConfigurationError('coreTools', 'agentMetaTools and skillManageTools both register skill_manage; configure one skill-management surface')
   }
   if (o.modelInventory) registerModelInventoryTool(registry, o.modelInventory)
-  const paths = new WorkspacePathResolver(o.workspaceRoot ?? process.cwd(), o.activeWorkspaceRoot, o.readOnlyRoots)
-  registerFileTools(registry, paths); registerApplyPatchTool(registry, paths); registerFileOutlineTool(registry, paths); registerProjectSetupTool(registry, paths)
+  const paths = new WorkspacePathResolver(o.workspaceRoot ?? process.cwd(), o.activeWorkspaceRoot, o.readOnlyRoots, o.scratchRoot)
+  registerFileTools(registry, paths); registerApplyPatchTool(registry, paths); registerFileOutlineTool(registry, paths); registerViewImageTool(registry, paths); registerProjectSetupTool(registry, paths)
   if (o.includeAiTools ?? false) registerAiTools(registry, o.aiTools ?? {})
   if (o.includeDataTools ?? true) { registerDataTools(registry, paths); registerXlsxTools(registry, { resolvePath: c => paths.resolve(c) }) }
   if (o.includeCodingTools ?? false) {

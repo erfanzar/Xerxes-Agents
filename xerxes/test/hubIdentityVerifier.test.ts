@@ -108,7 +108,7 @@ test('the hub model methods need supervisor.model, which an agent may hold and i
     expect(hubAuthorizationFailure(context({ principal_kind: 'agent', scopes: ['session.read', 'session.submit'] }), method, {})).toContain('supervisor.model')
   }
   const { root, file } = await workspace(), { privateKey, pem } = keys(); enrollHub(file, { hub_id: 'hub-1', public_key_pem: pem, project_dirs: ['/'] })
-  expect(verifier(file).verify(envelope(privateKey, 'hub.models.catalog', {}, { principal_kind: 'agent', principal_id: 'xerxes', display_name: 'XERXES', scopes: ['supervisor.model', 'grants.manage'] }), { method: 'hub.models.catalog', params: {}, projectDir: root })).toMatchObject({ ok: true, context: { scopes: ['supervisor.model'] } })
+  expect(verifier(file).verify(envelope(privateKey, 'hub.models.catalog', {}, { principal_kind: 'agent', principal_id: 'xerxes', display_name: 'Xerxes', scopes: ['supervisor.model', 'grants.manage'] }), { method: 'hub.models.catalog', params: {}, projectDir: root })).toMatchObject({ ok: true, context: { scopes: ['supervisor.model'] } })
 })
 
 test('a whole-machine pin (project_dirs ["/"]) verifies for unrelated project directories', async () => {
@@ -119,13 +119,13 @@ test('a whole-machine pin (project_dirs ["/"]) verifies for unrelated project di
 
 test('an agent envelope has its claimed scopes clamped to the agent ceiling', async () => {
   const { root, file } = await workspace(), { privateKey, pem } = keys(); enrollHub(file, { hub_id: 'hub-1', public_key_pem: pem, project_dirs: [root] })
-  expect(verifier(file).verify(envelope(privateKey, 'turn.submit', { text: 'hi' }, { principal_kind: 'agent', principal_id: 'xerxes', display_name: 'XERXES', requested_by: 'alice', confirmed_by: 'bob', scopes: ['session.submit', 'permission.respond', 'grants.manage'] }), request(root))).toMatchObject({ ok: true, context: { principal_kind: 'agent', requested_by: 'alice', confirmed_by: 'bob', scopes: ['session.submit'] } })
+  expect(verifier(file).verify(envelope(privateKey, 'turn.submit', { text: 'hi' }, { principal_kind: 'agent', principal_id: 'xerxes', display_name: 'Xerxes', requested_by: 'alice', confirmed_by: 'bob', scopes: ['session.submit', 'permission.respond', 'grants.manage'] }), request(root))).toMatchObject({ ok: true, context: { principal_kind: 'agent', requested_by: 'alice', confirmed_by: 'bob', scopes: ['session.submit'] } })
 })
 
 test('hub_owner is propagated only for signed user envelopes and stripped for agent envelopes', async () => {
   const { root, file } = await workspace(), { privateKey, pem } = keys(); enrollHub(file, { hub_id: 'hub-1', public_key_pem: pem, project_dirs: [root] }); const v = verifier(file)
   expect(v.verify(envelope(privateKey, 'turn.submit', { text: 'hi' }, { hub_owner: true }), request(root))).toMatchObject({ ok: true, context: { principal_kind: 'user', hub_owner: true } })
   const guestRes = v.verify(envelope(privateKey, 'turn.submit', { text: 'hi' }, { hub_owner: false }), request(root)); expect(guestRes.ok).toBe(true); if (guestRes.ok) expect(guestRes.context.hub_owner).toBeUndefined()
-  const agentRes = v.verify(envelope(privateKey, 'turn.submit', { text: 'hi' }, { principal_kind: 'agent', principal_id: 'xerxes', display_name: 'XERXES', hub_owner: true }), request(root)); expect(agentRes.ok).toBe(true); if (agentRes.ok) expect(agentRes.context.hub_owner).toBeUndefined()
+  const agentRes = v.verify(envelope(privateKey, 'turn.submit', { text: 'hi' }, { principal_kind: 'agent', principal_id: 'xerxes', display_name: 'Xerxes', hub_owner: true }), request(root)); expect(agentRes.ok).toBe(true); if (agentRes.ok) expect(agentRes.context.hub_owner).toBeUndefined()
   const raw = envelope(privateKey, 'turn.submit', { text: 'hi' }); expect(v.verify({ ...raw, claims: { ...raw.claims, hub_owner: 'yes' } }, request(root))).toMatchObject({ ok: false, reason: 'malformed' })
 })

@@ -75,7 +75,7 @@ async function rig(options: { timeoutMs?: number; authorizeImages?: (req: Comple
     sign(method: string, params: JsonRpcPayload, scopes: readonly string[], kind: 'agent' | 'user' = 'agent'): JsonRpcPayload {
       const claims: HubAuthClaims = {
         hub_id: 'hub-1', principal_id: 'xerxes', principal_kind: kind, ...(kind === 'agent' ? {} : { user_id: 'user-a', device_id: 'phone-a' }),
-        display_name: 'XERXES', workspace_id: 'ws-1', method, params_hash: paramsHash(params), request_id: randomUUID(), nonce: randomUUID(),
+        display_name: 'Xerxes', workspace_id: 'ws-1', method, params_hash: paramsHash(params), request_id: randomUUID(), nonce: randomUUID(),
         issued_at: Date.now(), expires_at: Date.now() + 60_000, scopes,
       }
       return { ...params, hub_auth: signHubAuth(claims, pair.privateKey) as unknown as JsonRpcPayload }
@@ -85,7 +85,7 @@ async function rig(options: { timeoutMs?: number; authorizeImages?: (req: Comple
 }
 
 const completion = (over: JsonRpcPayload = {}): JsonRpcPayload => ({
-  profile: 'work', model: 'gpt-5.1', system: 'You are XERXES.', messages: [{ role: 'user', content: 'Alice: what is running?' }], tools: [], ...over,
+  profile: 'work', model: 'gpt-5.1', system: 'You are Xerxes.', messages: [{ role: 'user', content: 'Alice: what is running?' }], tools: [], ...over,
 })
 
 test('a configured image admission passes bounded actual PNG parts through the Hub model relay', async () => {
@@ -152,7 +152,7 @@ test('complete runs one non-streaming completion and returns text, tool calls (J
       ok: true, text: 'on it', tool_calls: [{ id: 'call-1', name: 'task_list', arguments: '{"limit":3}' }], usage: { input_tokens: 120, output_tokens: 30 },
     })
     const seen = r.fake.requests[0]!; expect(seen.model).toBe('gpt-5.1'); expect(seen.maxTokens).toBe(8192)
-    expect(seen.messages[0]).toEqual({ role: 'system', content: 'You are XERXES.' }); expect(seen.messages).toHaveLength(4)
+    expect(seen.messages[0]).toEqual({ role: 'system', content: 'You are Xerxes.' }); expect(seen.messages).toHaveLength(4)
     expect(seen.tools?.[0]?.function.name).toBe('task_list'); expect(seen.thinking).toBeUndefined(); expect(r.fake.closed).toBe(1)
   } finally { await r.stop() }
 })
@@ -255,7 +255,7 @@ test('hub.enroll all_projects pins the machine: hub.list reports it and the key 
     const again = await r.client.call('hub.enroll', { hub_id: 'hub-all', public_key_pem: pem, all_projects: true, project_dirs: [r.root] })
     expect((again.hub as { project_dirs: string[] }).project_dirs).toContain('/')
     const verifier = new HubIdentityVerifier({ path: r.enrollments }), dirA = await makeTempDir('xh-all-a-'), dirB = await makeTempDir('xh-all-b-'); directories.push(dirA, dirB)
-    const signEnv = (hub_id: string, key: KeyObject) => signHubAuth({ hub_id, principal_id: 'xerxes', principal_kind: 'agent', display_name: 'XERXES', workspace_id: 'ws', method: 'hub.models.catalog', params_hash: paramsHash({}), request_id: randomUUID(), nonce: randomUUID(), issued_at: Date.now(), expires_at: Date.now() + 60_000, scopes: ['supervisor.model'] }, key)
+    const signEnv = (hub_id: string, key: KeyObject) => signHubAuth({ hub_id, principal_id: 'xerxes', principal_kind: 'agent', display_name: 'Xerxes', workspace_id: 'ws', method: 'hub.models.catalog', params_hash: paramsHash({}), request_id: randomUUID(), nonce: randomUUID(), issued_at: Date.now(), expires_at: Date.now() + 60_000, scopes: ['supervisor.model'] }, key)
     for (const projectDir of [dirA, dirB]) expect(verifier.verify(signEnv('hub-all', machine.privateKey), { method: 'hub.models.catalog', params: {}, projectDir })).toMatchObject({ ok: true })
     expect(verifier.verify(signEnv('hub-1', r.privateKey), { method: 'hub.models.catalog', params: {}, projectDir: dirA })).toMatchObject({ ok: false, reason: 'hub_not_enrolled_for_project' })
   } finally { await r.stop() }

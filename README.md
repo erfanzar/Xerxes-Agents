@@ -124,7 +124,7 @@ Install the platform-specific `.vsix` (`darwin-arm64`, `darwin-x64`, `linux-arm6
 | **External ACP Runtimes** | Switch any thread live between **Xerxes Native**, **Google Antigravity (`agy acp`)**, **Claude Code**, **OpenAI Codex**, or custom ACP commands with per-runtime model/thinking/mode controls, `ask_question` elicitation, Turbo auto-approve, and SSH ADC/API-key transfer |
 | **Immortals Swarms** | Native multi-agent swarms with a shared `#main` / custom channel message board, coordinator/worker/verifier/narrator/monitor roles, isolated git worktrees (`share` / `branch`), interactive Swarm Board & Graph, and synced Desktop/TUI/VS Code/Mobile surfaces |
 | **Native Terminal (OpenTUI)** | React 19 + OpenTUI renderer with streaming Markdown, thinking, compact tool trails, live Agents rail, Background Agent View (`Left` / `/background`), and live Terminals inspector (`F8` / `/terminals`) |
-| **Hub, Mobile & Channels** | Pair phones and tablets via Xerxes Hub (`xerxes hub`), run **XERXES Supervisor** across workspaces, connect **Slack** with one-click Sign in with Slack, and bridge **Telegram** or **Discord** gateways |
+| **Hub, Mobile & Channels** | Pair phones and tablets via Xerxes Hub (`xerxes hub`), run **Xerxes Supervisor** across workspaces, connect **Slack** with one-click Sign in with Slack, and bridge **Telegram** or **Discord** gateways |
 | **SWE Tools & Generative UI** | Native `apply_patch`, `outline`, `test_discovery`, LSP symbol/diagnostic integration, working-set compaction, and sandboxed inline HTML & 3D widgets (`Xerxes3D`) |
 | **Security & Sandboxing** | Default `auto` policy with locked pre-existing inputs, macOS Seatbelt and Linux bubblewrap command sandboxes, prompt-injection scanning, explicit host ports, and zero credentials in source control |
 | **Persistent State & Cron** | Durable SQLite/FTS sessions with `/resume`, `/branch`, `/compact`, `/snapshot`, `/rollback`, tiered memory, and daemon-owned scheduled jobs (`/cron`) |
@@ -303,7 +303,7 @@ bun run release:smoke -- "$ARCHIVE"
 - [Desktop workspace](docs/desktop-workspace.md)
 - [Immortals swarms](docs/swarm.md)
 - [Hub protocol & remote access](docs/hub-protocol.md)
-- [XERXES Supervisor & Slack](docs/supervisor-slack.md)
+- [Xerxes Supervisor & Slack](docs/supervisor-slack.md)
 - [Configuration guide](docs/configuration-guide.md)
 - [Deployment guide](docs/deployment-guide.md)
 - [System architecture](docs/system-architecture.md)

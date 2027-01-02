@@ -16,7 +16,7 @@ export async function launchNativeTui(projectRoot = process.cwd()): Promise<numb
 }
 
 async function main(): Promise<void> {
-  divider('XERXES NATIVE TERMINAL UI')
+  divider('Xerxes native terminal UI')
   console.log('The TypeScript TUI uses React + OpenTUI and connects to the Bun daemon/runtime.')
   console.log(`Launch command: ${nativeTuiLaunchCommand().join(' ')}`)
   if (!hasFlag(Bun.argv.slice(2), '--launch')) {

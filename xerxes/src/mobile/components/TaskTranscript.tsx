@@ -5,10 +5,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactEl
 
 import type { SelectedSession } from '../../client/hubStore.js'
 import { toolPhrase, type TaskActivity } from '../../client/taskTypes.js'
-import { AgentOrb } from '../../desktop/renderer/AgentOrb.js'
 import { useServices } from '../context.js'
 import { createTranscriptScroll } from '../transcriptScroll.js'
 import { BlockList } from './BlockList.js'
+import { WorkingGrid } from './TaskRow.js'
 
 type TranscriptScroll = ReturnType<typeof createTranscriptScroll>
 export interface FollowScroll { readonly away: boolean; readonly toBottom: () => void; readonly beforePrepend: () => void }
@@ -45,6 +45,20 @@ export function useFollowScroll(list: RefObject<HTMLElement | null>, ready: bool
     // eslint-disable-next-line react-hooks/exhaustive-deps -- caller lists content deps
   }, [ready, ...deps])
 
+  // The keyboard changes how much is visible. Someone reading the newest lines keeps seeing them.
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!ready || !viewport) return undefined
+    let frame: number | undefined
+    const resized = (): void => {
+      if (!(follow.current?.pinned() ?? false)) return
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => { frame = undefined; follow.current?.toBottom() })
+    }
+    viewport.addEventListener('resize', resized)
+    return () => { viewport.removeEventListener('resize', resized); if (frame !== undefined) cancelAnimationFrame(frame) }
+  }, [ready])
+
   const toBottom = useCallback(() => { follow.current?.toBottom(); setAway(false) }, [])
   const beforePrepend = useCallback(() => { follow.current?.beforePrepend() }, [])
   return { away, toBottom, beforePrepend }
@@ -58,18 +72,10 @@ const workingPhrase = (a: TaskActivity): string =>
   a.kind === 'thinking' ? 'Thinking…' : a.kind === 'tool' ? `${toolPhrase(a.name)}…` : a.kind === 'agents' ? (a.waiting > 1 ? `Waiting on ${a.waiting} agents…` : 'Waiting on agent…') : 'Working…'
 
 function LiveWorkingRow({ label }: { readonly label: string }): ReactElement {
-  const [elapsed, setElapsed] = useState(0)
-  useEffect(() => {
-    const started = Date.now()
-    setElapsed(0)
-    const timer = setInterval(() => setElapsed(Math.max(0, Math.floor((Date.now() - started) / 1000))), 1000)
-    return () => clearInterval(timer)
-  }, [])
   return (
     <div className="live-working" role="status" aria-live="polite">
-      <AgentOrb state="working" size={14} live />
-      <span className="live-working-label">{label}</span>
-      {elapsed > 0 ? <span className="live-working-time">{elapsed < 60 ? `${elapsed}s` : `${Math.floor(elapsed / 60)}m ${elapsed % 60}s`}</span> : null}
+      <WorkingGrid />
+      <span className="shine">{label}</span>
     </div>
   )
 }

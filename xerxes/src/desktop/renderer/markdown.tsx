@@ -33,7 +33,7 @@ const AGY_HTML_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,200}\.(?:html|htm)$/i
 const AGY_IMAGE_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,200}\.(?:png|jpe?g|gif|webp|svg)$/i
 const AGY_BRAIN_PATH_RE = /\/brain\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\/([^/]+)$/i
 const HTML_TAG_HINT_RE = /<\s*(?:!doctype|html|head|body|div|canvas|svg|script|style|section|main|header|article|p|span|button|input)\b/i
-const STRUCTURAL_RE = /^\s*(```|~~~|\$\$|\\\[|#{1,6}\s|[-*]\s|\d+[.)]\s|\||>\s?|(-{3,}|\*{3,}|_{3,})\s*$|<xerxes-embed\b|<agent-embed\b)/i
+const STRUCTURAL_RE = /^\s*(```|~~~|\$\$|\\\[|#{1,6}\s|[-*]\s|\d+[.)]\s|\||>\s?|(-{3,}|\*{3,}|_{3,})\s*$|<xerxes-embed\b|<agent-embed\b|(?:<br\s*\/?>\s*)+$)/i
 const GFM_ALERT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i
 // Use the same destination grammar for tokenizing and extracting the link.
 // Whitespace inside the delimiters is legal, and <...> can contain spaces.
@@ -44,7 +44,9 @@ const LINK_RE = new RegExp('^\\[([^\\]]+)' + LINK_START + '(' + LINK_DESTINATION
 const IMAGE_RE = new RegExp('^!\\[([^\\]]*)' + LINK_START + '(' + LINK_DESTINATION + ')' + LINK_SUFFIX + '$')
 const destination = (raw = ''): string => raw.startsWith('<') ? raw.slice(1, -1) : raw
 const LINK_LABEL_FORMAT_RE = /[`*_~$\\]/
-const INLINE_FAST_RE = /[`*_~[$\\]/
+const INLINE_FAST_RE = /[`*_~[$\\]|<[bB][rR]/
+/** A line holding only <br> tags. Models write these as spacing; no other HTML is interpreted. */
+const BREAK_LINE_RE = /^\s*(?:<br\s*\/?>\s*)+$/i
 const hasSwarmWord = (s: string): boolean =>
   s.includes('swarm') || s.includes('immortals') || s.includes('Swarm') || s.includes('Immortals') || s.includes('SWARM') || s.includes('IMMORTALS')
 let boardHintRe: RegExp | null = null
@@ -54,6 +56,7 @@ const INLINE_CORE_BODY =
   `(\`[^\`]+\`)|(!\\[[^\\]]*${LINK_START}${LINK_DESTINATION}${LINK_SUFFIX})|(\\*\\*\\*[^*\\n]+\\*\\*\\*)`
   + `|(\\*\\*[^*]+\\*\\*|__[^_\\s](?:[^_\\n]*[^_\\s])?__)|(\\*[^*\\s][^*]*\\*|_[^_\\s](?:[^_\\n]*[^_\\s])?_)`
   + `|(~~[^~\\s](?:[^~\\n]*[^~\\s])?~~)|(\\[[^\\]]+${LINK_START}${LINK_DESTINATION}${LINK_SUFFIX})|(\\$[^\\s$](?:[^$\\n]*[^\\s$])?\\$|\\\\\\([^\\n]+?\\\\\\))`
+  + '|(<[bB][rR]\\s*/?>)'
 const INLINE_CORE_RE = new RegExp(INLINE_CORE_BODY, 'g')
 
 const ATTR_RES: Record<string, RegExp> = {
@@ -261,7 +264,7 @@ function inlinePieces(line: string, bareUrls = true): ReactNode[] {
     const start = m.index, raw = m[0]!, end = start + raw.length
     const swarmHint = hasSwarm ? m[1] : undefined
     const code = m[1 + off], image = m[2 + off], boldItalic = m[3 + off], bold = m[4 + off]
-    const italic = m[5 + off], strike = m[6 + off], link = m[7 + off], math = m[8 + off]
+    const italic = m[5 + off], strike = m[6 + off], link = m[7 + off], math = m[8 + off], lineBreak = m[9 + off]
     if (((bold && bold.charCodeAt(0) === 95) || (italic && italic.charCodeAt(0) === 95))
       && ((start > 0 && isWordCode(line.charCodeAt(start - 1))) || (end < line.length && isWordCode(line.charCodeAt(end))))) {
       re.lastIndex = start + 1; continue
@@ -270,6 +273,7 @@ function inlinePieces(line: string, bareUrls = true): ReactNode[] {
     const resumeAt = re.lastIndex
     if (start > last) plain(line.slice(last, start))
     if (swarmHint) pieces.push(<ChatLink key={key++} label="View board" href="sidecar://immortals/board" />)
+    else if (lineBreak) pieces.push(<br key={key++} />)
     else if (math) pieces.push(<MathView key={key++} tex={math.charCodeAt(0) === 36 ? math.slice(1, -1) : math.slice(2, -2)} display={false} />)
     else if (code) {
       const text = code.slice(1, -1)
@@ -560,6 +564,11 @@ function parseMarkdownLines(lines: readonly string[], prefix: string, streaming:
     if (c0 === -1) { flushAll(); continue }
 
     if (c0 === 60) {
+      if (BREAK_LINE_RE.test(line)) {
+        const last = paragraph[paragraph.length - 1]
+        if (last) paragraph[paragraph.length - 1] = { text: last.text, hardBreak: true }
+        continue
+      }
       const embed = parseEmbedLine(line)
       if (embed) { flushAll(); out.push(<ArtifactWidgetEmbed key={`${prefix}-e${key++}`} artifactId={embed.artifactId} {...(embed.title ? { title: embed.title } : {})} />); continue }
       const img = parseAgyImageEmbedLine(line)

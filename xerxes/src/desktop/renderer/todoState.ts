@@ -11,6 +11,13 @@ export function todosFromResult(name: unknown, result: unknown): readonly TodoIt
   }
   return items.length ? items : null
 }
+export interface RunProgress { readonly done: number; readonly total: number; readonly percent: number }
+/** Finished steps out of planned steps. Rounds down, so 100% always means every step is finished. */
+export function runProgressOf(items: readonly TodoItem[]): RunProgress | null {
+  if (!items.length) return null
+  const done = items.filter(i => i.status === 'completed').length
+  return { done, total: items.length, percent: Math.floor(done / items.length * 100) }
+}
 export function todoItemsOf(value: unknown): readonly TodoItem[] | null {
   if (!Array.isArray(value)) return null
   const items: TodoItem[] = []

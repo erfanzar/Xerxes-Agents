@@ -7,18 +7,23 @@ import type { VoiceControl } from '../../client/voiceControl.js'
 import { Icon } from './Sheet.js'
 
 export const TALK_CANCELLED = 'Recording cancelled. Hold the button again to talk.'
+export const TALK_NOTHING_HEARD = 'Nothing was heard. Hold the button while you talk.'
 
 export function TalkButton({ voice, onTranscript }: { voice: VoiceControl | undefined; onTranscript: (text: string) => void }): ReactElement | null {
   const [phase, setPhase] = useState<'idle' | 'recording' | 'processing'>('idle')
   const [error, setError] = useState<string | undefined>(undefined)
   const [notice, setNotice] = useState<string | undefined>(undefined)
-  const starting = useRef<Promise<void> | undefined>(undefined)
+  const starting = useRef<Promise<void> | undefined>(undefined), attempt = useRef(0)
   if (voice === undefined) return null
 
   const begin = (): void => {
     if (phase !== 'idle') return
     setError(undefined); setNotice(undefined); setPhase('recording')
-    starting.current = voice.start().catch((r: unknown) => { starting.current = undefined; setPhase('idle'); setError(r instanceof Error ? r.message : 'The microphone is not available.') })
+    const id = ++attempt.current
+    starting.current = voice.start().catch((r: unknown) => {
+      if (attempt.current !== id) return
+      starting.current = undefined; setPhase('idle'); setError(r instanceof Error ? r.message : 'The microphone is not available.')
+    })
   }
   const end = (): void => {
     if (phase !== 'recording') return
@@ -28,12 +33,12 @@ export function TalkButton({ voice, onTranscript }: { voice: VoiceControl | unde
         await starting.current
         if (starting.current === undefined) return
         const text = await voice.stop()
-        if (text?.trim()) onTranscript(text.trim())
+        if (text?.trim()) onTranscript(text.trim()); else setNotice(TALK_NOTHING_HEARD)
       } catch (r) { setError(r instanceof Error ? r.message : 'Could not finish the recording.') }
       finally { starting.current = undefined; setPhase('idle') }
     })()
   }
-  const cancel = (): void => { if (phase === 'recording') { voice.cancel(); starting.current = undefined; setPhase('idle'); setNotice(TALK_CANCELLED) } }
+  const cancel = (): void => { if (phase === 'recording') { attempt.current += 1; voice.cancel(); starting.current = undefined; setPhase('idle'); setNotice(TALK_CANCELLED) } }
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>): void => {
     if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) { e.preventDefault(); if (phase === 'recording') end(); else begin() }
   }

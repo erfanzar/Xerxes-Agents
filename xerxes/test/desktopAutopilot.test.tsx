@@ -58,7 +58,7 @@ test('the chip counts only workspaces the Hub reports as active', () => {
   expect(view(state({ rows: [row(), row({ workspace_id: 'w2' })] }))).toContain('title="Autopilot: Auto · 2 workspaces"')
 })
 
-test('while Autopilot is on the composer hint says XERXES acts at once, except while another person is in the thread', () => {
+test('while Autopilot is on the composer hint says Xerxes acts at once, except while another person is in the thread', () => {
   expect(view(state({ rows: [row()] }))).toContain(AUTOPILOT_COMPOSER_HINT)
   expectMarkupContainsAll(AUTOPILOT_COMPOSER_HINT, ['acts for you at once', 'another person'])
 })

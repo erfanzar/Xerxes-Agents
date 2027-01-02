@@ -10,6 +10,10 @@ test('subscription providers are recognised; per-token providers and API-key Ant
   expect(providerBilledBySubscription('claude-code')).toBe(true)
   expect(providerBilledBySubscription('openai-codex')).toBe(true)
   expect(providerBilledBySubscription('github-copilot')).toBe(true)
+  // Kimi Code is the coding plan, with a sign-in or a plan key. Pay-per-use Kimi is the separate `kimi` provider.
+  expect(providerBilledBySubscription('kimi-code')).toBe(true)
+  expect(providerBilledBySubscription('kimi-code', { apiKey: 'plan-key' })).toBe(true)
+  expect(providerBilledBySubscription('kimi')).toBe(false)
   // Anthropic without a key signs in with a Claude Pro/Max session.
   expect(providerBilledBySubscription('anthropic')).toBe(true)
   expect(providerBilledBySubscription('anthropic', { apiKey: 'sk-ant-test' })).toBe(false)

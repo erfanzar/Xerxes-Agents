@@ -27,11 +27,9 @@ beforeEach(async () => {
 })
 afterEach(async () => { await rm(home, { recursive: true, force: true }) })
 
-test('no default learning/recall, no workspace or legacy memory writes, private at rest', async () => {
-  const initial = await store.get(a)
-  expect(initial).toEqual({ revision: 0, enabled: false, learning: false, chatOff: false, notes: [], suggestions: [], used: [] })
+test('memory is on by default, with no workspace or legacy memory writes, private at rest', async () => {
+  expect(await store.get(a)).toEqual({ revision: 0, enabled: true, learning: true, chatOff: false, notes: [], used: [] })
   expect(await readdir(home)).not.toContain('personalization')
-  expect(await store.suggest(a, [note])).toEqual(initial)
   const profile = await store.update(a, 0, save)
   expect(profile.notes[0]).toMatchObject({ ...note, source: 'manual' })
   expect(await new PersonalizationStore(home).get(a)).toEqual(profile)
@@ -47,78 +45,93 @@ test('no default learning/recall, no workspace or legacy memory writes, private 
   expect(text).not.toContain(a.sessionId)
 })
 
-test('global edits preserve ID and source; scoped notes and suggestion ids cannot be accessed across projects', async () => {
+test('recall left off by an earlier version turns on with learning; both off stays off; old suggestions are dropped', async () => {
+  await store.update(a, 0, save)
+  const saved = JSON.parse(await readFile(file, 'utf8'))
+  const [row] = saved.notes
+  const pending = [{ ...row, note: { ...row.note, id: '00000001-0000-4000-8000-000000000000', source: 'chat', text: 'I prefer amber pens.' } }]
+  const load = async (patch: object) => {
+    await writeFile(file, JSON.stringify({ ...saved, pending, ...patch }))
+    return new PersonalizationStore(home).get(a)
+  }
+  const migrated = await load({ enabled: false, learning: true })
+  expect(migrated).toMatchObject({ enabled: true, learning: true })
+  expect(migrated.notes.map(n => n.text)).toEqual([note.text])
+  expect(await load({ enabled: false, learning: false })).toMatchObject({ enabled: false, learning: false })
+})
+
+test('global edits preserve ID and source; scoped notes cannot be read or changed across projects', async () => {
   const opts = await store.update(a, 0, optIn)
   const first = await store.update(a, opts.revision, { action: 'import', entries: [{ note: globalNote, source: 'chatgpt' }, { note, source: 'legacy' }] })
   const [global, project] = first.notes
-  const pending = await store.suggest(a, [correction])
-  expect(pending.suggestions[0]?.replacesId).toBe(project!.id)
+  expect(await store.learn(a, [correction])).toEqual(['updated'])
+  const updated = (await store.get(a)).notes[1]!
+  expect(updated).toMatchObject({ ...correction, id: project!.id, createdAt: project!.createdAt, source: 'chat' })
   const other = await store.get(b)
   expect(other.notes).toEqual([global!])
-  expect(other.suggestions).toEqual([])
   await expect(store.update(b, other.revision, { action: 'forget', id: project!.id })).rejects.toMatchObject({ code: 'stale' })
-  await expect(store.update(b, other.revision, { action: 'dismiss', id: pending.suggestions[0]!.id })).rejects.toMatchObject({ code: 'stale' })
   const edited = await store.update(b, other.revision, { action: 'save', id: global!.id, note: { ...globalNote, scope: 'project', text: 'I work in marine research.' } })
   expect(edited.notes[0]).toMatchObject({ id: global!.id, source: 'chatgpt', createdAt: global!.createdAt, scope: 'project' })
   expect(edited.notes[0]!.updatedAt).toBeGreaterThan(global!.updatedAt)
-  expect((await store.get(a)).notes).toEqual([project!])
+  expect((await store.get(a)).notes).toEqual([updated])
 })
 
-test('independent learning switch and persistent chat exclusions use both project and chat identity', async () => {
+test('nothing is learned while memory is off; persistent chat exclusions use both project and chat identity', async () => {
   const settings = await store.update(a, 0, { ...optIn, enabled: false })
-  const off = await store.update(a, settings.revision, { action: 'chat', off: true })
-  expect(await new PersonalizationStore(home).suggest(a, [note])).toEqual(off)
+  expect(settings).toMatchObject({ enabled: false, learning: false })
+  expect(await store.learn(a, [note])).toEqual(['off'])
+  const on = await store.update(a, settings.revision, optIn)
+  const off = await store.update(a, on.revision, { action: 'chat', off: true })
+  expect(await new PersonalizationStore(home).learn(a, [note])).toEqual(['off'])
+  expect(await store.get(a)).toEqual(off)
   expect((await store.get(b)).chatOff).toBe(false)
   expect((await store.get({ ...a, sessionId: 'other' })).chatOff).toBe(false)
   await store.update(a, off.revision, { action: 'chat', off: false })
-  const suggested = await store.suggest(a, [note, note])
-  expect(suggested.notes).toHaveLength(0)
-  expect(suggested.suggestions).toHaveLength(1)
-  const paused = await store.update(a, suggested.revision, { ...optIn, learning: false })
-  expect(await store.suggest(a, [globalNote])).toEqual(paused)
+  expect(await store.learn(a, [note, note])).toEqual(['saved', 'already_saved'])
+  const learned = await store.get(a)
+  expect(learned.notes).toHaveLength(1)
+  const paused = await store.update(a, learned.revision, { ...optIn, learning: false })
+  expect(await store.learn(a, [globalNote])).toEqual(['off'])
+  expect(await store.get(a)).toEqual(paused)
 })
 
-test('review requires explicit replacement; dismissed, corrected and forgotten text cannot silently reappear', async () => {
-  await store.update(a, 0, optIn)
-  const initial = await store.suggest(a, [note, globalNote])
-  const [first, second] = initial.suggestions
-  await store.update(a, initial.revision, { action: 'dismiss', id: second!.id })
-  const accepted = await store.update(a, initial.revision + 1, { action: 'accept', id: first!.id, note })
-  const old = accepted.notes[0]!
-  expect(old.source).toBe('chat')
-  const next = await store.suggest(a, [correction])
-  const accept = { action: 'accept', id: next.suggestions[0]!.id, note: correction }
-  await expect(store.update(a, next.revision, accept)).rejects.toMatchObject({ code: 'conflict' })
-  const replacement = await store.update(a, next.revision, { ...accept, replaceId: old.id })
-  expect(replacement.notes[0]).toMatchObject({ ...correction, id: old.id, createdAt: old.createdAt })
-  const empty = await store.update(a, replacement.revision, { action: 'forget', id: old.id })
+test('a newer fact replaces the older one; forgotten and edited text returns only when the owner asks', async () => {
+  expect(await store.learn(a, [note, globalNote])).toEqual(['saved', 'saved'])
+  const [old, global] = (await store.get(a)).notes
+  expect(old!.source).toBe('chat')
+  expect(await store.learn(a, [correction])).toEqual(['updated'])
+  const replaced = await store.get(a)
+  expect(replaced.notes[0]).toMatchObject({ ...correction, id: old!.id, createdAt: old!.createdAt })
+  const forgotten = await store.update(a, replaced.revision, { action: 'forget', id: old!.id })
+  const edited = await store.update(a, forgotten.revision, { action: 'save', id: global!.id, note: { ...globalNote, text: 'I work in marine research.' } })
   const reloaded = new PersonalizationStore(home)
-  expect(await reloaded.suggest(a, [note, { ...globalNote, scope: 'project' }, { ...correction, text: 'I PREFER  detailed answers!' }])).toEqual(empty)
+  expect(await reloaded.learn(a, [{ ...globalNote, scope: 'project' }, { ...correction, text: 'I PREFER  detailed answers!' }])).toEqual(['forgotten', 'forgotten'])
+  expect(await reloaded.get(a)).toEqual(edited)
   const persisted = await readFile(file, 'utf8')
   for (const n of [note, globalNote, correction]) expect(persisted).not.toContain(n.text)
-  expect((await reloaded.update(a, empty.revision, save)).notes).toHaveLength(1)
+  expect(await reloaded.remember(a, correction)).toBe('saved')
 })
 
-test('editing a note invalidates pending corrections and last-used evidence, never serializes reasons', async () => {
+test('editing a note invalidates last-used evidence, never serializes reasons', async () => {
   await store.update(a, 0, optIn)
   const first = await store.update(a, 1, save), id = first.notes[0]!.id
   const matches = [{ id, reason: 'Matches the requested explanation.' }]
   await store.recordUsed(a, first, matches)
-  const withCorrection = await store.suggest(a, [correction])
-  expect(withCorrection.used).toEqual(matches)
+  await store.learn(a, [globalNote])
+  const learned = await store.get(a)
+  expect(learned.used).toEqual(matches)
   expect((await store.get({ ...a, sessionId: 'other' })).used).toEqual([])
   expect(await readFile(file, 'utf8')).not.toContain(matches[0]!.reason)
-  const edited = await store.update(a, withCorrection.revision, { action: 'save', id, note: { ...note, text: 'I prefer brief answers.' } })
-  expect(edited.suggestions).toEqual([])
+  const edited = await store.update(a, learned.revision, { action: 'save', id, note: { ...note, text: 'I prefer brief answers.' } })
   expect(edited.used).toEqual([])
   await store.recordUsed(a, first, matches)
   expect((await store.get(a)).used).toEqual([])
 })
 
-test('revoked owner binding aborts updates and suggestion writes inside the lock', async () => {
+test('revoked owner binding aborts updates and automatic saves inside the lock', async () => {
   const first = await store.update(a, 0, optIn)
   await expect(store.update(a, 1, save, () => false)).rejects.toMatchObject({ code: 'unavailable' })
-  await expect(store.suggest(a, [note], () => false)).rejects.toMatchObject({ code: 'unavailable' })
+  await expect(store.learn(a, [note], () => false)).rejects.toMatchObject({ code: 'unavailable' })
   expect(await store.get(a)).toEqual(first)
 })
 
@@ -146,7 +159,7 @@ test('reject malformed fields, credentials and unsafe instructions without echoi
 test('malformed, future, corrupt and oversized profiles fail closed without clobber', async () => {
   await store.update(a, 0, save)
   const good = await readFile(file, 'utf8')
-  for (const bad of ['{', good.replace('"version":1', '"version":2'), good.replace('"project":"', '"project":"oops'), good.replace('"enabled":false', '"enabled":1'), ' '.repeat(12 * 1024 * 1024 + 1)]) {
+  for (const bad of ['{', good.replace('"version":1', '"version":2'), good.replace('"project":"', '"project":"oops'), good.replace('"enabled":true', '"enabled":1'), ' '.repeat(12 * 1024 * 1024 + 1)]) {
     await writeFile(file, bad)
     await expect(store.get(a)).rejects.toMatchObject({ code: 'unavailable' })
     await expect(store.update(a, 0, save)).rejects.toMatchObject({ code: 'unavailable' })

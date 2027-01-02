@@ -5,6 +5,7 @@ import { useEffect, useState, type ReactElement } from 'react'
 
 import { useServices } from '../context.js'
 import type { PushState } from '../pwa/push.js'
+import { Glyph } from './Glyph.js'
 
 export function PushOptIn(): ReactElement | null {
   const { push } = useServices()
@@ -21,23 +22,27 @@ export function PushOptIn(): ReactElement | null {
 
   if (push === undefined || state === 'checking' || state === 'unsupported') return null
 
-  const enable = (): void => {
+  const on = state === 'enabled'
+  const toggle = async (): Promise<void> => {
     setBusy(true); setMessage(undefined)
-    void push.enable().then(outcome => { setBusy(false); if (outcome.ok) setState('enabled'); else setMessage(outcome.message) })
+    try {
+      const outcome = await (on ? push.disable() : push.enable())
+      if (outcome.ok) setState(on ? 'available' : 'enabled'); else setMessage(outcome.message)
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not change notifications. Try again.') }
+    finally { setBusy(false) }
   }
 
   return (
-    <section className="card card-plain" aria-labelledby="push-title">
-      <h2 id="push-title" className="card-title">Notifications</h2>
-      {state === 'enabled' ? <p>This device will be notified when a task needs you. Notifications open the task; they never approve anything.</p>
-        : state === 'blocked' ? <p>Notifications are blocked for Xerxes. Allow them in your browser or system settings to turn this on.</p>
-          : (
-            <>
-              <p>Get a notification when a task needs you, fails or finishes. It opens the task; decisions are always made in the app.</p>
-              <button type="button" className="btn btn-primary" disabled={busy} onClick={enable}>{busy ? 'Turning on…' : 'Turn on notifications'}</button>
-            </>
-          )}
-      {message === undefined ? null : <p role="alert" className="field-error">{message}</p>}
-    </section>
+    <div className="card card-rows">
+      <div className="row">
+        <span className="mark mark-dim"><Glyph name="bell" /></span>
+        <span className="row-text">
+          <span className="row-title">Notifications</span>
+          <span className="row-sub">{state === 'blocked' ? 'Blocked in this phone’s settings' : busy ? 'Changing…' : 'When a task needs you or ends'}</span>
+        </span>
+        {state === 'blocked' ? null : <button type="button" className={`ap-switch${on ? ' is-on' : ''}`} role="switch" aria-checked={on} aria-label="Notifications" disabled={busy} onClick={() => { void toggle() }} />}
+      </div>
+      {message === undefined ? null : <p role="alert" className="field-error row-error">{message}</p>}
+    </div>
   )
 }

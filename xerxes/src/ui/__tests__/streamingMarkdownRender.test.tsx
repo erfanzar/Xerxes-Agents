@@ -3,7 +3,7 @@
 /** @jsxImportSource @opentui/react */
 import { act, useState } from 'react'
 import { describe, expect, it } from 'vitest'
-import { AssistantFrame, MessageLine, StreamingMarkdown } from '../opentui/messageLine.js'
+import { AssistantFrame, formatMarkdownForDisplay, MessageLine, StreamingMarkdown } from '../opentui/messageLine.js'
 import { DEFAULT_THEME, themeForMode } from '../theme.js'
 import { expectFrame, frameText, type RenderScreen, settle, waitForFrame, withScreen } from './support/overlayRenderHarness.js'
 
@@ -31,6 +31,15 @@ describe('StreamingMarkdown', () => {
       ]) { act(() => pushDelta(delta)); await settle(screen) }
       expectFrame(await awaitReady(screen, 'Done.'), ['Working on it.', 'Here comes code:', 'const x = 1', 'const y = 2'], ['```'])
     }, { height: 40, width: 60 })
+  })
+
+  it('shows a <br> tag as a line break, never as text, except inside code', async () => {
+    const text = 'First line<br/>second line.\n\n<BR>\n\nLast one.'
+    await withScreen(<box flexDirection="column"><StreamingBlock text={text} /></box>, async ({ screen }) => {
+      expectFrame(await awaitReady(screen, 'Last one.'), ['First line', 'second line.'], ['<br', '<BR', 'First linesecond'])
+    }, { height: 20, width: 60 })
+    for (const kept of ['use `<br>` here', '```\n<br>\n```', '<br onclick=x>']) expect(formatMarkdownForDisplay(kept)).toBe(kept)
+    expect(formatMarkdownForDisplay('| a<br>b | c |')).toBe('| a b | c |')
   })
 
   it('resets when a new turn reuses the mounted component', async () => {

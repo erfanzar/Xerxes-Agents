@@ -138,6 +138,31 @@ describe('Hub server: reads are filtered server-side', () => {
     expect((await guest.ok('hub.usage')).totals).toMatchObject({ input: 0, output: 0 }); expect(await guest.fails('hub.usage', { workspace_ids: ['w1'] })).toBe('forbidden')
   })
 
+  test('usage gives plan limits and balances to the Hub owner only, and cached tokens and the start date to every reader', async () => {
+    const f = await start()
+    f.backend.handler = c => c.method === 'usage.report' ? { state: 'accepted', result: {
+      ok: true, fetched_at: 5, models_since: 1_000,
+      profiles: [{ profile: 'p', label: 'Claude', provider: 'anthropic', model: 'm', active: true, status: 'ok', plan: 'Max', balance: '$12.00', windows: [{ label: 'weekly', usedPercent: 40 }], unexpected: 'do-not-send' }],
+      models: [{ model: 'm', calls: 2, input_tokens: 100, output_tokens: 50, cache_read_tokens: 900, cache_write_tokens: 30 }],
+    } } : undefined
+    const owner = await (await f.client('owner')).ok('hub.usage'), alice = await (await f.client('alice')).ok('hub.usage')
+    for (const usage of [owner, alice]) expect(usage).toMatchObject({ models_since: 1_000, by_model: [{ model: 'm', cache_read_tokens: 900, cache_write_tokens: 30 }] })
+    expect(owner.profiles).toMatchObject([{ profile: 'p', plan: 'Max', balance: '$12.00', windows: [{ label: 'weekly', usedPercent: 40 }] }])
+    expect(JSON.stringify(owner)).not.toContain('do-not-send')
+    expect(alice.profiles).toBeUndefined(); expect(JSON.stringify(alice)).not.toContain('$12.00')
+  })
+
+  test('usage says which models ran locally, and leaves it out when that is not known', async () => {
+    const f = await start()
+    f.backend.handler = c => c.method === 'usage.report' ? { state: 'accepted', result: { ok: true, models: [
+      { model: 'here', calls: 1, input_tokens: 30, output_tokens: 1, local: true }, { model: 'cloud', calls: 1, input_tokens: 20, output_tokens: 1, local: false },
+      { model: 'mixed', calls: 1, input_tokens: 5, output_tokens: 1, local: true }, { model: 'mixed', calls: 1, input_tokens: 5, output_tokens: 1, local: false },
+      { model: 'unknown', calls: 1, input_tokens: 1, output_tokens: 1, local: null },
+    ] } } : undefined
+    const usage = await (await f.client('owner')).ok('hub.usage')
+    expect(rows(usage.by_model).map(r => [r.model, r.local])).toEqual([['here', true], ['cloud', false], ['mixed', undefined], ['unknown', undefined]])
+  })
+
   test('hub.task.options exposes live ACP/native models, efforts, and modes with per-session scope checks', async () => {
     const f = await start()
     f.backend.handler = c => c.method !== 'session.status' ? undefined : { state: 'accepted', result: { ok: true, session: { id: 's1', model: 'gemini-4-neon', title: 'Mobile parity', acp_binding: { agent_id: 'antigravity', name: 'Antigravity', transport: 'acp', connected: true, current_model: 'gemini-4-neon', current_mode: 'default', thought_level: 'high', models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }, { id: 'claude-opus-4-6', name: 'Claude Opus 4.6' }], thought_levels: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], modes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] } } } }

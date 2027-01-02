@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { existsSync } from 'node:fs'
 import { chmod, lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { isSshTarget } from '../daemon/sshTarget.js'
@@ -144,6 +145,11 @@ function entry(value: unknown): HubWorkspace {
   }
 }
 
+/** Desktop makes a new random folder for every SSH connection, so a socket missing from one never comes back. */
+const DESKTOP_SOCKET = /\/xd-[A-Za-z0-9]{6}\/rpc\.sock$/
+const closedDesktopSocket = (path: string | undefined): boolean => path !== undefined && DESKTOP_SOCKET.test(path) && !existsSync(path)
+const openRoutes = (rows: readonly HubRoute[] = []): readonly HubRoute[] => rows.filter(r => r.endpoint.kind !== 'local' || !closedDesktopSocket(r.endpoint.socketPath))
+
 export class WorkspaceRegistry {
   constructor(readonly path = hubPaths().workspacesPath, private readonly options: WorkspaceRegistryOptions = {}) {}
 
@@ -253,7 +259,7 @@ export class WorkspaceRegistry {
       const own = machine.endpoint.kind === 'local'
         ? JSON.stringify({ kind: 'local', socketPath: machine.endpoint.socketPath })
         : JSON.stringify({ kind: 'ssh', sshAlias: machine.endpoint.sshAlias, remoteSocketPath: machine.endpoint.remoteSocketPath })
-      const existing = machine.routes ?? []
+      const existing = openRoutes(machine.routes)
       if (key === own || existing.some(r => JSON.stringify(r.endpoint) === key)) return snap.workspaces
       if (existing.length >= MAX_MACHINE_ROUTES) return invalid()
       added = true
@@ -273,6 +279,19 @@ export class WorkspaceRegistry {
         if (r.id !== machineId) return r
         const { routes: _r, ...rest } = r
         return entry({ ...rest, ...(kept.length > 0 ? { routes: kept } : {}), updatedAt: this.now() })
+      })
+    })
+  }
+
+  /** Forget Desktop connections that closed, and a machine known only through them once the same one is linked over SSH. */
+  async dropClosedDesktopLinks(): Promise<HubWorkspaceRegistrySnapshot> {
+    return this.retryMutate(snap => {
+      const overSsh = new Set(snap.workspaces.filter(w => w.connection.discover === true && w.endpoint.kind === 'ssh').map(w => w.label))
+      return snap.workspaces.flatMap(w => {
+        if (w.connection.discover !== true) return [w]
+        const { routes: saved = [], ...rest } = w, kept = openRoutes(saved)
+        if (w.endpoint.kind === 'local' && closedDesktopSocket(w.endpoint.socketPath) && kept.length === 0 && overSsh.has(w.label)) return []
+        return kept.length === saved.length ? [w] : [entry({ ...rest, ...(kept.length > 0 ? { routes: kept } : {}), updatedAt: this.now() })]
       })
     })
   }

@@ -15,7 +15,7 @@ const cleanups: Array<() => void | Promise<void>> = []
 afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c() })
 
 const CHOICE = { machineId: 'mac', profile: 'work', model: 'same-model', effort: 'high' } as const
-const REQUEST: SupervisorModelRequest = { system: 'You are XERXES.', messages: [{ role: 'user', content: 'What is running?' }], tools: [], maxTokens: 512 }
+const REQUEST: SupervisorModelRequest = { system: 'You are Xerxes.', messages: [{ role: 'user', content: 'What is running?' }], tools: [], maxTokens: 512 }
 const PARAMS = { profile: CHOICE.profile, model: CHOICE.model, effort: CHOICE.effort, system: REQUEST.system, messages: REQUEST.messages, tools: REQUEST.tools, max_tokens: REQUEST.maxTokens }
 type FailoverChange = { readonly from: string; readonly to: string | undefined }
 interface ModelCall { readonly machineId: string; readonly method: string; readonly params: Readonly<Record<string, unknown>>; readonly signal?: AbortSignal }
@@ -54,12 +54,12 @@ test('image requests never fail over beyond the explicitly selected destination'
 describe('supervisor model machine failover', () => {
   test('an offline configured machine uses the same profile/model/effort elsewhere and announces the change once', async () => {
     const t = await fixture([machine('mac', 'Mac', 'offline'), machine('server', 'Server')])
-    expect(t.control.describe()).toMatchObject({ status: 'machine_offline', message: 'Mac is offline; XERXES will try the same model on another online machine.' }); expect(t.control.view(true)).not.toHaveProperty('fallback')
+    expect(t.control.describe()).toMatchObject({ status: 'machine_offline', message: 'Mac is offline; Xerxes will try the same model on another online machine.' }); expect(t.control.view(true)).not.toHaveProperty('fallback')
     expect(await t.control.port.complete(REQUEST)).toEqual({ text: 'answer', toolCalls: [], usage: { inputTokens: 5, outputTokens: 2 } }); expect(t.calls).toHaveLength(1)
     const { hub_auth: auth, ...params } = t.calls[0]!.params
     expect(params).toEqual(PARAMS); expect(t.calls[0]).toMatchObject({ machineId: 'server', method: 'hub.model.complete' })
     expect(auth).toMatchObject({ claims: { hub_id: 'hub-x', workspace_id: 'server', method: 'hub.model.complete', scopes: ['supervisor.model'] } }); expect(t.control.stored()).toMatchObject(CHOICE)
-    expect(t.control.describe()).toMatchObject({ status: 'configured', config: { machineId: 'mac', machineLabel: 'Mac', profile: 'work', model: 'same-model', effort: 'high' }, message: 'Mac is offline; XERXES is answering on Server with the same model.' })
+    expect(t.control.describe()).toMatchObject({ status: 'configured', config: { machineId: 'mac', machineLabel: 'Mac', profile: 'work', model: 'same-model', effort: 'high' }, message: 'Mac is offline; Xerxes is answering on Server with the same model.' })
     expect(t.control.view(true)).toMatchObject({ fallback: { machine_id: 'server', machine_label: 'Server' } })
     expect(t.broadcasts).toHaveLength(1); expect(t.broadcasts[0]).toEqual([t.control.view(true), t.control.view(false)]); expect(t.changes).toEqual([{ from: 'Mac', to: 'Server' }])
     await t.control.port.complete(REQUEST); expect(t.broadcasts).toHaveLength(1); expect(t.changes).toHaveLength(1)
@@ -67,7 +67,7 @@ describe('supervisor model machine failover', () => {
   test.each(['missing', 'unsupported'] as const)('a %s configured machine is skipped', async kind => {
     const t = await fixture([...(kind === 'missing' ? [] : [machine('mac', 'Mac', 'online', false)]), machine('server', 'Server')])
     await t.control.port.complete(REQUEST); expect(t.calls.map(c => c.machineId)).toEqual(['server']); expect(t.changes).toEqual([{ from: kind === 'missing' ? 'mac' : 'Mac', to: 'Server' }])
-    if (kind === 'missing') expect(t.control.describe()).toMatchObject({ status: 'configured', message: 'mac is offline; XERXES is answering on Server with the same model.' })
+    if (kind === 'missing') expect(t.control.describe()).toMatchObject({ status: 'configured', message: 'mac is offline; Xerxes is answering on Server with the same model.' })
   })
   test('an unavailable configured-machine call tries the next online machine', async () => {
     const t = await fixture([machine('mac', 'Mac'), machine('server', 'Server')], c => c.machineId === 'mac' ? rejected('unavailable') : accepted())

@@ -6,6 +6,8 @@ import { useId, useRef, useState, type ChangeEvent, type ReactElement } from 're
 import { IMAGE_LIMITS, browserImageEngine, checkImageFile, fitsWireBudget, prepareImage, type PreparedImage } from '../../client/imagePrep.js'
 import type { ComposerMode } from '../../client/taskView.js'
 import { useServices } from '../context.js'
+import { ComposerVoiceButton } from './CallControls.js'
+import { Glyph } from './Glyph.js'
 import { Icon, onCtrlEnter, useAutoGrow, useDismissDetails } from './Sheet.js'
 import { TalkButton } from './TalkButton.js'
 
@@ -119,12 +121,14 @@ export function Composer({ draftKey, mode, running, canSend, sendMessage, onEdit
           <textarea ref={inputRef} rows={1} value={text} aria-invalid={hasError ? true : undefined} aria-describedby={hasError ? errorId : undefined} placeholder={mode === 'steer' ? 'Steer this task…' : 'Message Xerxes…'} onChange={e => update(e.target.value)} onKeyDown={e => onCtrlEnter(e, () => { void send() })} onBlur={stoppedTyping} />
         </label>
         <div className="composer-submit">
+          {/* Stop keeps its own place, so a second tap on Send can never stop the task. */}
+          {running ? <button type="button" className="btn composer-disc composer-stop" disabled={!canSend || busy} onClick={() => { void stop() }}><Glyph name="stop" /><span className="visually-hidden">Stop</span></button> : null}
           <TalkButton voice={services.voice} onTranscript={s => update(withTranscript(latest.current, s))} />
-          {running ? <button type="button" className="btn btn-danger composer-stop" disabled={!canSend || busy} onClick={() => { void stop() }}><span className="stop-glyph" aria-hidden="true" /><span>Stop</span></button> : null}
-          <button type="submit" className="btn btn-primary" disabled={!canSend || busy || empty || preparing.length > 0}>
-            <Icon d="M8 12.5V3.5M4.2 7.2L8 3.4l3.8 3.8" size={15} strokeWidth={2.1} roundJoin className="composer-arrow" />
-            <span className={mode === 'steer' ? 'composer-verb' : 'visually-hidden'}>{busy ? 'Sending…' : mode === 'steer' ? 'Steer' : 'Send'}</span>
-          </button>
+          {empty && preparing.length === 0 ? <ComposerVoiceButton /> : (
+            <button type="submit" className="btn btn-primary composer-disc" disabled={!canSend || busy || empty || preparing.length > 0}>
+              <Glyph name="up" /><span className="visually-hidden">{busy ? 'Sending…' : mode === 'steer' ? 'Steer' : 'Send'}</span>
+            </button>
+          )}
         </div>
       </div>
     </form>

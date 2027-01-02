@@ -48,15 +48,15 @@ test('external plan approval does not offer native approval policy changes', () 
   expect(html).not.toContain('Yes, manually approve edits')
 })
 
-test('only a delegable native exit card offers XERXES alongside manual choices', () => {
+test('only a delegable native exit card offers Xerxes alongside manual choices', () => {
   const eligible = { ...approval, canDelegatePlan: true }
   const render = (card: typeof approval & { canDelegatePlan?: boolean }, external = false) => renderToStaticMarkup(createElement(PlanApprovalCard, { approval: card, external }))
-  expect(render(eligible)).toContain('Ask XERXES to review')
+  expect(render(eligible)).toContain('Ask Xerxes to review')
   expect(render(eligible)).toContain('Continue with the plan')
   expect(render(eligible)).toContain('No, keep planning')
-  expect(render(eligible, true)).not.toContain('Ask XERXES')
-  expect(render(approval)).not.toContain('Ask XERXES')
-  expect(render({ ...eligible, toolName: 'ExitPlanMode' })).not.toContain('Ask XERXES')
+  expect(render(eligible, true)).not.toContain('Ask Xerxes')
+  expect(render(approval)).not.toContain('Ask Xerxes')
+  expect(render({ ...eligible, toolName: 'ExitPlanMode' })).not.toContain('Ask Xerxes')
 })
 
 test('automatic continuation has no card, and revision feedback is plain text', () => {
@@ -64,7 +64,7 @@ test('automatic continuation has no card, and revision feedback is plain text', 
   expect(isGroupedActivity(block)).toBe(false)
   const html = renderToStaticMarkup(createElement(BlockView, { block }))
   expect(html).not.toContain('plancard')
-  expect(html).not.toContain('Decided by XERXES')
+  expect(html).not.toContain('Decided by Xerxes')
   expect(html).toContain('&lt;em&gt;Verify recovery.&lt;/em&gt;')
   expect(html).not.toContain('<button')
   expect(renderToStaticMarkup(createElement(BlockView, { block: { ...block, planDecision: 'continue', text: '' } }))).toBe('')

@@ -32,11 +32,23 @@ Task transcripts, file contents, web responses, notebook text and event reasons 
 
 Every admitted/denied action is audited with actor, tier, target, hash and result; raw secrets are excluded. Audit failure prevents execution. Global pause stops admission and wake delivery. Kill also aborts active owned executions. Durable UTC-day counters enforce configured wake/action/token/cost budgets; unknown prices remain unknown and cannot satisfy a monetary cap. Budget exhaustion never silently widens authority. Side effects are not replayed automatically after an uncertain outcome.
 
-Desktop owners open **Safety** in the supervisor controls dialog; phone owners open **Safety** on the Xerxes tab, independently of conversational-thread availability. The shared panel offers separate Pause/Resume buttons, an explicit Kill confirmation and daily caps for actions, wakes, model calls, tokens and USD. Blank is unbounded; zero is a zero cap; unknown usage stays “Unknown”. Writes bind the loaded revision, cannot overlap, and are never retried automatically. A refusal or unknown outcome disables further changes until Reload. Offline controls are read-only. Current coverage includes strict client state tests, fake-socket controller integration and static rendering on both apps; interactive/visual browser behavior has not been verified.
+Token and USD use is estimated before each model call and replaced by the reported use afterwards, so the last call of a day can go slightly over. Plan-paid and local models count as $0. The owner gets one notice at 80% of a daily limit and one when it is used up.
+
+Desktop owners open **Safety** in the supervisor controls dialog; phone owners open **You › Safety and daily limits**, independently of conversational-thread availability. The shared panel offers separate Pause/Resume buttons, an explicit Kill confirmation and daily caps for actions, wakes, model calls, tokens and USD. Blank is unbounded; zero is a zero cap; unknown usage stays “Unknown”. Writes bind the loaded revision, cannot overlap, and are never retried automatically. A refusal or unknown outcome disables further changes until Reload. Offline controls are read-only. Current coverage includes strict client state tests, fake-socket controller integration and static rendering on both apps; interactive/visual browser behavior has not been verified.
 
 ### Scheduling and silence
 
 Use durable SQLite notebook, wake and subscription records. Events are delivered by the existing Hub journal subscription; timers are for deadlines, not polling task transcripts. Wakes recheck current owner/grants/pause/budget and carry data-only reasons. A crash after a claimed wake is observable rather than silently replaying mutations. Unchanged model-free check-ins append no thread message, invoke no model and send no push. Notebook entries are injected as bounded untrusted context on later turns.
+
+New schedules use the owner's time zone unless another one is given. Three counted failures in a row pause a schedule and post one notice; a good run or Resume clears the count.
+
+### Delegated tasks
+
+A task that Superagent starts reports back once when it finishes or fails. The report wakes Superagent with no more rights than the request that started the task. A task on this computer that repeats the same call, keeps failing its tests, hits a burst of errors or goes silent also wakes it, once per problem. Linked computers send only task lists, so stalls there are not detected. Each new turn of a job's task is reviewed; after six reviews in one attempt the job goes to the owner.
+
+### Needs you
+
+The runtime keeps one list of what needs the owner: waiting questions and approvals, expired cards, failed or blocked tasks, jobs that need a decision, paused schedules and unread decisions. Desktop and the owner's phone read the same list through `superagent.needs`, so an item snoozed or dismissed on one is hidden on the other. Waiting questions and approvals can be snoozed but not dismissed. **Ask again** on an expired card creates a new card that always waits for Confirm. The list itself never approves anything.
 
 ## Verification and delivery
 

@@ -366,7 +366,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     expect(unhideWorkspaceInState(state, '/workspace/xerxes').hiddenWorkspaces).toEqual([])
   })
 
-  test('every desktop page (Agents, Skills & tools, Scheduled jobs, Artifacts, XERXES Supervisor) renders cleanly and fixes header & empty-state layout in Vibes and Neo', async () => {
+  test('every desktop page (Agents, Skills & tools, Scheduled jobs, Artifacts, Xerxes Supervisor) renders cleanly and fixes header & empty-state layout in Vibes and Neo', async () => {
     stampStyle('neo')
     const snap = makeSnapshot()
     for (const page of ['agents', 'extensions', 'schedules', 'artifacts'] as const) {

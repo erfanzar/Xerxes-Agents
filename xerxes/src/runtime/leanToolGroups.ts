@@ -8,7 +8,7 @@ const LEAN_TOOL_GROUPS: readonly LeanToolGroup[] = Object.freeze([
   { label: 'ask the user (a question with optional choices)', names: ['AskUserQuestionTool', 'ask_user', 'clarify'] },
   { label: 'desktop control (see the screen, click, type, use apps)', names: ['computer_use'], pattern: /^(?:browser|cua)/iu },
   { label: 'web (search, read pages, call APIs, feeds)', names: ['WebScraper', 'APIClient', 'RSSReader', 'URLAnalyzer', 'DuckDuckGoSearch', 'GoogleSearch'], pattern: /^(?:web[._]|google)/iu },
-  { label: 'memory (remember and recall facts across sessions)', pattern: /memor/iu },
+  { label: 'memory (remember and recall facts across sessions)', names: ['RememberAboutUser'], pattern: /memor/iu },
   { label: 'helper agents and team (delegate, run in parallel, coordinate)', names: ['AgentTool', 'SpawnAgents', 'AwaitAgents', 'PeekAgent', 'ResetAgent', 'SendMessageTool', 'CheckAgentMessages', 'HandoffTool', 'PlanTool', 'Workflow', 'swarm', 'post_message', 'read_board', 'swarm_wait', 'list_available_models', 'AskAdvisor'], pattern: /^Task[A-Za-z]*Tool$|agent/iu },
   { label: 'skills, plugins and project setup', names: ['SkillTool', 'create_project_setup', 'PluginManageTool'], pattern: /^plugin_|forge|preset|skill/iu },
   { label: 'schedules and watchers (timers, recurring jobs, watch files, terminals, feeds)', names: ['schedule', 'manage_schedule', 'list_schedules', 'manage_task', 'list_monitors', 'stop_monitor', 'list_monitor_sources', 'read_terminal_output'], pattern: /^monitor_|schedul/iu },
@@ -18,7 +18,7 @@ const LEAN_TOOL_GROUPS: readonly LeanToolGroup[] = Object.freeze([
   { label: 'commands (background jobs, interactive terminals)', names: ['exec_command', 'check_command', 'kill_command', 'list_commands', 'write_stdin'], pattern: /^pty_/u },
   { label: 'git (status, diff, log, stage)', pattern: /^git_/u },
   { label: 'images and media', pattern: /image|media|audio|video|speech/iu },
-  { label: 'connected (MCP) tools', pattern: /^mcp_/u },
+  { label: 'connected (MCP) tools', names: ['ReconnectMcpServerTool'], pattern: /^mcp_/u },
 ])
 const OTHER = 'other'
 const LEAN_SEARCH_TOOL = 'ToolSearchTool'

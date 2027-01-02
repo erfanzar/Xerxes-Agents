@@ -7,6 +7,7 @@ import type { DraftStore } from '../client/drafts.js'
 import type { HubController } from '../client/hubController.js'
 import type { HubState, HubStore } from '../client/hubStore.js'
 import type { ImageEngine } from '../client/imagePrep.js'
+import type { NeedsView } from '../client/needs.js'
 import type { VoiceControl } from '../client/voiceControl.js'
 import type { HubHttp } from './api.js'
 import type { InstallEnvironment } from './components/InstallHint.js'
@@ -14,6 +15,7 @@ import type { PairingRead } from './pairing.js'
 import type { PushService } from './pwa/push.js'
 import { parseRoute, type Route, type Router } from './routes.js'
 import type { VoiceCallService } from './voice/call/service.js'
+import type { HubTranscriber } from './voice/hubTranscriber.js'
 
 export interface PairEnv {
   readonly read: PairingRead; readonly http: Pick<HubHttp, 'consumePairing' | 'refresh'>
@@ -31,6 +33,8 @@ export interface AppServices {
   readonly store: HubStore; readonly controller: HubController; readonly router: Router
   readonly drafts: DraftStore; readonly scroll: ScrollMemory; readonly now: () => number
   readonly voice?: VoiceControl | undefined; readonly call?: VoiceCallService
+  /** Missing when this connection cannot carry speech to the Hub. */
+  readonly speech?: HubTranscriber
   readonly push?: PushService | undefined; readonly pair?: PairEnv | undefined
   readonly imageEngine?: ImageEngine | undefined; readonly install?: InstallEnvironment | undefined
 }
@@ -56,6 +60,12 @@ export function useCallService(): VoiceCallService {
 export function useHubState(): HubState {
   const { store } = useServices()
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+}
+
+/** What needs the Hub owner. Stays empty for anyone else. */
+export function useNeeds(): NeedsView {
+  const { needs } = useServices().controller
+  return useSyncExternalStore(needs.subscribe, needs.getSnapshot, needs.getSnapshot)
 }
 
 export function useRoute(): Route {

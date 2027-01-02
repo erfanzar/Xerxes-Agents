@@ -40,15 +40,28 @@ describe('app-level voice scene', () => {
     for (const edge of ['top', 'right', 'bottom', 'left']) expect(css.match(/\.voice-screen\s*\{[^}]+/u)?.[0]).toContain(`var(--safe-${edge})`)
     expect(css).not.toMatch(/voice-float|voice-orb-(core|aura|shine)/u)
   })
-  it('puts the prominent waveform voice button next to Send inside the composer, not in the model toolbar', () => {
+  it('says what is missing and offers the model page when Xerxes cannot talk yet', async () => {
+    const f = voiceServiceFixture(); await f.service.loadStatus(); f.service.open()
+    const html = renderEl(<MobileApp services={makeServices(withSupervisorConfig(liveState(), { status: 'unconfigured', canEdit: true }), '/', { call: f.service })} />)
+    expect(html).toContain('Xerxes needs a model before it can talk with you.'); expect(html).toContain('>Choose a model</button>'); expect(html).not.toContain('Start voice</button>')
+    f.service.dispose()
+  })
+  it('keeps errors readable during a call', async () => {
+    const f = voiceServiceFixture(); await f.service.loadStatus(); await f.service.start()
+    f.emit({ phase: 'listening', error: 'The reply was not spoken.' })
+    expect(renderCall(f.service)).toContain('<p role="alert" class="voice-error">The reply was not spoken.</p>'); f.service.dispose()
+  })
+  it('puts the voice button where Send appears once there is text', () => {
     const html = plain(render(ready(), '/xerxes')), composer = html.slice(html.indexOf('<form class="composer"'), html.indexOf('</form>'))
-    for (const s of ['aria-label="Start voice mode"', 'class="composer-voice"', '<svg', '>Send</button>']) expect(composer).toContain(s)
+    for (const s of ['aria-label="Talk to Xerxes"', 'class="composer-voice"']) expect(composer).toContain(s)
+    expect(composer).not.toContain('>Send<')
     expect(html).not.toContain('>Call</button>'); expect(html).not.toContain('voice-screen')
   })
   it('has a dark full-screen orb scene, accessible controls, settings tiers and first-download notice, not a sheet', async () => {
     const f = voiceServiceFixture(); await f.service.loadStatus(); f.service.open()
     const html = renderCall(f.service)
-    for (const s of ['role="dialog" aria-modal="true"', 'class="voice-screen', 'data-voice-orb="idle"', 'aria-label="Voice settings"', `This call downloads ~${Math.round(tierDownloadBytes('standard') / 1_000_000)} MB once`, 'Moonshine Streaming small + Kokoro', `Light · ${Math.round(tierDownloadBytes('light') / 1_000_000)} MB`, 'Start voice</button>', 'aria-label="End voice call"', 'aria-label="Live call captions"', 'No Hub voice provider is needed']) expect(html).toContain(s)
+    for (const s of ['role="dialog" aria-modal="true"', 'class="voice-screen', 'data-voice-orb="idle"', 'aria-label="Voice settings"', `This call downloads ~${Math.round(tierDownloadBytes('standard') / 1_000_000)} MB once`, 'Natural voice (Kokoro)', `Light · ${Math.round(tierDownloadBytes('light') / 1_000_000)} MB`, 'Start voice</button>', 'aria-label="Close voice"', 'aria-label="Live call captions"', 'What you say is sent to your Mac and turned into text there.']) expect(html).toContain(s)
+    expect(html).not.toContain('Moonshine')
     expect(html).not.toContain('sheet-fullscreen'); f.service.dispose()
   })
   it.each([['loading', 'Downloading voice (80 MB of 162 MB)'], ['listening', 'Listening'], ['hearing', 'Listening'], ['transcribing', 'Thinking'], ['thinking', 'Thinking'], ['speaking', 'Speaking']] satisfies readonly [CallSnapshot['phase'], string][])('renders %s with short captions and the appropriate state', async (phase, expected) => {
@@ -59,12 +72,12 @@ describe('app-level voice scene', () => {
     const scene = html.slice(html.indexOf('class="voice-screen'), html.indexOf('</section>', html.indexOf('class="voice-screen')))
     const orb = phase === 'speaking' ? 'speaking' : phase === 'listening' || phase === 'hearing' ? 'hearing' : 'working'
     expect(scene).toContain(`<canvas aria-hidden="true" data-voice-orb="${orb}"`)
-    expect(scene).toContain('class="visually-hidden" role="status" aria-live="polite"')
+    expect(scene).toContain(`class="${phase === 'loading' ? 'voice-state' : 'visually-hidden'}" role="status" aria-live="polite"`)
     expect(scene).toContain('class="visually-hidden" aria-label="Live call captions" aria-live="polite"')
-    expect(scene.match(/<button /gu)).toHaveLength(3) // Orb (tap to interrupt), mute and end.
-    for (const label of ['Mute', 'End voice call']) expect(scene).toContain(`aria-label="${label}"`)
+    expect(scene.match(/<button /gu)).toHaveLength(4) // Orb (tap to interrupt), minimize, mute and end.
+    for (const label of ['Minimize voice', 'Mute', 'End voice call']) expect(scene).toContain(`aria-label="${label}"`)
     expect(scene).not.toMatch(/voice-settings|voice-footer-note|>Chat<|voice-start|voice-orb-core/u)
-    if (phase === 'speaking') { expect(scene).toContain('Your build is ready.'); expect(scene).toContain('aria-label="Interrupt XERXES"') }
+    if (phase === 'speaking') { expect(scene).toContain('Your build is ready.'); expect(scene).toContain('aria-label="Interrupt Xerxes"') }
     f.service.dispose()
   })
   it('shows idle on mute and the error orb with a restart action after failure', async () => {
@@ -85,7 +98,7 @@ describe('app-level voice scene', () => {
     const services = makeServices(ready(), '/xerxes', { call: f.service }); f.service.minimize()
     let html = renderEl(<MobileApp services={services} />)
     expect(html).not.toContain('class="voice-screen')
-    for (const s of ['aria-label="Voice call in progress"', 'aria-label="Return to voice mode — Listening"', 'voice-live-dot', 'aria-label="Message to XERXES"', '>Send</button>']) expect(html).toContain(s)
+    for (const s of ['aria-label="Voice call in progress"', 'aria-label="Return to voice mode — Listening"', 'class="pill-orb"', 'aria-label="Message to Xerxes"']) expect(html).toContain(s)
     expect(f.engine.hangup).not.toHaveBeenCalled()
     services.router.navigate({ name: 'usage' }); renderEl(<MobileApp services={services} />); expect(f.engine.hangup).not.toHaveBeenCalled()
     services.router.navigate({ name: 'xerxes' }); f.service.open(); html = renderEl(<MobileApp services={services} />)
@@ -97,7 +110,7 @@ describe('app-level voice scene', () => {
   it('renders the debug capture preference off by default, with local-only retention text and no capture panel', async () => {
     const f = voiceServiceFixture(); await f.service.loadStatus(); f.service.open(); const html = renderCall(f.service)
     expect(html).toContain('Keep last utterance for debugging'); expect(html.match(/<input[^>]*type="checkbox"[^>]*>/u)?.[0]).not.toContain('checked')
-    expect(html).toContain('Audio is never uploaded'); expect(html).not.toContain('aria-label="Last utterance capture"'); expect(html).not.toContain('>Save WAV</button>'); f.service.dispose()
+    expect(html).toContain('End or turning this off clears it'); expect(html).not.toContain('never uploaded'); expect(html).not.toContain('aria-label="Last utterance capture"'); expect(html).not.toContain('>Save WAV</button>'); f.service.dispose()
   })
   it('renders the enabled capture transcript, precise duration/levels, VAD offsets and local Play/Save controls, then removes it when disabled', async () => {
     const f = voiceServiceFixture(); f.service.setDebugCaptureEnabled(true); await f.service.loadStatus(); await f.service.start()

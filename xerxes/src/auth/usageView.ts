@@ -126,7 +126,7 @@ export function taskSplit(models: readonly TaskModelUsageView[]): TaskSplit {
 }
 
 export const compactBytes = (b: number): string => b < 1_000 ? `${b} B` : b < 1_000_000 ? `${(b / 1_000).toFixed(b < 10_000 ? 1 : 0)} KB` : `${(b / 1_000_000).toFixed(1)} MB`
-export const compactTokens = (t: number): string => t < 1_000 ? String(Math.round(t)) : t < 1_000_000 ? `${(t / 1_000).toFixed(t < 10_000 ? 1 : 0)}K` : `${(t / 1_000_000).toFixed(1)}M`
+export const compactTokens = (t: number): string => t < 1_000 ? String(Math.round(t)) : t < 1_000_000 ? `${(t / 1_000).toFixed(t < 10_000 ? 1 : 0)}K` : t < 1_000_000_000 ? `${(t / 1_000_000).toFixed(1)}M` : `${(t / 1_000_000_000).toFixed(1)}B`
 export const modelRoleLabel = (role: ModelRole | undefined): string => role === 'advisor' ? 'Advisor' : role === 'subagent' ? 'Subagent' : role === 'worker' ? 'Main' : 'Model'
 
 export function parseUsageReport(value: unknown): UsageReportView {
@@ -141,7 +141,7 @@ export function parseUsageReport(value: unknown): UsageReportView {
 }
 
 export function modelUsageSummary(m: ModelUsageView): string {
-  const parts = [`${m.calls} ${m.calls === 1 ? 'call' : 'calls'}`, `${compactTokens(m.input)} in`, `${compactTokens(m.output)} out`]
+  const parts = [`${m.calls.toLocaleString('en-US')} ${m.calls === 1 ? 'call' : 'calls'}`, `${compactTokens(m.input)} in`, `${compactTokens(m.output)} out`]
   if (m.cacheRead > 0) parts.push(`${compactTokens(m.cacheRead)} cached`)
   return parts.join(' · ')
 }

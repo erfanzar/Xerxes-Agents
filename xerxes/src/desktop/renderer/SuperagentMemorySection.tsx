@@ -31,7 +31,7 @@ export function SuperagentMemorySection({ snap }: { snap: Snapshot }) {
       setDraft(undefined)
     } catch (e) {
       if (id === generation.current) {
-        setError(e instanceof Error ? e.message : 'Couldn’t load XERXES memories.')
+        setError(e instanceof Error ? e.message : 'Couldn’t load Xerxes memories.')
         if (!change) setNotes(undefined)
       }
     } finally { if (id === generation.current) setBusy(false) }
@@ -41,23 +41,23 @@ export function SuperagentMemorySection({ snap }: { snap: Snapshot }) {
 
   const matches = notes?.filter(n => [n.text, n.quote].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   const problem = draft?.action === 'correct' ? memoryTextProblem(draft.text) : undefined
-  return <section className="profile-section" aria-label="XERXES memory">
+  return <section className="profile-section" aria-label="Xerxes memory">
     <div className="profile-heading">
-      <h3>What XERXES remembers</h3>
+      <h3>What Xerxes remembers</h3>
       <button className="btn" type="button" disabled={busy || !!draft} onClick={() => void load()}>Refresh memories</button>
     </div>
-    <p className="profile-meta">XERXES saves notes from your private conversations, including voice. Corrections update the note. Deleting a note hides the source sentence from future recall. Your chat history and shared agent files stay unchanged.</p>
+    <p className="profile-meta">Xerxes saves notes from your private conversations, including voice. Corrections update the note. Deleting a note hides the source sentence from future recall. Your chat history and shared agent files stay unchanged.</p>
     {error && <p className="profile-warning" role="alert">{error}</p>}
     {busy && <p className="profile-meta" role="status">{draft ? 'Saving…' : 'Loading memories…'}</p>}
     {notes && !draft && <>
       {notes.length > 0 && <div className="profile-fields">
-        <label><input type="search" aria-label="Search XERXES memories" placeholder="Search memories" value={query} onChange={e => { setQuery(e.target.value); setLimit(5) }} /></label>
+        <label><input type="search" aria-label="Search Xerxes memories" placeholder="Search memories" value={query} onChange={e => { setQuery(e.target.value); setLimit(5) }} /></label>
         <span className="profile-meta">{notes.length} of 500 saved</span>
       </div>}
       {!matches?.length ? <p className="profile-meta">{notes.length ? 'No matching memories.' : 'No saved memories yet.'}</p> :
         <div className="profile-list">{matches.slice(0, limit).map(note => <div className="profile-entry" key={note.key}>
           <div className="profile-note">
-            {note.reading && <span className="profile-meta">XERXES’s reading</span>}
+            {note.reading && <span className="profile-meta">Xerxes’s reading</span>}
             <bdi className="profile-text">{note.text}</bdi>
             {note.quote && <span className="profile-meta">Your words · <q><bdi>{note.quote}</bdi></q></span>}
             <span className="profile-meta">{note.kind} · {new Date(note.updatedAt).toLocaleDateString()}</span>

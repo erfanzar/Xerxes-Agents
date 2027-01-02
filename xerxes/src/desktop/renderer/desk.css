@@ -205,17 +205,16 @@
 @container desk-sheet (max-width:700px){:root:is([data-style='vibes'],[data-style='neo']):not(#desk#vibes#motion) .atelier.desk .work-commit{display:none}}
 /* One Git action at a time: the header has it when there is room, the message form otherwise. */
 @container desk-sheet (min-width:701px){:root:is([data-style='vibes'],[data-style='neo']):not(#desk#vibes#motion) .atelier.desk :is(.scm__commit-row>[type='submit'],.scm__commit:not(:has(textarea))){display:none}}
-/* Activity on a wide sheet: what the task is doing on the left, its background work on the right. */
+/* Activity on a wide sheet: what the task is doing on the left, its background work, monitors and context on the right. */
 @container desk-sheet (min-width:860px){:root:is([data-style='vibes'],[data-style='neo']):not(#desk#vibes#motion) .atelier.desk .studio-sheet-content:has(>.activity-details){
-  &>.activity-details,&>.activity-panel{max-width:880px;margin-inline:auto}
-  &:has(.activity-tasks){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;&>.activity-details,&>.activity-panel{max-width:none;margin-inline:0}&>.activity-panel{border-left:1px solid var(--x-divider);min-height:100%;box-sizing:border-box}}
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;
+  &>.activity-panel{border-left:1px solid var(--x-divider);min-height:100%;box-sizing:border-box}
 }}
 /* List panels keep one reading width, so a row's status stays near its name on a wide sheet. */
 :root:is([data-style='vibes'],[data-style='neo']):not(#desk#vibes#motion) .atelier.desk .desktop-rail{
   --panel-inset:max(16px,calc((100% - 880px) / 2));
   & .studio-sheet-content>.rsec:not(.rsec--detail){padding-inline:max(6px,calc((100% - 880px) / 2))}
   & .usage:has(>.outputs),& .background-panel{padding-inline:var(--panel-inset)}
-  & .activity-tasks{& .activity-group-fold>summary{font-size:var(--ui-font)}& .activity-group-fold__rows{gap:0}& .command-activity{margin:0;&>summary{min-height:34px;height:auto;padding-block:6px;font-size:var(--ui-font);& .command-activity__preview{font-size:var(--ui-font)}& :is(.command-activity__state,.command-activity__elapsed){font-size:var(--ui-small)}}}}
   & .rsec__row .rsec__state{padding:0;line-height:18px}
   & .swarm-ov-task-row__snippet{padding-left:24px}
 }
@@ -263,7 +262,8 @@
 :root:is([data-style='vibes'],[data-style='neo']):not(#desk#vibes#motion) .atelier.desk .super-page[data-intro] .xlane__empty{text-align:center}
 
 /* Motion. It answers three questions: where did the selection go, what just opened, and what is still running.
-   Exits are immediate, except when the threads panel closes by itself (atelier.css), and reduced motion makes every change instant (app.css). */
+   Exits are immediate, except when the threads panel closes by itself (atelier.css), and reduced motion makes every change instant (app.css).
+   Loops that run for a whole turn move in 100 ms steps: one smooth loop makes the window redraw 60 times a second. motionBeat.ts lines the steps up. */
 :root:is([data-style='vibes'],[data-style='neo']):not(#desk#vibes#motion){--desk-ease:cubic-bezier(.16,1,.3,1)}
 @keyframes desk-from-left{from{translate:-18px 0;opacity:.55}}
 @keyframes desk-from-right{from{translate:18px 0;opacity:.55}}
@@ -279,8 +279,8 @@
 
   /* A thread that joins the bar arrives; one that is running turns. */
   & .deskbar__tab{transition:background-color .15s,color .15s,opacity .2s ease-out,translate .3s var(--desk-ease);@starting-style{opacity:0;translate:-10px 0}}
-  & .deskbar__tab:is([data-status='working'],[data-status='running'])>.deskbar__dot{animation:desk-turn 1.1s linear infinite}
-  & .composer-wrap:not(.agent-dock) .composer__send--stop{animation:desk-stop-ring 1.6s ease-out infinite}
+  & .deskbar__tab:is([data-status='working'],[data-status='running'])>.deskbar__dot{animation:desk-turn 1.2s steps(12,end) infinite}
+  & .composer-wrap:not(.agent-dock) .composer__send--stop{animation:desk-stop-ring 1.6s steps(16,end) infinite}
 
   /* Pressing a control in the redesigned bars gives a little. */
   & :is(.deskbar__new,.deskbar__link,.action-menu__trigger){transition:background-color .12s,color .12s,scale .16s var(--desk-ease);&:active:not(:disabled){scale:.96}}

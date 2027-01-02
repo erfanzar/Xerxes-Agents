@@ -386,7 +386,7 @@ export function sessionPayload(session: DaemonSession, contextLimit: number, cos
   requestedHistory?: number, historySession: DaemonSession = session, resolvedTodos?: readonly Record<string, unknown>[],
   inflightChronology?: { readonly messages: Array<DaemonSession['messages'][number]>; readonly toolExecutions: Array<Record<string, unknown>> }): JsonRpcPayload {
   const title = lazyTitleGenerator().displayTitle(optionalString(session.metadata.title) ?? '') || undefined;
-  const lastStop = readTurnOutcome(session.messages.at(-1)?.turn_outcome)?.reason;
+  const lastOutcome = readTurnOutcome(session.messages.at(-1)?.turn_outcome), lastStop = lastOutcome?.reason;
   const subagentSnapshots = subagentSnapshotPanelPayloads(session.metadata);
   const transcript = projectTranscriptForPayload(requestedHistory === undefined ? historySession.messages : []); const goal = lazyGoalDomain().getGoal(session.metadata, session.id);
   const firstUser = session.messages.find(m => m.role === 'user'); return { id: session.id, key: session.sessionKey, ...sessionHierarchyPayload(session.metadata),
@@ -409,7 +409,7 @@ export function sessionPayload(session: DaemonSession, contextLimit: number, cos
     total_tokens: session.totalInputTokens + session.totalOutputTokens, ...sessionRuntimeTelemetryPayload(session.extra.runtime_telemetry),
     ...(costUsd === undefined ? {} : { cost_usd: costUsd }), mcp_status: mcpStatus,
     context_tokens: sessionContextTokens(session, session.model), context_limit: contextLimit, max_context: contextLimit, ...sessionCallsPayload(session),
-    ...(lastStop ? { last_stop_reason: lastStop } : {}),
+    ...(lastStop ? { last_stop_reason: lastStop } : {}), ...(lastOutcome?.turn_id ? { last_turn_id: lastOutcome.turn_id } : {}),
     cancel_requested: session.cancelRequested, last_active: session.lastActive / 1000, status: session.status }; }
 const nonNegMetric = (r: Record<string, unknown>, k: string): number => typeof r[k] === 'number' && Number.isFinite(r[k]) && r[k] >= 0 ? r[k] : 0;
 export function sessionCacheTokens(session: DaemonSession): { readonly read: number; readonly write: number } {
@@ -497,10 +497,10 @@ export const compactionBudget = (budget: number, session: DaemonSession, model: 
   const wu = lazyWindowUsage();
   return Math.max(4096, Math.floor(budget / wu.contextCalibrationRatio(session.metadata, model)) - wu.estimateContextTokens([], contextEstimateOpts(session, model)));
 };
-export function sessionContextMessages(session: DaemonSession) {
+export function sessionContextMessages(session: DaemonSession, source: readonly Readonly<Record<string, unknown>>[] = session.messages): readonly Readonly<Record<string, unknown>>[] {
   const tools = session.requestScaffold?.toolSchemas;
   return tools?.length && !isRecord(session.metadata.acp_binding)
-    ? lazySearchHistory().projectToolSearchHistory(session.messages, tools) : session.messages;
+    ? lazySearchHistory().projectToolSearchHistory(source, tools) : source;
 }
 export function sessionContextTokens(session: DaemonSession, model: string, messages = sessionContextMessages(session)): number {
   const ext = acpContextUsed(session);
@@ -547,14 +547,20 @@ export function formatBackgroundActivitySummary(result: JsonRpcPayload): string 
     const kind = optionalString(r.kind) ?? 'task', label = optionalString(r.label) ?? optionalString(r.title) ?? optionalString(r.id) ?? kind;
     const state = optionalString(r.state) ?? optionalString(r.status) ?? '', detail = optionalString(r.detail) ?? optionalString(r.summary) ?? '';
     return `• [${kind}] ${label}${state ? ` (${state})` : ''}${detail ? ` — ${detail}` : ''}`; }).join('\n'); }
-export function createCompactionClient(model: string, profile: ProviderProfile | undefined, status: JsonRpcPayload): LlmClient { let inner: Promise<LlmClient> | undefined;
+/** Callers own the time limit. `silentMs` streams every call and ends it only when the provider stops sending. */
+export function createCompactionClient(model: string, profile: ProviderProfile | undefined, status: JsonRpcPayload, options: { readonly silentMs?: number } = {}): LlmClient { let inner: Promise<LlmClient> | undefined;
   const resolveInner = (): Promise<LlmClient> => (inner ??= (async () => { const [{ createLlmClient }, { profileSessionOptions }] = await Promise.all([import('../llms/client.js'),
       import('../auth/profileSessionOptions.js')]); const builtIn = explicitBuiltInTransportModel(model); if (!profile && builtIn) return createLlmClient(builtIn, {}, {});
     return createLlmClient(model, { ...(profile?.api_key ? { api_key: profile.api_key } : {}), ...(profile?.base_url ? { base_url: profile.base_url } : {}),
       ...(profile?.provider ? { provider: profile.provider } : {}), ...(!profile && typeof status.base_url === 'string' && status.base_url ? { base_url: status.base_url } : {}),
-      ...(!profile && typeof status.provider === 'string' && status.provider ? { provider: status.provider } : {}) }, profileSessionOptions(profile)); })()); return {
-    async *stream(request, signal) { yield* (await resolveInner()).stream(request, signal); }, async complete(request, signal) { const client = await resolveInner();
-      if (client.complete) return client.complete(request, signal); const { completeLlm } = await import('../llms/client.js'); return completeLlm(client, request, signal); },
+      ...(!profile && typeof status.provider === 'string' && status.provider ? { provider: status.provider } : {}) }, profileSessionOptions(profile)); })());
+  const { silentMs } = options;
+  const stream: LlmClient['stream'] = async function* (request, signal) { const client = await resolveInner();
+    if (silentMs === undefined) { yield* client.stream(request, signal); return; }
+    const { withSilenceLimit } = await import('../llms/silenceLimit.js'); yield* withSilenceLimit(s => client.stream(request, s), silentMs, signal); };
+  return { stream, async complete(request, signal) { const client = await resolveInner();
+      if (client.complete && silentMs === undefined) return client.complete(request, signal);
+      const { collectLlmCompletion } = await import('../llms/client.js'); return collectLlmCompletion(stream(request, signal)); },
     async close() { if (!inner) return; const client = await inner.catch(() => undefined); if (client) (await import('../llms/client.js')).closeLlmClient(client); } }; }
 export function requireConfiguredModel(model: string | undefined): string { const configured = model?.trim() ?? '';
   if (!configured) { const { ConfigurationError } = lazyErrors(); throw new ConfigurationError('model', 'is not configured; select a provider model or pass an explicit model in runtime configuration'); } return configured; }

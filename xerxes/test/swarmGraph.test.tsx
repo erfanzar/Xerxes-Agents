@@ -298,7 +298,7 @@ describe('Swarm Graph model: timestamps, replay timeline, Mentions layout & Batt
       expect(result.frames).toBe(6)
       expect(result.bytes).toBeGreaterThan(800)
       expect(downloadedName).toBe(`xerxes-immortals-cosmic-simurgh-swarm-${mode}.gif`)
-      expect(mode === 'battlefield' ? mock.texts.some(l => l === 'XERXES IMMORTALS · MAP') : mock.texts.some(l => l.startsWith('XERXES IMMORTALS'))).toBe(true)
+      expect(mode === 'battlefield' ? mock.texts.some(l => l === 'Xerxes Immortals · Map') : mock.texts.some(l => l.startsWith('Xerxes Immortals'))).toBe(true)
       expect(downloadedBytes).not.toBeNull()
       expect(new TextDecoder('ascii').decode(downloadedBytes!.slice(0, 6))).toBe('GIF89a')
       expect(downloadedBytes![downloadedBytes!.length - 1]).toBe(0x3b)

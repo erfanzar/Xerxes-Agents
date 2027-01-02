@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import { canSeeWorkspace, grantedSessionIds, hasScope, type HubGrant } from '../../security/principal.js'
+import { redactCredentials } from '../../security/promptScanner.js'
 import type { CommandBackend } from '../commandRouter.js'
 import type { AuthenticatedContext, HubIdentityPort } from '../identityPort.js'
 import { HubProtocolError, type HubActor } from '../protocol.js'
@@ -17,11 +18,13 @@ import type { ChannelDispatchPort } from './abilities/channelsBridge.js'
 import { SuperagentControl } from './abilities/control.js'
 import type { DotAgent, InboxItem } from './abilities/dotAgents.js'
 import { SubscriptionEvents } from './abilities/events.js'
-import { jobTaskFact } from './abilities/jobs.js'
 import type { MediaTurn } from './abilities/localMedia.js'
 import type { OperatorMemoryKind } from './abilities/operatorMemory.js'
 import { SuperagentAbilities, dotToWire, inboxToWire, watchToWire, type AbilityWebResearchPorts, type DotWire, type InboxWire, type RunDotTurnResult, type WatchWire } from './abilities/service.js'
-import type { WakeSource } from './abilities/wakes.js'
+import { autoPaused, CheckFailedError } from './abilities/schedules.js'
+import { DelegatedTaskHealth } from './abilities/taskHealth.js'
+import { taskReportReason, taskTroubleReason } from './abilities/taskReports.js'
+import { WakeDelayedError, type WakeSource } from './abilities/wakes.js'
 import type { WorldWatchChangeEvent } from './abilities/worldWatchers.js'
 import type { TodoSnapshot } from './abilities/todos.js'
 import { ActionService, SupervisorDenied, SupervisorGrantOverlay, type ActionExecutor, type ActionTargets, type AutopilotGrant, type RiskActionHost } from './actions.js'
@@ -49,7 +52,7 @@ void DEFAULT_SUPERVISOR_MAX_TOKENS_PER_WINDOW
 void autopilotOwnerPrincipal
 
 export const SUPERVISOR_ENV = Object.freeze({ profile: 'XERXES_HUB_SUPERVISOR_PROFILE', model: 'XERXES_HUB_SUPERVISOR_MODEL', idleMs: 'XERXES_HUB_SUPERVISOR_IDLE_MS' })
-export const SUPERVISOR_SETUP_HINT = `The XERXES supervisor is not configured on this Hub. Set ${SUPERVISOR_ENV.profile} (a provider profile name) and ${SUPERVISOR_ENV.model} (a cheap, tool-capable model id) and restart the Hub. There is no default model.`
+export const SUPERVISOR_SETUP_HINT = `The Xerxes supervisor is not configured on this Hub. Set ${SUPERVISOR_ENV.profile} (a provider profile name) and ${SUPERVISOR_ENV.model} (a cheap, tool-capable model id) and restart the Hub. There is no default model.`
 
 export function loadSupervisorPersona(): string {
   for (const relative of ['../../agents/default/supervisor.md', './default/supervisor.md', './agents/default/supervisor.md']) {
@@ -78,6 +81,11 @@ export interface HubSupervisorOptions {
   readonly slack?: import('./slackTools.js').SupervisorSlackPort; readonly channels?: ChannelDispatchPort
   readonly configStatus?: () => { readonly status: string; readonly message?: string }; readonly persona?: string
   readonly quotas?: Partial<SupervisorQuotas>; readonly sendPush?: PushLike; readonly modelSetSessionOnly?: boolean
+  readonly isRemoteOwner?: (principal: UserPrincipal) => boolean
+  /** The IANA zone of the computer this runs on. Without it, turns are not told the date or time. */
+  readonly timeZone?: () => string
+  /** False for a workspace whose tasks are only seen in lists, so silence there is not a stall. */
+  readonly streamsTaskEvents?: (workspaceId: string) => boolean
   readonly isHubOwner?: (userId: string) => boolean; readonly broadcastAutopilot?: (workspaceId: string, payload: Readonly<Record<string, unknown>>) => void
   readonly autopilot?: { readonly checkInMs?: number; readonly cooldownMs?: number; readonly maxWakesPerHour?: number; readonly maxActionsPerHour?: number }
   readonly broadcastWatch?: (workspaceId: string, taskId: string, payload: Readonly<Record<string, unknown>>) => void
@@ -164,21 +172,39 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     threads.emit('shared', 'supervisor.thread_event', { message: messageToWire(message) }, audience)
   }
 
+  /** A notice for the owner alone. Other people in the thread never see it. */
+  const tellOwner = (threadId: string, ownerId: string, text: string): void => {
+    const { message } = threads.append({ threadId, role: 'system', text, audience: [ownerId] })
+    threads.emit(threadId, 'supervisor.thread_event', { message: messageToWire(message) }, [ownerId])
+  }
+
   const autopilot = new AutopilotSettings({
-    db, workspaces, isHubOwner: isOwner, audit: r => identity.audit(r),
+    db, workspaces, isHubOwner: isOwner, audit: r => identity.audit(r), latestMessageSeq: () => threads.latestMessageSeq(),
     ...(options.broadcastAutopilot === undefined ? {} : { broadcast: options.broadcastAutopilot }),
     onChange: change => {
       if (change.reason === 'set' || change.ownerId === undefined) return
       const why = change.reason === 'expired' ? 'it expired' : 'the person who turned it on is no longer the Hub owner'
       try { postShared(change.workspaceId, undefined, change.ownerId, `Autopilot needs you: Autopilot is off in ${change.label} because ${why}.`) } catch (e) { report(e, 'autopilot notice') }
-      void options.sendPush?.(change.ownerId, { title: 'XERXES', body: 'Autopilot turned off.', url: '/xerxes' })?.catch(e => report(e, 'autopilot off push'))
+      void options.sendPush?.(change.ownerId, { title: 'Xerxes', body: 'Autopilot turned off.', url: '/xerxes' })?.catch(e => report(e, 'autopilot off push'))
     },
     clock, onError: report,
   })
 
   const actionBudget = new AutopilotActionBudget({ ...(options.autopilot?.maxActionsPerHour === undefined ? {} : { limit: options.autopilot.maxActionsPerHour }), clock })
   const control = new SuperagentControl({
-    db, clock, isOwner: controlOwner,
+    db, clock, isOwner: controlOwner, onError: e => report(e, 'superagent limit warning'),
+    onNearLimit: ({ name, used, cap }) => {
+      const show = (n: number): string => n.toLocaleString('en-US', { maximumFractionDigits: 2 })
+      const text = `You are close to today’s ${name} limit: ${show(used)} of ${show(cap)} used. Superagent stops when it is used up, until midnight UTC. You can change the limit under Safety.`
+      const inChat = threads.privateOwners().filter(controlOwner)
+      const owners = inChat.length > 0 ? inChat : threads.participants('shared').map(p => p.id).filter(controlOwner)
+      for (const ownerId of owners) {
+        const principal = threads.principalOrStored(ownerId) ?? { kind: 'user' as const, id: ownerId, displayName: ownerId, deviceId: '', hubOwner: true }
+        const threadId = inChat.length > 0 ? threads.privateFor(principal).id : 'shared'
+        tellOwner(threadId, ownerId, text)
+        void options.sendPush?.(ownerId, { title: 'Xerxes', body: `Superagent is close to today’s ${name} limit.`, url: '/xerxes' })?.catch(e => report(e, 'limit warning push'))
+      }
+    },
     audit: event => identity.audit({
       actor: event.ownerId === undefined ? supervisorActor(SUPERVISOR_PRINCIPAL_ID) : { principal_kind: 'user', principal_id: event.ownerId, display_name: threads.principalOrStored(event.ownerId)?.displayName ?? 'Hub owner' },
       action: `superagent.control.${event.kind}`, requestHash: event.hash, decision: 'allowed', outcome: 'n/a',
@@ -231,10 +257,24 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
   }
   const pushSimple = options.sendPush === undefined ? undefined : (userId: string, message: { title: string; body: string; url: string }) => options.sendPush!(userId, message)
 
+  const { isRemoteOwner } = options
+  const remoteSinceAuto = isRemoteOwner === undefined ? undefined : (workspaceId: string, ownerId: string): number | undefined => {
+    const owner = threads.principalOrStored(ownerId), after = autopilot.autoAfter(workspaceId)
+    if (owner === undefined) return after
+    return threads.lastMessageFrom(ownerId, deviceId => isRemoteOwner({ ...owner, deviceId })) > after ? after : undefined
+  }
+
   const actions = new ActionService({
     db, threads, identity, targets, execute: options.execute, isHubOwner: isOwner,
+    ...(remoteSinceAuto === undefined ? {} : { remoteSinceAuto }),
+    ...(options.isRemoteOwner === undefined ? {} : { isRemoteOwner: options.isRemoteOwner }),
     dispatchFence: () => control.assertActive(), dispatchSignal: () => control.signal,
-    beforeDispatch: async action => { await control.reserve(action.tool === 'risk.execute' ? 'risk' : 'command', action.id); control.assertActive() },
+    beforeDispatch: async action => {
+      // Only cloud spending adds to a bill, by an amount nobody here knows.
+      if (action.tool === 'risk.execute') await control.reserve('risk', action.id, action.args.operation === 'cloud.spend' ? {} : { usd: 0 })
+      else await control.reserve('command', action.id)
+      control.assertActive()
+    },
     ...(options.risk === undefined ? {} : { risk: { ...options.risk, isOwner: controlOwner, execute: (action, owner) => { control.assertActive(); return options.risk!.execute(action, owner, control.signal) } } }),
     ...(options.resolveWorkspaceRoot === undefined ? {} : { resolveWorkspaceRoot: options.resolveWorkspaceRoot }),
     swarm: {
@@ -247,6 +287,8 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
       const setting = autopilot.active(workspaceId)
       return setting?.ownerId === ownerId ? setting.mode : undefined
     },
+    // Only the Hub owner can be woken, so a task someone else started owes no report.
+    expectTaskReport: (scope, taskId) => controlOwner(scope.owner) ? abilities.taskReports.expect(scope, taskId) : () => {},
     autopilotNotice: ({ workspaceId, sessionId, ownerId, text, causalMessageId }) => postShared(workspaceId, sessionId, ownerId, text, causalMessageId),
     ...(pushSimple === undefined ? {} : { push: pushSimple }), onWatchCard: a => watch.cardProposed(a), onError: report,
   })
@@ -290,7 +332,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
       threads.emit(tid, 'supervisor.thread_event', { message: messageToWire(message) }, [owner.id])
     }
     if (observe) {
-      notice(`Watch only: XERXES would ${decision === 'continue' ? 'continue with the plan' : `send the plan back: ${feedback}`}`)
+      notice(`Watch only: Xerxes would ${decision === 'continue' ? 'continue with the plan' : `send the plan back: ${feedback}`}`)
       return { state: 'recorded', mode: 'observe', request_id: requestId, note: 'Nothing sent. The owner must decide.' }
     }
     const actionId = `plan-${randomUUID()}`, actor = supervisorActor(owner.id, owner.id)
@@ -310,7 +352,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
         report(error, 'plan dispatch'); return { state: error instanceof HubProtocolError ? 'rejected' : 'unknown', error: undefined }
       })
       state = result.state === 'accepted' || result.state === 'rejected' ? result.state : 'unknown'
-      if (state === 'accepted') notice(decision === 'continue' ? 'XERXES continued with the plan' : `XERXES sent the plan back: ${feedback}`)
+      if (state === 'accepted') notice(decision === 'continue' ? 'Xerxes continued with the plan' : `Xerxes sent the plan back: ${feedback}`)
       else if (state === 'rejected' && result.error?.message.includes('already decided')) return stale
       return { state, request_id: requestId, ...(state === 'accepted' ? {} : { note: 'Leave the card to the owner. Do not retry.' }) }
     } finally { await supervisorAudit.recordBestEffort(entry('outcome', state)) }
@@ -336,15 +378,15 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
       return { owner: input.requester, wake: true }
     }
     const grant = questionGrant()
-    if (grant === undefined) throw new SupervisorDenied("XERXES answers a task's question only for the Hub owner, in a conversation with nobody else in it. Ask the owner to answer it.")
+    if (grant === undefined) throw new SupervisorDenied("Xerxes answers a task's question only for the Hub owner, in a conversation with nobody else in it. Ask the owner to answer it.")
     if (input.trigger && (input.target === undefined || input.target.workspaceId !== workspaceId || input.target.sessionId !== sessionId)) {
       throw new SupervisorDenied('Autonomous wake turns may only answer questions on the exact task that triggered the wake. Ask the owner to answer it.')
     }
     const target = { workspaceId, sessionId }
-    if (!input.reader.canRead(target) || !input.reader.scopes(target).has('question.delegated')) throw new SupervisorDenied('question.delegated is required on this task for everyone in this thread, so XERXES cannot answer it here.')
+    if (!input.reader.canRead(target) || !input.reader.scopes(target).has('question.delegated')) throw new SupervisorDenied('question.delegated is required on this task for everyone in this thread, so Xerxes cannot answer it here.')
     if (!requestId || requestId.length > 200) throw new Error('request_id must be 1 to 200 characters')
     const pending = pendingOf(workspaceId, sessionId)
-    if (pending === undefined) throw new Error('waiting questions cannot be read on this Hub, so XERXES will not answer blind')
+    if (pending === undefined) throw new Error('waiting questions cannot be read on this Hub, so Xerxes will not answer blind')
     if (pending.permissionIds.includes(requestId)) throw new Error('That is a permission request, not a question; the human owner must decide it in the task approval UI.')
     const question = pending.questions.find(r => r.request_id === requestId)
     if (question === undefined) throw new Error('no such waiting question in this task; read pending_interactions again')
@@ -358,7 +400,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     }
     const owner = grant.owner
     let scopes = delegatedScopes(owner, identity.grantsFor(owner.id), target, clock())
-    if (!scopes.has('question.delegated')) throw new SupervisorDenied(`${owner.displayName} cannot answer questions in this task, so XERXES cannot either.`)
+    if (!scopes.has('question.delegated')) throw new SupervisorDenied(`${owner.displayName} cannot answer questions in this task, so Xerxes cannot either.`)
     const actionId = `ans-${crypto.randomUUID()}`, actor = supervisorActor(owner.id, owner.id)
     const requestHash = supervisorRequestHash('question.answer', workspaceId, sessionId, { request_id: requestId, answers })
     const entry = (stage: 'dispatch' | 'outcome', outcome: 'accepted' | 'rejected' | 'unknown' | 'n/a') =>
@@ -395,7 +437,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     try {
       postShared(workspaceId, sessionId, owner.id, state === 'accepted' ? `Autopilot answered “${title}”: ${flatClip(Object.values(answers).join('; '), 300)}` : `Autopilot needs you: it could not answer “${title}”${message === undefined ? '' : ` (${message.slice(0, 200)})`}.`)
     } catch (e) { report(e, 'autopilot answer notice') }
-    void options.sendPush?.(owner.id, { title: 'XERXES', body: state === 'accepted' ? 'Autopilot answered a question for you.' : 'Autopilot needs you.', url: `/w/${encodeURIComponent(workspaceId)}/s/${encodeURIComponent(sessionId)}` })?.catch(e => report(e, 'autopilot answer push'))
+    void options.sendPush?.(owner.id, { title: 'Xerxes', body: state === 'accepted' ? 'Autopilot answered a question for you.' : 'Autopilot needs you.', url: `/w/${encodeURIComponent(workspaceId)}/s/${encodeURIComponent(sessionId)}` })?.catch(e => report(e, 'autopilot answer push'))
     return {
       state, request_id: requestId, on_behalf_of: owner.displayName, ...(message === undefined ? {} : { message }),
       note: state === 'accepted' ? 'Answered. The owner was told.' : state === 'rejected' ? 'Not answered. The owner was told.' : 'The outcome is unknown. Do not retry; the owner was told.',
@@ -432,7 +474,9 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
   }
 
   const abilities = new SuperagentAbilities({
-    localMemory: options.localMemory === true,
+    localMemory: options.localMemory === true, ...(options.timeZone === undefined ? {} : { timeZone: options.timeZone }),
+    ...(remoteSinceAuto === undefined ? {} : { remoteSinceAuto }),
+    ...(options.isRemoteOwner === undefined ? {} : { isRemoteOwner: options.isRemoteOwner }),
     db, clock, backend: options.backend, paused: () => { const s = control.status(); return s.paused || s.killed }, isOwner: id => controlOwner(id),
     authorized: (ownerId, workspaceId) => {
       const p = threads.principalOrStored(ownerId)
@@ -445,6 +489,9 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
       await runDotTurn(dot, `Scheduled wake for Dot "${dot.name}". Review your charter, isolated memory, and watched state. Act or post to inbox if warranted; otherwise reply [SILENT_NOOP].`, { trigger: true, requester: p })
     },
     runDotTurn, onDotsChanged: notifyDotsChanged,
+    onScheduleAutoPaused: s => {
+      tellOwner(s.thread, s.owner, `The schedule “${s.name}” is paused because its last ${s.failures} checks failed. Last problem: ${s.lastError ?? 'unknown'}. Resume or remove it under Watches in Desktop, or ask Superagent.`)
+    },
     ...(options.onTodosChanged === undefined ? {} : { onTodosChanged: options.onTodosChanged }),
     onWatchChange: async (event: WorldWatchChangeEvent) => {
       const ownerId = event.watch.owner, principal = threads.principalOrStored(ownerId)
@@ -472,7 +519,13 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
         kind: 'autopilot', wake: { origin, workspaceId: wake.workspace },
         text: `${prefix}Scheduled observation (data only). ${canAct ? 'Auto may run ordinary work in this workspace. Check each tool result.' : 'Actions require Confirm.'}\n${fenceUntrusted('wake', JSON.stringify({ workspace_id: wake.workspace, reason: wake.reason }))}`,
       } })
-      if (res.stop !== 'completed') throw new Error(`Scheduled wake stopped: ${res.stop}`)
+      if (res.stop !== 'completed') {
+        const why = res.detail ?? `Scheduled wake stopped: ${res.stop}`
+        if (res.stop !== 'quota' && res.stop !== 'model_error' && res.stop !== 'timeout') throw new Error(why)
+        // A used-up daily limit starts again at midnight UTC.
+        throw new WakeDelayedError(why, res.stop === 'quota' && !control.status().paused ? (Math.floor(clock() / 86_400_000) + 1) * 86_400_000 : 0)
+      }
+      if (res.fault !== undefined) throw res.fault.lasting ? new CheckFailedError(res.fault.reason) : new Error(res.fault.reason)
     },
     audit: async (action, scope, hash) => { await identity.audit({ actor: supervisorActor(scope.owner), action: `superagent.${action}`, workspaceId: scope.workspace, requestHash: hash, decision: 'allowed', outcome: 'n/a' }) },
     onError: error => report(error, 'superagent ability'),
@@ -508,9 +561,9 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     beforeTurn: async input => { control.assertActive(); if (input.trigger !== undefined) await control.reserve('wake', `wake-${randomUUID()}`); control.assertActive() },
     persona: options.persona ?? loadSupervisorPersona(), status: { read: readSupervisorStatus },
     notebookContext: (tid, req) => abilities.context(req.id, tid, workspaces.list().map(w => w.id), threads.scopeReader(threads.access(tid, req), req)),
-    ...(options.quotas === undefined ? {} : { quotas: options.quotas }),
+    ...(options.quotas === undefined ? {} : { quotas: options.quotas }), ...(options.timeZone === undefined ? {} : { timeZone: options.timeZone }),
     scopeReader: (tid, req) => { const t = threads.get(tid); if (!t) throw new Error('this thread no longer exists'); return threads.scopeReader(t, req) },
-    clock, onStopped: info => { void options.sendPush?.(info.requester, { title: 'XERXES', body: 'XERXES stopped and needs you.', url: '/xerxes' })?.catch(e => report(e, 'supervisor stop push')) },
+    clock, onStopped: info => { void options.sendPush?.(info.requester, { title: 'Xerxes', body: 'Xerxes stopped and needs you.', url: '/xerxes' })?.catch(e => report(e, 'supervisor stop push')) },
     onError: report, availability,
   })
 
@@ -521,6 +574,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
         .map(r => ({ id: r.id, status: r.status, goal: r.goal_summary, pending: r.pending_interaction_count, agents: r.agent_counts, model: r.model }))
       return abilities.wakes.changed({ owner: ownerId, thread: autopilotThreadId(ownerId), workspace: ws }, sha256Hex(JSON.stringify(facts)), commit)
     },
+    reportedElsewhere: (ws, s) => abilities.taskReports.covers(ws, s),
     ...(options.sendPush === undefined ? {} : { push: options.sendPush }), ...options.autopilot,
   })
 
@@ -544,15 +598,55 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     ...(options.sendPush === undefined ? {} : { push: options.sendPush }), ...options.watch,
   })
 
+  /** Tells the chat that started a task how it went. A linked job already has its own review of the same ending. */
+  const reportTask = (event: WatchEvent, jobReviewed: boolean): void => {
+    const { taskReports, wakes } = abilities, { workspace_id: ws, session_id: taskId } = event
+    if (taskId === undefined) return
+    const news = taskReports.follow(event)
+    if (jobReviewed || news === 'stopped') { taskReports.settle(ws, taskId); return }
+    if (news === undefined) return
+    if (news !== 'waiting') { taskReports.settle(ws, taskId, scope => { wakes.schedule(scope, { after: 0, reason: taskReportReason(taskId, news) }) }); return }
+    // Autopilot handles the question itself, and a reviewed question gets its own message.
+    if (autopilot.active(ws) !== undefined || event.payload.superagent_review !== undefined) return
+    const scope = taskReports.pending(ws, taskId)
+    if (scope === undefined) return
+    const title = workspaces.projection(ws)?.sessions[taskId]?.title ?? 'A task'
+    tellOwner(scope.thread, scope.owner, `“${flatClip(redactCredentials(title), 80)}” is waiting for your ${event.type === 'question_request' ? 'answer' : 'approval'}. Open the task to respond.`)
+  }
+
+  const taskHealth = new DelegatedTaskHealth({
+    clock, owed: (ws, s) => abilities.taskReports.pending(ws, s) !== undefined, streams: ws => options.streamsTaskEvents?.(ws) ?? true,
+    working: (ws, s) => { const row = workspaces.projection(ws)?.sessions[s]; return row !== undefined && !row.stale && row.status === 'working' },
+    alert: (ws, s, details) => {
+      const state = control.status(), scope = abilities.taskReports.pending(ws, s)
+      if (state.paused || state.killed || scope === undefined) return false
+      // Watch already looks for the same trouble in this task.
+      if (watch.watcher(ws, s) !== undefined && !watch.suppressed(ws, s)) return true
+      abilities.wakes.schedule(scope, { after: 0, reason: taskTroubleReason(s, details) })
+      return true
+    },
+    onError: e => report(e, 'superagent task health'),
+  })
+
   const subscriptionEvents = new SubscriptionEvents()
   const offEvents = options.events?.onEvents?.(events => {
     for (const event of events) {
       const sig = subscriptionEvents.observe(event)
       if (sig !== undefined) void abilities.wakes.observe(sig).catch(e => report(e, 'superagent event subscription'))
-      const fact = jobTaskFact(event)
-      if (fact !== undefined && !control.status().paused && !control.status().killed) {
-        try { abilities.jobs.observe(fact, review => { abilities.wakes.schedule(review.job, { after: 0, reason: review.reason }) }) } catch (e) { report(e, 'superagent job review') }
-      }
+      let jobReviewed = false
+      try {
+        const kind = abilities.jobs.follow(event)
+        // While Superagent is paused the review is only queued. Its wake waits for Resume.
+        if (kind !== undefined && event.session_id !== undefined) {
+          jobReviewed = abilities.jobs.observe({ workspace: event.workspace_id, taskId: event.session_id, kind },
+            review => { abilities.wakes.schedule(review.job, { after: 0, reason: review.reason }) },
+            job => {
+              tellOwner(job.thread, job.owner, `Superagent reviewed the job “${flatClip(redactCredentials(job.objective), 120)}” several times without settling it, so it stopped. Tell it how to continue, or look at the job yourself.`)
+            }).length > 0
+        }
+      } catch (e) { report(e, 'superagent job review') }
+      try { reportTask(event, jobReviewed) } catch (e) { report(e, 'superagent task report') }
+      try { taskHealth.observe(event) } catch (e) { report(e, 'superagent task health') }
     }
     attention.observeEvents(events)
     try { waker.onEvents(events) } catch (e) { report(e, 'autopilot events') }
@@ -563,6 +657,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     try { autopilot.sweep() } catch (e) { report(e, 'autopilot sweep') }
     try { watch.sweep() } catch (e) { report(e, 'watch sweep') }
     try { watch.tick() } catch (e) { report(e, 'watch tick') }
+    try { taskHealth.tick() } catch (e) { report(e, 'superagent task health') }
   }, 30_000)
   sweeper.unref?.()
   attention.start(); waker.start()
@@ -614,7 +709,11 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
 
   const controlHandlers: SupervisorHandlers = {
     'supervisor.control.get': ownerSync('inspect superagent controls', [], () => ({ control: control.status(), usage: control.usage() })),
-    'supervisor.control.set': ownerAsync('configure superagent controls', null, async (ownerId, params) => ({ control: await control.configure(ownerId, params), usage: control.usage() })),
+    'supervisor.control.set': ownerAsync('configure superagent controls', null, async (ownerId, params) => {
+      const state = await control.configure(ownerId, params)
+      abilities.controlChanged()
+      return { control: state, usage: control.usage() }
+    }),
     'supervisor.jobs.list': ownerSync('list superagent jobs', ['limit'], (ownerId, params) => ({
       jobs: abilities.jobs.listForOwner(ownerId, optLimit(params)).map(j => {
         const blockedBy = abilities.jobs.blockedBy(ownerId, j)
@@ -640,6 +739,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
       schedules: abilities.schedules.listForOwner(ownerId, optLimit(params)).map(s => ({
         id: s.id, name: s.name, workspace: s.workspace, workspace_id: s.workspace, cron_expr: s.cronExpr, timezone: s.timezone, reason: s.reason, enabled: s.enabled,
         next_run_at: iso(s.nextRunAt), last_run_at: isoOrNull(s.lastRunAt), last_status: s.lastStatus, run_count: s.runCount, updated_at: iso(s.updatedAt),
+        ...(s.lastError === null ? {} : { last_error: s.lastError }), ...(autoPaused(s) ? { auto_paused: true } : {}),
       })),
     })),
     'supervisor.dots.list': ownerSync('list superagent Dots', ['include_retired'], (ownerId, params) => ({

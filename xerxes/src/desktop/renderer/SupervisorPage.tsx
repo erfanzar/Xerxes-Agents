@@ -11,6 +11,7 @@ import { SuperagentControlPanel } from '../../client/SuperagentControlPanel.js'
 import { AutonomousComputerControlSetting, ScreenControlSetting } from './ScreenControlSetting.js'
 import type { SuperagentControlClient } from '../../client/superagentControl.js'
 import { createSupervisorSlackClient, type SupervisorSlackClient } from '../../client/supervisorSlack.js'
+import type { NeedItem, NeedsView } from '../../client/needs.js'
 import { estimatedTurnStart, liveSteps, stepPhrase } from '../../client/supervisorSteps.js'
 import { watchChipText } from '../../client/watch.js'
 import { ATTACHMENT_ONLY_TEXT } from '../../client/hubParsers.js'
@@ -22,7 +23,7 @@ import { AutopilotPanel, AutopilotToggle } from './AutopilotPanel.js'
 import { AutopilotThreadView } from './AutopilotThreadView.js'
 import { XerxesLogoMark } from './BrandMark.js'
 import { ComposerAttachment, ComposerSend } from './ComposerSend.js'
-import { useVibesStyle } from './DesktopPanels.js'
+import { useDesktopNavigation, useVibesStyle } from './DesktopPanels.js'
 import { Dictation, voiceHint, type DictationControl, type VoicePhase } from './Dictation.js'
 import { RefineDraft } from './RefineDraft.js'
 import { isVscodeHost } from './host.js'
@@ -37,7 +38,7 @@ import { panelAttachments, panelDraft, usePanelAttachments, usePanelDraft } from
 import { supervisorTurnLinks, TurnNavigator } from './TurnNavigator.js'
 import { insertSpeech } from './promptSpeech.js'
 import { store } from './store.js'
-import { SuperagentHome } from './SuperagentHome.js'
+import { SuperagentHome, type NeedActions } from './SuperagentHome.js'
 import { Lane } from './SuperagentLedger.js'
 import { cronInEnglish } from './desktopRpc.js'
 import { SuperagentAgentsPanel, SuperagentInboxPanel, SuperagentJobsPanel, SuperagentWatchesPanel } from './SuperagentPanels.js'
@@ -144,8 +145,12 @@ export interface SuperagentExtras {
   readonly onMarkInboxRead: (target: string) => void; readonly onGenerateBriefing: () => void; readonly onRefreshInbox: () => void
   readonly watches: readonly DesktopWatchEntry[]; readonly watchesLoading?: boolean; readonly memory: readonly DesktopMemoryEntry[]; readonly schedules: readonly DesktopScheduleEntry[]
   readonly onControlWatch: (watchId: string, action: 'toggle' | 'remove' | 'check_now', enabled?: boolean) => void; readonly onRefreshWatches: () => void
+  readonly onControlSchedule: (scheduleId: string, action: 'toggle' | 'remove', enabled?: boolean) => void
   readonly jobs: readonly DesktopJobEntry[]; readonly jobsLoading?: boolean; readonly onRefreshJobs: () => void
   readonly todos?: SuperagentTodoList
+  /** What needs the owner, kept by the runtime and the same on every device. */
+  readonly needs?: NeedsView; readonly onRefreshNeeds?: () => void
+  readonly onChangeNeed?: NonNullable<NeedActions['onChangeNeed']>; readonly openTaskOf?: NonNullable<NeedActions['openTaskOf']>
 }
 export interface SupervisorViewProps {
   readonly voiceBridge?: LocalDaemonBridge
@@ -211,6 +216,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
 
   const refreshPane = (next: Pane): void => {
     const all = next === 'home'
+    if (all) extras?.onRefreshNeeds?.()
     if (all || next === 'agents') extras?.onRefreshDots()
     if (all || next === 'inbox') extras?.onRefreshInbox()
     if (all || next === 'watches') extras?.onRefreshWatches()
@@ -248,13 +254,14 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
   const [sending, setPending] = useState<{ readonly recipient: string; readonly text: string; readonly at: string } | null>(null)
   const pending = sending?.recipient === recipient ? sending : null
   const thinking = supervisor.busy || supervisor.working === true || pending !== null
-  const homeErrors = Object.values(extras?.panelErrors ?? {})
-  const homeLoading = !ready || Boolean(extras?.dotsLoading || extras?.inboxLoading || extras?.jobsLoading || extras?.watchesLoading)
+  const needs = extras?.needs
+  const homeErrors = [...Object.values(extras?.panelErrors ?? {}), ...(needs?.phase === 'error' && needs.error !== undefined ? [needs.error] : [])]
+  const homeLoading = !ready || needs?.phase === 'idle' || needs?.phase === 'loading' || Boolean(extras?.dotsLoading || extras?.inboxLoading || extras?.jobsLoading || extras?.watchesLoading)
   // Home says "Checking" only until every list has been read once, so later refreshes don't make the headline flicker.
   const [homeChecked, setHomeChecked] = useState(false)
   useEffect(() => { if (homeErrors.length) setHomeChecked(false); else if (!homeLoading) setHomeChecked(true) }, [homeErrors.length, homeLoading])
   // The inbox and Satraps push their changes. Jobs and schedules have to be read again.
-  useEffect(() => { if (showHome && ready && !homeErrors.length) { extras?.onRefreshJobs(); extras?.onRefreshWatches() } }, [showHome, ready, thinking, now])
+  useEffect(() => { if (showHome && ready && !homeErrors.length) { extras?.onRefreshJobs(); extras?.onRefreshWatches(); extras?.onRefreshNeeds?.() } }, [showHome, ready, thinking, now])
   const runningSteps = useMemo(() => liveSteps(supervisor.steps, supervisor.messages), [supervisor.steps, supervisor.messages])
   const media = usePanelAttachments(recipient)
   const picker = useRef<HTMLInputElement>(null)
@@ -293,7 +300,14 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
   const scroll = useTranscriptScroll(scrollKey, { more: false, automatic: false, load: async () => undefined })
   const turns = useMemo(() => supervisorTurnLinks(supervisor.messages), [supervisor.messages])
   const openCards = useMemo(() => supervisor.confirmations.filter(needsDecision), [supervisor.confirmations])
-  const cards = openCards.length > 0 && <ul className="supervisor__cards" aria-label="Actions Superagent proposes">{openCards.map(i => <li key={i.id}><ActionConfirmationCard item={i} canAct={live} onRespond={d => onRespond(i.id, d)} /></li>)}</ul>
+  // A snoozed card leaves Home but stays in the chat, where it can still be answered.
+  const putOff = new Set(needs?.hidden.map(n => n.cardId)), homeCards = openCards.filter(c => !putOff.has(c.id))
+  const snoozeCard = (id: string): { onSnooze?: () => void } => {
+    const need = needs?.items.find(n => n.kind === 'card' && n.cardId === id), change = extras?.onChangeNeed
+    return need && change && needs?.busyId === undefined ? { onSnooze: () => change(need, { id: need.id, action: 'snooze', minutes: 60 }) } : {}
+  }
+  const cardList = (items: typeof openCards, onHome = false) => items.length > 0 && <ul className="supervisor__cards" aria-label="Actions Superagent proposes">{items.map(i => <li key={i.id}><ActionConfirmationCard item={i} canAct={live} onRespond={d => onRespond(i.id, d)} {...(onHome ? snoozeCard(i.id) : {})} /></li>)}</ul>
+  const cards = cardList(openCards)
   const records = useMemo(() => supervisor.confirmations.filter(c => !needsDecision(c)), [supervisor.confirmations])
 
   const reviewInChat = (prompt: string, accepted?: () => void, append = false): void => {
@@ -406,12 +420,14 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
               : showThread ? <AutopilotThreadView thread={state.autopilotThread} live={live} now={now} onRespond={props.onRespondAutopilot ?? (() => undefined)} />
                 : showHome && extras !== undefined ? <SuperagentHome inbox={extras.inbox} jobs={extras.jobs} dots={extras.dots} schedules={extras.schedules} now={now}
                   loading={homeLoading && !homeChecked} errors={homeErrors}
-                  activity={thinking ? stepPhrase(runningSteps, lastUser?.at ?? '') ?? 'Thinking…' : null} approvals={openCards.length} cards={<>{cards}{supervisor.error !== undefined && ready && !unconfigured && <p role="alert" className="xevent" data-tone="error"><Icon name="error" size={13} /><span className="xevent__text">{supervisor.error}</span></p>}</>} needsModel={ready && unconfigured}
-                  onChooseModel={() => openTab('model')} onOpen={openPane} onRefresh={() => refreshPane('home')} />
+                  activity={thinking ? stepPhrase(runningSteps, lastUser?.at ?? '') ?? 'Thinking…' : null} approvals={homeCards.length} cards={<>{cardList(homeCards, true)}{supervisor.error !== undefined && ready && !unconfigured && <p role="alert" className="xevent" data-tone="error"><Icon name="error" size={13} /><span className="xevent__text">{supervisor.error}</span></p>}</>} needsModel={ready && unconfigured}
+                  onChooseModel={() => openTab('model')} onOpen={openPane} onRefresh={() => refreshPane('home')}
+                  shownCards={new Set(supervisor.confirmations.map(c => c.id))} onOpenSatrap={id => { extras.onSelectDot(id); setPane('chat') }}
+                  {...(needs ? { needs } : {})} {...(extras.onChangeNeed ? { onChangeNeed: extras.onChangeNeed } : {})} {...(extras.openTaskOf ? { openTaskOf: extras.openTaskOf } : {})} />
                 : showExtrasPane && extras !== undefined ? (
                   pane === 'agents' ? <SuperagentAgentsPanel error={extras.panelErrors?.dots ?? null} dots={extras.dots} openId={openItem} activeDotId={extras.activeDotId} loading={extras.dotsLoading === true} now={now} onSelectDot={id => { extras.onSelectDot(id); setPane('chat') }} onControlDot={extras.onControlDot} onRefresh={extras.onRefreshDots} onAskSpawn={reviewInChat} />
                     : pane === 'inbox' ? <SuperagentInboxPanel error={extras.panelErrors?.inbox ?? null} items={extras.inbox} openId={openItem} unreadCount={extras.inboxUnread} loading={extras.inboxLoading === true} now={now} onDraft={reviewInChat} onMarkRead={extras.onMarkInboxRead} onGenerateBriefing={() => { extras.onGenerateBriefing(); setPane('chat') }} onRefresh={extras.onRefreshInbox} />
-                      : pane === 'watches' ? <SuperagentWatchesPanel error={extras.panelErrors?.watches ?? null} watches={extras.watches} openId={openItem} memory={extras.memory} schedules={extras.schedules} loading={extras.watchesLoading === true} now={now} onControlWatch={extras.onControlWatch} onRefresh={extras.onRefreshWatches} onDraft={reviewInChat} />
+                      : pane === 'watches' ? <SuperagentWatchesPanel error={extras.panelErrors?.watches ?? null} watches={extras.watches} openId={openItem} memory={extras.memory} schedules={extras.schedules} loading={extras.watchesLoading === true} now={now} onControlWatch={extras.onControlWatch} onControlSchedule={extras.onControlSchedule} onRefresh={extras.onRefreshWatches} onDraft={reviewInChat} />
                         : <SuperagentJobsPanel error={extras.panelErrors?.jobs ?? null} jobs={extras.jobs} openId={openItem} loading={extras.jobsLoading === true} now={now} onRefresh={extras.onRefreshJobs} onDraft={reviewInChat} />
                 ) : supervisor.phase === 'unsupported' ? <p role="status" className="notice">{SUPERVISOR_OLD_HUB}</p>
                   : supervisor.phase === 'error' ? <div role="alert" className="notice is-error"><p>Could not open Superagent: {supervisor.error ?? 'unknown error'}</p><button type="button" className="btn" onClick={onReopen}>Try again</button></div>
@@ -502,14 +518,27 @@ const openSlackOAuth = async (url: string): Promise<boolean> => (await window.xe
 function LocalConnected({ bridge, onOpenSettings, onSwitchToHub }: { readonly bridge: LocalDaemonBridge; readonly onOpenSettings: () => void; readonly onSwitchToHub?: () => void }): ReactElement {
   const s = useMemo(() => createLocalSuperagentSession(bridge), [bridge]), snap = useSyncExternalStore(s.subscribe, s.getSnapshot, s.getSnapshot)
   const now = useActiveClock(30_000), [chooserOpen, setChooserOpen] = useState(false), [autopilotOpen, setAutopilotOpen] = useState(false)
-  useEffect(() => { void s.open(); void s.loadInbox(); void s.loadWatches(); void s.loadJobs(); return () => { s.dispose() } }, [s])
+  useEffect(() => { void s.open(); void s.loadInbox(); void s.loadWatches(); void s.loadJobs(); void s.needsClient.load(); return () => { s.dispose() } }, [s])
+  const needs = useSyncExternalStore(s.needsClient.subscribe, s.needsClient.getSnapshot, s.needsClient.getSnapshot), navigate = useDesktopNavigation()
+  const openTaskOf = (need: NeedItem): (() => void) | undefined => {
+    const { taskId: id, workspaceId } = need, cwd = workspaceId === undefined ? undefined : snap.projectDirs[workspaceId]
+    // A window connected to another computer would look for the folder there.
+    if (id === undefined || cwd === undefined || store.getSnapshot().storageScope?.startsWith('ssh:')) return undefined
+    return () => {
+      if (store.getSnapshot().currentId === id) navigate(null)
+      else void store.openSession(id, { id, key: id, title: need.title, status: '', age: '', current: false, kind: 'main', turns: 0, messages: 0, cwd, untitled: false })
+    }
+  }
   const extras: SuperagentExtras = {
     panelErrors: snap.panelErrors,
     dots: snap.dots, dotsLoading: snap.dotsLoading, activeDotId: snap.activeDotId, activeDot: snap.activeDot, onSelectDot: id => { void s.selectDot(id) }, onControlDot: (id, a) => { void s.controlDot(id, a) }, onRefreshDots: () => { void s.loadDots() },
     inbox: snap.inbox, inboxLoading: snap.inboxLoading, inboxUnread: snap.inboxUnread, onMarkInboxRead: t => { void s.markInboxRead(t) }, onGenerateBriefing: () => { void s.generateBriefing() }, onRefreshInbox: () => { void s.loadInbox() },
-    watches: snap.watches, watchesLoading: snap.watchesLoading, memory: snap.memory, schedules: snap.schedules, onControlWatch: (id, a, en) => { void s.controlWatch(id, a, en) }, onRefreshWatches: () => { void s.loadWatches() },
+    watches: snap.watches, watchesLoading: snap.watchesLoading, memory: snap.memory, schedules: snap.schedules, onControlWatch: (id, a, en) => { void s.controlWatch(id, a, en) }, onControlSchedule: (id, a, en) => { void s.controlSchedule(id, a, en) }, onRefreshWatches: () => { void s.loadWatches() },
     jobs: snap.jobs, jobsLoading: snap.jobsLoading, onRefreshJobs: () => { void s.loadJobs() },
     todos: snap.todos,
+    needs, onRefreshNeeds: () => { void s.needsClient.load() }, openTaskOf,
+    // Dismissing a report marks it read, which the Inbox only learns by reading again.
+    onChangeNeed: (need, change) => { void s.needsClient.update(change).then(ok => { if (ok && need.inboxId !== undefined) void s.loadInbox() }) },
   }
   return <SupervisorView voiceBridge={bridge} state={snap.hub} superagent={extras} {...(onSwitchToHub ? { onSwitchHost: onSwitchToHub } : {})} controlClient={s.controlClient} hubLabel={snap.hostname} now={now} onSend={(text, ids) => s.send(text, undefined, ids)} onCancel={() => s.cancel()} onRespond={(id, d) => { void s.respond(id, d) }} onReopen={() => { void s.open() }} onOpenSettings={onOpenSettings} chooserOpen={chooserOpen} onChooserChange={setChooserOpen} onChooserShown={() => { void s.loadModelOptions({ machineId: 'local' }) }} onOptions={i => { void s.loadModelOptions(i) }} onSaveModel={i => s.saveModel(i)} autopilotOpen={autopilotOpen} onAutopilotChange={o => { setAutopilotOpen(o); if (o) void s.open() }} onSaveAutopilot={i => s.saveAutopilot(i)} onRetryAutopilot={() => { void s.open() }} />
 }

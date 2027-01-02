@@ -5,18 +5,11 @@ import type { ReactElement } from 'react'
 
 import { relativeTime } from '../../client/format.js'
 import { inboxTasks, workspaceAvailable } from '../../client/hubStore.js'
-import type { TaskSummary } from '../../client/hubTypes.js'
 import { useHubState, useNow, useRoute } from '../context.js'
 import { taskRoute } from '../routes.js'
-import { groupTasksByMachine, workspaceLabel } from '../viewModel.js'
+import { groupTasksByMachine, viewForTask, workspaceLabel } from '../viewModel.js'
 import { AppLink } from './AppLink.js'
-
-function railDotClass(task: TaskSummary, available: boolean): string {
-  if (!available) return 'rail-dot rail-dot-off'
-  if (task.pendingCount > 0 || task.status === 'needs_you') return 'rail-dot rail-dot-attention'
-  if (task.status === 'working' || task.status === 'failed') return `rail-dot rail-dot-${task.status}`
-  return 'rail-dot'
-}
+import { StatusGlyph } from './TaskRow.js'
 
 export function DesktopRail(): ReactElement {
   const state = useHubState()
@@ -40,7 +33,7 @@ export function DesktopRail(): ReactElement {
                   const current = route.name === 'task' && route.workspaceId === task.workspaceId && route.sessionId === task.id
                   const content = (
                     <>
-                      <span className={railDotClass(task, available)} aria-hidden="true" />
+                      <StatusGlyph view={viewForTask(state, task)} />
                       <span className="rail-item-body">
                         <span className="rail-item-title">{task.title}</span>
                         <span className="rail-item-meta">{workspaceLabel(state, task.workspaceId)} · {relativeTime(task.updatedAt, now)}</span>

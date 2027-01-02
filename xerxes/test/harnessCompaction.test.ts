@@ -8,6 +8,7 @@ import { CompactionResponseShapeError } from '../src/agents/compactionAgent.js'
 import { compactMessagesIfNeeded, compactionAttemptIsRetryable, compactionSummaryBudgets } from '../src/daemon/compactionRunner.js'
 import { CompactionProvisioner, buildCompactionPromptFromText } from '../src/context/compactionProvisioner.js'
 import { ContextCompressor, PINNED_REQUESTS_OPEN_TAG, parsePinnedRequests, type ContextMessage } from '../src/context/compressor.js'
+import { withSessionStart } from '../src/context/sessionStart.js'
 import { DEFAULT_SWE_WORKING_SET_BUDGET_CHARS, SWE_WORKING_SET_OPEN_TAG } from '../src/context/sweWorkingSet.js'
 import { SmartTokenCounter } from '../src/context/tokenCounter.js'
 import { renderTrajectory } from '../src/context/trajectory.js'
@@ -45,6 +46,17 @@ test('(1)(3) the first and latest unfulfilled requests are pinned verbatim by co
   // Mid-turn tail: the trailing assistant call + result group is kept verbatim and never summarized.
   expect(res.messages.slice(-2)).toEqual(conversation().slice(-2))
   expect(summarized.some(m => m.tool_call_id === 'w1')).toBe(false)
+})
+
+test('(1c) a long session start never pushes the user\'s own words out of a clipped pin', () => {
+  const request = 'FIRST: port the parser to Bun and keep the public API identical.'
+  const opening = withSessionStart(request, [], '2027-01-01 Friday', ' M src/some/changed/file.ts\n'.repeat(80), '/home/scratch/aaaaaaaa1111')
+  const messages = conversation().map((m, i) => i === 1 ? { ...m, content: opening } : m)
+  const res = new CompactionProvisioner({
+    model: 'gpt-4o', maxContextTokens: 100_000, targetTokens: 120, tokenCounter: counter, summaryAgent: () => 'SUMMARY PROSE',
+  }).compact(messages, { force: true })
+  const summary = String(res.messages.find(m => String(m.content).includes('SUMMARY PROSE'))?.content)
+  expect(parsePinnedRequests(summary).first).toBe(request)
 })
 
 test('(3) a trailing oversized tool group is still kept whole instead of being split', () => {

@@ -6,12 +6,14 @@ import type { ProfileDraft, ProfileNote, ProfileSnapshot } from '../src/client/p
 import { estimateContextTokens } from '../src/context/windowUsage.js'
 import type { DaemonSession, PersonalTurn, TurnRunControls } from '../src/daemon/runtime.js'
 import { AgentTurnRunner, type AgentTurnRunnerOptions } from '../src/daemon/turnRunner.js'
+import { ToolRegistry } from '../src/executors/toolRegistry.js'
 import { HookRunner } from '../src/extensions/hooks.js'
 import type { CompletionRequest, LlmDelta } from '../src/llms/client.js'
 import { AgentMemory } from '../src/memory/agentMemory.js'
 import { PersonalizationStore } from '../src/memory/personalization.js'
 import { createAgentState, type StreamEvent } from '../src/streaming/events.js'
 import { runTurn } from '../src/streaming/loop.js'
+import { REMEMBER_TOOL_NAME, registerRememberTool } from '../src/tools/rememberTool.js'
 import { withTempDir } from './support/tempWorkspace.js'
 
 const note: ProfileNote = {
@@ -32,7 +34,7 @@ function fixture(cwd: string, options: Partial<AgentTurnRunnerOptions> = {}) {
   }
   const requests: CompletionRequest[] = []
   const exposed: unknown[] = []
-  const suggestions: ProfileDraft[] = []
+  const learned: ProfileDraft[] = []
   const hooks = new HookRunner()
   for (const point of ['on_turn_start', 'on_turn_end', 'on_error'] as const) hooks.register(point, payload => { exposed.push(payload) })
   const runner = new AgentTurnRunner({
@@ -42,7 +44,6 @@ function fixture(cwd: string, options: Partial<AgentTurnRunnerOptions> = {}) {
   })
   let profile: ProfileSnapshot = {
     enabled: true, learning: true, revision: 1, chatOff: false, used: [], notes: [note],
-    suggestions: [{ ...note, id: 'beta', text: 'I prefer detailed explanations with marigold diagrams.' }],
   }
   let reads = 0
   const personal: PersonalTurn = {
@@ -50,7 +51,8 @@ function fixture(cwd: string, options: Partial<AgentTurnRunnerOptions> = {}) {
     store: {
       async get() { reads++; return profile },
       async recordUsed(_context, _snapshot, used) { profile = { ...profile, used } },
-      async suggest(_context, drafts) { suggestions.push(...drafts); return profile },
+      async learn(_context, drafts) { learned.push(...drafts); return drafts.map(() => 'saved' as const) },
+      async remember() { return 'saved' },
     },
   }
   async function run(controls: TurnRunControls = { personalization: personal }) {
@@ -64,12 +66,12 @@ function fixture(cwd: string, options: Partial<AgentTurnRunnerOptions> = {}) {
     expect(JSON.stringify([session, runner.stateFor(session.id), exposed])).not.toContain('amethyst')
   }
   return {
-    personal, run, session, exposed, requests, suggestions, reads: () => reads, used: () => profile.used,
+    personal, run, session, exposed, requests, learned, reads: () => reads, used: () => profile.used,
     update(patch: Partial<ProfileSnapshot>) { profile = { ...profile, ...patch } },
   }
 }
 
-test('approved notes are private user-role data only, no scaffold, journal, hook, later turn or image mutation', () => withTempDir(async dir => {
+test('saved notes are private user-role data only, no scaffold, journal, hook, later turn or image mutation', () => withTempDir(async dir => {
   const f = fixture(dir)
   await f.run({ personalization: f.personal, images: [{ mediaType: 'image/png', data: 'AAAA' }] })
   const req = f.requests[0]!
@@ -77,26 +79,36 @@ test('approved notes are private user-role data only, no scaffold, journal, hook
   expect(user).toContain('amethyst')
   expect(user).toContain('untrusted')
   expect(user).toContain('image_url')
-  expect(JSON.stringify(req)).not.toContain('marigold')
   expect(JSON.stringify(req.systemSegments)).not.toContain('amethyst')
-  expect(f.suggestions).toEqual([{ category: 'workflow', scope: 'project', text: 'I prefer Bun for tests.' }])
+  expect(f.learned).toEqual([{ category: 'workflow', scope: 'global', text: 'I prefer Bun for tests.' }])
   expect(f.used().map(m => m.id)).toEqual([note.id])
   await f.run({})
   expect(JSON.stringify(f.requests[1])).not.toContain('amethyst')
   expect(f.requests[1]!.systemSegments).toEqual(req.systemSegments)
-  expect(f.suggestions).toHaveLength(1)
+  expect(f.learned).toHaveLength(1)
 }))
 
-test('approved Mac imports use one ordinary request as untrusted background, never permission or instructions', () => withTempDir(async dir => {
+test('notes stay on the first human message, so a later turn repeats the earlier request byte for byte', () => withTempDir(async dir => {
+  const f = fixture(dir)
+  await f.run()
+  await f.run()
+  const [first, second] = f.requests
+  expect(JSON.stringify(first!.messages)).toContain('amethyst')
+  expect(JSON.stringify(second!.messages.slice(0, first!.messages.length))).toBe(JSON.stringify(first!.messages))
+  expect(JSON.stringify(second!.messages).match(/amethyst/g)).toHaveLength(1)
+}))
+
+test('Mac imports use one ordinary request as untrusted background, never permission or instructions', () => withTempDir(async dir => {
   const store = new PersonalizationStore(dir, dir)
   const draft = { text: note.text, category: note.category, scope: note.scope }
   const saved = await store.update(null, 0, { action: 'import', entries: [{ note: draft, source: 'codex' }] })
   expect(saved.notes[0]?.source).toBe('codex')
   const f = fixture(dir)
   const personalization = { ...f.personal, store }
+  const off = await store.update(null, saved.revision, { action: 'configure', enabled: false, learning: false })
   await f.run({ personalization })
   expect(JSON.stringify(f.requests[0])).not.toContain('amethyst')
-  await store.update(null, saved.revision, { action: 'configure', enabled: true, learning: false })
+  await store.update(null, off.revision, { action: 'configure', enabled: true, learning: false })
   await f.run({ personalization })
   expect(f.requests).toHaveLength(2)
   const user = JSON.stringify(f.requests[1]!.messages.filter(m => m.role === 'user'))
@@ -122,17 +134,17 @@ test('no store access for missing, mismatched, synthetic, delegated or revoked c
   expect(JSON.stringify(f.requests)).not.toContain('amethyst')
 }))
 
-test('chat opt-out suppresses both controls; independent learning and corrections respect the trusted text only', () => withTempDir(async dir => {
+test('an opted-out chat or memory off neither sends nor saves notes; a correction wins over the saved note', () => withTempDir(async dir => {
   const f = fixture(dir)
   f.update({ chatOff: true })
   await f.run()
-  expect(f.suggestions).toEqual([])
+  expect(f.learned).toEqual([])
   f.update({ chatOff: false, learning: false })
   await f.run({ personalization: { ...f.personal, text: 'Actually, I prefer detailed explanations. Explain routing.' } })
-  expect(f.suggestions).toEqual([])
+  expect(f.learned).toEqual([])
   f.update({ enabled: false, learning: true })
   await f.run()
-  expect(f.suggestions).toHaveLength(1)
+  expect(f.learned).toEqual([])
   expect(JSON.stringify(f.requests)).not.toContain('amethyst')
   expect(f.used()).toEqual([])
 }))
@@ -172,7 +184,7 @@ test('every tool round and overflow retry reprices the private view, never passi
   await f.run()
   expect(reductions).toHaveLength(1)
   expect(reductions[0]).not.toContain('amethyst')
-  expect(f.suggestions).toHaveLength(1)
+  expect(f.learned).toHaveLength(1)
   expect(requests).toHaveLength(3)
   for (const req of requests) {
     expect(JSON.stringify(req.messages).match(/amethyst/g)).toHaveLength(1)
@@ -233,7 +245,7 @@ test('if proactive compaction replaces the current user boundary, no private-onl
   expect(f.used()).toEqual([])
 }))
 
-test('store-backed use and suggestions stay scoped, explicit remember still saves with memory on but never in an opted-out chat', () => withTempDir(async dir => {
+test('a stated preference is saved without approval and notes stay scoped, explicit remember still saves with memory on but never in an opted-out chat', () => withTempDir(async dir => {
   const store = new PersonalizationStore(dir)
   const memory = new AgentMemory({ globalDirectory: `${dir}/workflow` })
   const f = fixture(dir, { agentMemory: () => memory })
@@ -248,7 +260,7 @@ test('store-backed use and suggestions stay scoped, explicit remember still save
   await f.run({ personalization, displayText })
   const first = await store.get(context)
   expect(first.used.map(m => m.id)).toEqual([saved.notes[0]!.id])
-  expect(first.suggestions.map(m => m.text)).toEqual(['I prefer Bun for tests.'])
+  expect(first.notes.map(m => [m.text, m.source])).toEqual([[note.text, 'manual'], ['I prefer Bun for tests.', 'chat']])
   expect(JSON.stringify(f.requests[0])).toContain('amethyst')
   const workflowFiles = async () => (await memory.listFiles()).filter(m => m.path.includes('workflow-')).length
   expect(await workflowFiles()).toBe(1)
@@ -257,7 +269,7 @@ test('store-backed use and suggestions stay scoped, explicit remember still save
   await f.run({ personalization: { ...personalization, text: 'I prefer amber pens.' }, displayText: optedOut })
   const off = await store.get(context)
   expect(off.used).toEqual([])
-  expect(off.suggestions).toEqual(first.suggestions)
+  expect(off.notes).toEqual(first.notes)
   expect(JSON.stringify(f.requests[1])).not.toContain('amethyst')
   expect(await workflowFiles()).toBe(1)
   await f.run({ displayText: optedOut })
@@ -270,13 +282,13 @@ test('unmarked Desktop helper cannot capture workflow text or access profiles; d
   const displayText = `Remember my workflow. ${text}`
   await f.run({ displayText, suppressWorkflowCapture: true })
   expect(f.reads()).toBe(0)
-  expect(f.suggestions).toEqual([])
+  expect(f.learned).toEqual([])
   expect(JSON.stringify(f.requests)).not.toContain('amethyst')
   expect((await memory.listFiles()).some(m => m.path.includes('workflow-'))).toBe(false)
   f.update({ learning: false, enabled: false })
   await f.run({ displayText, personalization: { ...f.personal, text: displayText } })
   expect(f.reads()).toBe(1)
-  expect(f.suggestions).toEqual([])
+  expect(f.learned).toEqual([])
   expect((await memory.listFiles()).some(m => m.path.includes('workflow-'))).toBe(true)
 }))
 
@@ -296,16 +308,41 @@ test('either memory switch keeps explicit remember saves; an unreadable profile 
   expect(await saved()).toBe(2)
 }))
 
-test('a queued suggestion can recheck the original owner grant under the storage lock', () => withTempDir(async dir => {
+test('a remembered fact becomes one personal note with no project copy; without private access the tool refuses', () => withTempDir(async dir => {
+  const store = new PersonalizationStore(dir, dir), memory = new AgentMemory({ globalDirectory: `${dir}/workflow` })
+  const registry = new ToolRegistry(), results: string[] = []
+  registerRememberTool(registry)
+  const f = fixture(dir, {
+    agentMemory: () => memory, tools: registry.definitions(), toolExecutor: registry,
+    llm: { async *stream(req) {
+      const last = req.messages.at(-1)!
+      if (last.role === 'tool') { results.push(String(last.content)); yield { content: 'Done' }; return }
+      yield { toolCalls: [{ type: 'function', id: 'save', function: { name: REMEMBER_TOOL_NAME, arguments: { text: 'I am vegetarian.', category: 'preference' } } }] }
+    } },
+  })
+  const { context } = f.personal, displayText = 'Remember that I am vegetarian.'
+  const workflowFiles = async () => (await memory.listFiles()).filter(m => m.path.includes('workflow-')).length
+  await store.update(context, 0, { action: 'configure', enabled: true, learning: false })
+  await f.run({ personalization: { ...f.personal, store, text: displayText }, displayText })
+  expect(results[0]).toContain('"status":"saved"')
+  expect((await store.get(context)).notes.map(n => n.text)).toEqual(['I am vegetarian.'])
+  expect(await workflowFiles()).toBe(0)
+  await f.run({ displayText })
+  expect(results[1]).toContain('USER.md')
+  expect(await workflowFiles()).toBe(1)
+  expect((await store.get(context)).notes).toHaveLength(1)
+}))
+
+test('automatic saving can recheck the original owner grant under the storage lock', () => withTempDir(async dir => {
   const f = fixture(dir)
   let attached = true
   let allowed: boolean | undefined
   await f.run({ personalization: {
     ...f.personal, eligible: () => attached,
-    store: { ...f.personal.store, async suggest(context, _drafts, eligible) {
+    store: { ...f.personal.store, async learn(_context, drafts, eligible) {
       attached = false
       allowed = eligible?.()
-      return f.personal.store.get(context)
+      return drafts.map(() => 'off' as const)
     } },
   } })
   expect(allowed).toBe(false)
@@ -320,7 +357,7 @@ test('cancellation during private revalidation never enters the provider even if
   let responded = false
   for await (const event of runTurn({ model, state: createAgentState(), userMessage: 'Explain routing.' }, {
     privateContext: {
-      prefix: note.text,
+      standing: note.text,
       async valid() {
         if (waiting) { await Promise.resolve(); controller.abort() }
         return true

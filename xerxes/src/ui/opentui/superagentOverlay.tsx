@@ -56,7 +56,7 @@ const SLASH_MENU_LIMIT = 6
 const ROSTER_VISIBLE_LIMIT = 4
 const TAB_FIT_PLANS: readonly (readonly [boolean, boolean, number])[] = [[false, true, 3], [false, true, 2], [true, true, 2], [true, true, 1], [true, false, 1]]
 
-/** One line for the header: where the link is and what XERXES is doing. */
+/** One line for the header: where the link is and what Xerxes is doing. */
 export function superagentStatusLine(view: SuperagentView): string {
   if (view.phase === 'idle' || view.phase === 'opening') return view.mode === 'local' ? 'connecting local Superagent…' : 'connecting to the Hub…'
   if (view.phase === 'failed') return 'not connected'
@@ -317,7 +317,7 @@ function LocalSuperagentEffortPicker({ activeEffort, model, onClose, onSwitchMod
       .then(ok => {
         if (!alive.current) return
         setSaving(false)
-        if (ok) { setSuperagentNotice(`XERXES effort set to ${choice.effort ?? 'default'}.`); onClose() }
+        if (ok) { setSuperagentNotice(`Xerxes effort set to ${choice.effort ?? 'default'}.`); onClose() }
         else setError('Could not save local Superagent effort.')
       })
       .catch((cause: unknown) => { if (alive.current) { setSaving(false); setError(cause instanceof Error ? cause.message : String(cause)) } })
@@ -396,7 +396,7 @@ function MemoryRow({ entry, t }: { entry: SuperagentMemoryEntry; t: Theme }) {
 
 function ScheduleRow({ schedule, t }: { schedule: SuperagentScheduleEntry; t: Theme }) {
   const nextAt = formatRunTime(schedule.nextRunAt)
-  const meta = [schedule.cronExpr, schedule.timezone, schedule.workspace, schedule.enabled ? 'enabled' : 'paused', nextAt ? `next ${nextAt}` : '', schedule.lastStatus ? `last ${schedule.lastStatus}` : ''].filter(Boolean)
+  const meta = [schedule.cronExpr, schedule.timezone, schedule.workspace, schedule.enabled ? 'enabled' : schedule.autoPaused ? 'paused after repeated failures' : 'paused', nextAt ? `next ${nextAt}` : '', schedule.lastStatus ? `last ${schedule.lastStatus}` : ''].filter(Boolean)
   return (
     <Box flexDirection="column" flexShrink={0} paddingLeft={2}>
       <Text wrap="wrap">
@@ -405,6 +405,7 @@ function ScheduleRow({ schedule, t }: { schedule: SuperagentScheduleEntry; t: Th
         <Span color={t.ds.meta}>{`  · ${meta.join(' · ')}`}</Span>
       </Text>
       {schedule.reason ? <Text color={t.ds.secondary} wrap="wrap">{`  ${schedule.reason}`}</Text> : null}
+      {schedule.lastError ? <Text color={t.color.warn} wrap="wrap">{`  ${schedule.lastError}`}</Text> : null}
     </Box>
   )
 }
@@ -812,18 +813,18 @@ export function SuperagentOverlay({ t }: { t: Theme }) {
               <ActionBtn bold color={t.color.accent} label="[Chat]" onPress={() => { void selectSuperagentDot(null); setComposing(true) }} />
             </Box>
           </Box>
-          <ListSection emptyText="No Satraps commissioned yet. Ask XERXES to spawn a dedicated watcher or specialist Satrap." loadingText="Loading persistent agents…" requireReady={false} section={view.dots} t={t} unsupportedText="Persistent Satraps are not supported by this Hub version." render={list => list.map((dot, idx) => (
+          <ListSection emptyText="No Satraps commissioned yet. Ask Xerxes to spawn a dedicated watcher or specialist Satrap." loadingText="Loading persistent agents…" requireReady={false} section={view.dots} t={t} unsupportedText="Persistent Satraps are not supported by this Hub version." render={list => list.map((dot, idx) => (
             <DotRow activeThread={view.activeDotId === dot.id} dot={dot} key={dot.id} onChat={() => { void selectSuperagentDot(dot.id); setComposing(true) }} selected={agentIdx === idx + 1} t={t} />
           ))} />
         </PaneScroll>
       ) : pane === 'jobs' ? (
         <PaneScroll scrollAcceleration={scrollAcceleration} scrollRef={scrollRef}>
-          <ListSection emptyText="No jobs yet. Ask XERXES to take on something and it will track it here until it is verified done or needs you." indent="" loadingText="Loading jobs…" section={view.jobs} showItemsOnError t={t} render={list => list.map(job => <JobRow job={job} key={job.id} t={t} />)} />
+          <ListSection emptyText="No jobs yet. Ask Xerxes to take on something and it will track it here until it is verified done or needs you." indent="" loadingText="Loading jobs…" section={view.jobs} showItemsOnError t={t} render={list => list.map(job => <JobRow job={job} key={job.id} t={t} />)} />
         </PaneScroll>
       ) : pane === 'memory' ? (
         <PaneScroll scrollAcceleration={scrollAcceleration} scrollRef={scrollRef}>
           <Text bold color={t.ds.strong}>{'Operator Memory'}</Text>
-          <ListSection emptyText="No operator memory entries yet. Preferences, playbooks, and facts XERXES remembers across workspaces appear here." loadingText="Loading operator memory…" section={view.memory} t={t} unsupportedText="Operator memory is not supported by this Hub version." render={list => list.map(entry => <MemoryRow entry={entry} key={`${entry.kind}:${entry.key}`} t={t} />)} />
+          <ListSection emptyText="No operator memory entries yet. Preferences, playbooks, and facts Xerxes remembers across workspaces appear here." loadingText="Loading operator memory…" section={view.memory} t={t} unsupportedText="Operator memory is not supported by this Hub version." render={list => list.map(entry => <MemoryRow entry={entry} key={`${entry.kind}:${entry.key}`} t={t} />)} />
           <Box flexDirection="column" flexShrink={0} marginTop={1}><Text bold color={t.ds.strong}>{'Recurring Schedules'}</Text></Box>
           <ListSection emptyText="No recurring schedules configured yet." loadingText="Loading recurring schedules…" section={view.schedules} t={t} unsupportedText="Recurring schedules are not supported by this Hub version." render={list => list.map(schedule => <ScheduleRow key={schedule.id} schedule={schedule} t={t} />)} />
           <Box flexDirection="column" flexShrink={0} marginTop={1}><Text bold color={t.ds.strong}>{'World Watchers'}</Text></Box>
@@ -877,7 +878,7 @@ export function SuperagentOverlay({ t }: { t: Theme }) {
       )}
 
       {sup.error && view.phase !== 'failed' ? <Text color={t.color.warn} wrap="wrap">{sup.error}</Text> : null}
-      {showModelHint && view.phase !== 'failed' ? <Text color={t.color.accent} wrap="wrap">{"Type /model to pick XERXES's model right here."}</Text> : null}
+      {showModelHint && view.phase !== 'failed' ? <Text color={t.color.accent} wrap="wrap">{"Type /model to pick Xerxes's model right here."}</Text> : null}
       {view.notice ? <Text color={t.ds.secondary} wrap="wrap">{`· ${view.notice}`}</Text> : null}
       {pane === 'chat' && activePicker === null && view.phase !== 'failed' ? <SuperagentSessionRoster innerWidth={innerWidth} onSelectFleet={() => switchPane('fleet')} roster={roster} shimmerTick={shimmerTick} t={t} /> : null}
 
@@ -885,12 +886,12 @@ export function SuperagentOverlay({ t }: { t: Theme }) {
         <ModelPicker
           initialFilter={view.pickerFilter ?? ''} onCancel={closePicker} onSelect={() => {}} t={t}
           target={{
-            title: 'XERXES Model (Local)', scopeLabel: 'superagent', hideAcp: true,
+            title: 'Xerxes Model (Local)', scopeLabel: 'superagent', hideAcp: true,
             ...(cfg?.profile ? { activeProfile: cfg.profile } : {}), ...(cfg?.model ? { activeModel: cfg.model } : {}),
             onEffort: () => setSuperagentPicker('effort'),
             onPick: async ({ profile, model }) => {
               const ok = await saveSuperagentConfig({ machineId: 'local', profile, model, effort: cfg?.profile === profile && cfg?.model === model ? (cfg?.effort ?? null) : null })
-              if (ok) { setSuperagentNotice(`XERXES model set to ${formatSuperagentModelLabel(profile, model)}.`); closePicker() }
+              if (ok) { setSuperagentNotice(`Xerxes model set to ${formatSuperagentModelLabel(profile, model)}.`); closePicker() }
             }
           }}
         />

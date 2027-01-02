@@ -8,7 +8,7 @@ export type AttachmentResult = { readonly ok: true; readonly attachment: DraftAt
 export type AttachmentListener = (files: readonly Promise<AttachmentResult>[]) => void
 export const ATTACH_CHANNEL = 'superagent:selection'
 export const ATTACH_LIMIT = 'Attach up to 4 images or videos per message.'
-export const LOCAL_ONLY = 'Attachments are available in local XERXES only. Hub and Satrap chats support text only.'
+export const LOCAL_ONLY = 'Attachments are available in local Xerxes only. Hub and Satrap chats support text only.'
 export const IMAGE_LIMIT = 24 * 1024 * 1024
 
 /** This handler lives exclusively in the isolated preload. Never accept a path from text/URI data. */

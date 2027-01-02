@@ -1,29 +1,40 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react'
 
-import { connectionBanner, inboxCounts, workspaceAvailable } from '../client/hubStore.js'
+import { connectionBanner, isHubOwner } from '../client/hubStore.js'
 import { AppLink } from './components/AppLink.js'
-import { AppCallHost } from './components/CallControls.js'
+import { AskBar } from './components/AskBar.js'
+import { AppCallHost, CallPill } from './components/CallControls.js'
 import { DesktopRail } from './components/DesktopRail.js'
-import { HubStatusSheet } from './components/HubStatusSheet.js'
-import { InboxTab } from './components/Inbox.js'
+import { DevicesPage } from './components/Devices.js'
+import { ForYouTab } from './components/ForYou.js'
+import { Glyph, type GlyphName } from './components/Glyph.js'
 import { InstallHint } from './components/InstallHint.js'
 import { trackKeyboardInset } from './components/keyboardInset.js'
 import { PairPage } from './components/PairPage.js'
-import { Icon } from './components/Sheet.js'
 import { SignedOut } from './components/SignedOut.js'
+import { TasksTab } from './components/Tasks.js'
 import { TaskTab } from './components/TaskTab.js'
 import { UsageTab } from './components/UsageTab.js'
 import { XerxesTab } from './components/XerxesTab.js'
-import { ServicesProvider, useHubState, useRoute, useServices, type AppServices } from './context.js'
-import { routeHref, taskRoute, type Route } from './routes.js'
+import { AutopilotPage, ModelPage, SafetyPage, WatchPage, YouTab } from './components/You.js'
+import { ServicesProvider, useHubState, useNeeds, useRoute, useServices, type AppServices } from './context.js'
+import { homeNeeds } from './needs.js'
+import { isTabRoute, tabOf, type Route, type TabName } from './routes.js'
+import { reconnectOf } from './viewModel.js'
 import { browserVoiceCallService } from './voice/call/browser.js'
+import { refusingTranscriber, SPEECH_NEEDS_DIRECT } from './voice/hubTranscriber.js'
 
-const routeKey = (r: Route): string => (r.name === 'task' ? `task:${r.workspaceId ?? ''}:${r.sessionId ?? ''}` : r.name)
+const TABS: readonly { readonly name: TabName; readonly label: string; readonly glyph: GlyphName }[] = [
+  { name: 'inbox', label: 'For you', glyph: 'inbox' }, { name: 'tasks', label: 'Tasks', glyph: 'tasks' },
+  { name: 'you', label: 'You', glyph: 'you' },
+]
 
-function useScreenMemory(key: string, main: React.RefObject<HTMLElement | null>): void {
+const routeKey = (r: Route): string => (r.name === 'task' ? `task:${r.workspaceId}:${r.sessionId}` : r.name)
+
+function useScreenMemory(key: string, main: RefObject<HTMLElement | null>): void {
   const { scroll } = useServices()
   const first = useRef(true)
   useEffect(() => {
@@ -38,90 +49,83 @@ function useScreenMemory(key: string, main: React.RefObject<HTMLElement | null>)
   }, [key, scroll, main])
 }
 
-export function reconnectOf(controller: object): (() => void) | undefined {
-  if ('reconnectNow' in controller && typeof controller.reconnectNow === 'function') { const fn = controller.reconnectNow; return () => { fn.call(controller) } }
-  if ('resync' in controller && typeof controller.resync === 'function') { const fn = controller.resync; return () => { void Promise.resolve(fn.call(controller)).catch(() => undefined) } }
-  return undefined
-}
-
-function TabIcon({ name }: { readonly name: Route['name'] }): ReactElement {
-  const p = { size: 18, viewBox: '0 0 20 20', strokeWidth: 1.65, roundJoin: true, className: 'tab-icon' } as const
-  if (name === 'inbox') return <Icon {...p} d="M3 11.5L5.2 4.5h9.6L17 11.5v4a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 15.5v-4Z"><path d="M3 11.5h4.2l1.2 2h3.2l1.2-2H17" /></Icon>
-  if (name === 'task') return <Icon {...p} d="M6.5 8.2l2 1.8-2 1.8M10.5 12h3"><rect x="3" y="3.5" width="14" height="13" rx="2.5" /></Icon>
-  if (name === 'xerxes') return <Icon {...p} d="M10 2.5c.6 4.1 3.4 6.9 7.5 7.5-4.1.6-6.9 3.4-7.5 7.5-.6-4.1-3.4-6.9-7.5-7.5 4.1-.6 6.9-3.4 7.5-7.5Z" />
-  return <Icon {...p} d="M4.5 15.5V10.5M8.2 15.5V6M11.8 15.5V8.8M15.5 15.5V4.5" />
+function Screen({ route }: { readonly route: Exclude<Route, { readonly name: 'pair' }> }): ReactElement {
+  switch (route.name) {
+    case 'inbox': return <ForYouTab />
+    case 'tasks': return <TasksTab />
+    case 'you': return <YouTab />
+    case 'task': return <TaskTab workspaceId={route.workspaceId} sessionId={route.sessionId} />
+    case 'xerxes': return <XerxesTab />
+    case 'usage': return <UsageTab />
+    case 'devices': return <DevicesPage />
+    case 'model': return <ModelPage />
+    case 'autopilot': return <AutopilotPage />
+    case 'watch': return <WatchPage />
+    case 'safety': return <SafetyPage />
+  }
 }
 
 function Shell(): ReactElement {
-  const route = useRoute(), state = useHubState(), services = useServices()
+  const route = useRoute(), state = useHubState(), services = useServices(), needs = useNeeds(), owner = isHubOwner(state)
+  const { controller } = services
   const main = useRef<HTMLElement>(null)
-  const [hubSheet, setHubSheet] = useState(false)
+  const conn = state.connection.state, live = conn === 'live', revoked = conn === 'revoked', pairing = route.name === 'pair'
   useScreenMemory(routeKey(route), main)
   useEffect(() => trackKeyboardInset(window, document.documentElement), [])
+  // The Ask bar is on every tab, so Xerxes has to be ready before its own screen opens.
+  useEffect(() => { if (live && !pairing) void controller.supervisorOpen() }, [controller, live, pairing])
+  useEffect(() => { if (live && owner && !pairing) void controller.needs.load() }, [controller, live, owner, pairing])
 
   if (route.name === 'pair') {
     return services.pair === undefined
       ? <main className="pair"><h1 className="page-title">Pair this phone</h1><p>Pairing is not available here.</p></main>
       : <PairPage env={services.pair} />
   }
+  if (revoked) {
+    return <main id="main" ref={main} tabIndex={-1} className="app-main app-main-alone"><SignedOut reason={state.connection.state === 'revoked' ? state.connection.reason : ''} /></main>
+  }
 
-  const banner = connectionBanner(state.connection), conn = state.connection.state
-  const revoked = conn === 'revoked', live = conn === 'live', retryable = conn === 'reconnecting' || conn === 'closed'
-  const reconnect = reconnectOf(services.controller), counts = inboxCounts(state)
-  const onlineWorkspaces = state.workspaceOrder.filter(id => workspaceAvailable(state.workspaces[id])).length, totalWorkspaces = state.workspaceOrder.length
-  const tabs: readonly { readonly name: Route['name']; readonly label: string; readonly route: Route }[] = [
-    { name: 'inbox', label: 'Inbox', route: { name: 'inbox' } },
-    { name: 'task', label: 'Task', route: state.selected === undefined ? { name: 'task' } : taskRoute(state.selected.workspaceId, state.selected.sessionId) },
-    { name: 'xerxes', label: 'Xerxes', route: { name: 'xerxes' } },
-    { name: 'usage', label: 'Usage', route: { name: 'usage' } },
-  ]
-
+  const banner = connectionBanner(state.connection), reconnect = conn === 'reconnecting' || conn === 'closed' ? reconnectOf(controller) : undefined
+  const tab = tabOf(route), onTab = isTabRoute(route), { count } = homeNeeds(state, needs)
   return (
-    <div className="app">
+    <div className="app" data-view={onTab ? 'tab' : 'detail'}>
       <a className="skip-link" href="#main">Skip to main content</a>
-      <header className="app-head" role="banner">
-        <AppLink route={{ name: 'inbox' }} className="app-brand"><span className="app-logo" aria-hidden="true" /><span className="app-name">Xerxes</span></AppLink>
-        <div role="status" aria-live="polite" className={banner === undefined ? 'banner is-empty' : `banner banner-${banner.tone}`}>{banner?.text ?? ''}</div>
-        {retryable && reconnect !== undefined ? <button type="button" className="btn banner-retry" onClick={reconnect}>Retry</button>
-          : !revoked ? (
-            <button type="button" className="btn head-hub-btn" aria-haspopup="dialog" aria-expanded={hubSheet} aria-label="Hub and paired devices" onClick={() => setHubSheet(true)}>
-              <span className={live ? 'head-dot is-active' : 'head-dot'} aria-hidden="true" /><span>{totalWorkspaces > 0 ? `${onlineWorkspaces}/${totalWorkspaces}` : 'Hub'}</span>
-            </button>
-          ) : null}
-      </header>
+      <div className={banner === undefined ? 'banner is-empty' : `banner banner-${banner.tone}`}>
+        <span role="status" aria-live="polite">{banner?.text ?? ''}</span>
+        {reconnect === undefined ? null : <button type="button" className="btn btn-small" onClick={reconnect}>Retry</button>}
+      </div>
       <main id="main" ref={main} tabIndex={-1} className="app-main">
-        <InstallHint env={services.install} />
-        {revoked ? <SignedOut reason={state.connection.state === 'revoked' ? state.connection.reason : ''} />
-          : route.name === 'inbox' ? <InboxTab />
-            : route.name === 'task' ? <TaskTab workspaceId={route.workspaceId} sessionId={route.sessionId} onOpenHub={() => setHubSheet(true)} />
-              : route.name === 'xerxes' ? <XerxesTab /> : <UsageTab />}
+        {onTab ? null : <CallPill />}
+        <Screen route={route} />
+        {route.name === 'inbox' ? <InstallHint env={services.install} /> : null}
       </main>
-      {hubSheet && !revoked ? <HubStatusSheet onClose={() => setHubSheet(false)} /> : null}
       <div className="app-sidebar">
+        <AppLink route={{ name: 'inbox' }} className="app-brand">Xerxes</AppLink>
+        {route.name === 'xerxes' ? null : <AskBar />}
         <nav aria-label="Main" className="tabs">
           <ul>
-            {tabs.map(tab => (
-              <li key={tab.name}>
-                <AppLink route={tab.route} className="tab" current={route.name === tab.name}>
-                  <TabIcon name={tab.name} /><span className="tab-label">{tab.label}</span>
-                  {tab.name === 'inbox' && counts.needsYou > 0 ? <span className="badge badge-attention">{counts.needsYou}<span className="visually-hidden"> need you</span></span> : null}
-                  {tab.name === 'xerxes' && state.supervisor.working === true ? <span className="tab-dot" aria-hidden="true" /> : null}
+            {TABS.map(({ name, label, glyph }) => (
+              <li key={name}>
+                <AppLink route={{ name }} className="tab" current={tab === name}>
+                  <span className="tab-icon">
+                    <Glyph name={glyph} size={24} />
+                    {name === 'inbox' && count > 0 ? <span className="tab-count">{count}<span className="visually-hidden"> waiting for you</span></span> : null}
+                  </span>
+                  <span className="tab-label">{label}</span>
                 </AppLink>
               </li>
             ))}
           </ul>
         </nav>
-        {!revoked ? <DesktopRail /> : null}
+        <DesktopRail />
       </div>
     </div>
   )
 }
 
 export function MobileApp({ services }: { services: AppServices }): ReactElement {
-  const [call] = useState(() => services.call ?? browserVoiceCallService(services.controller, services.store, services.voice))
+  const [call] = useState(() => services.call ?? browserVoiceCallService(services.controller, services.store, services.speech ?? refusingTranscriber(SPEECH_NEEDS_DIRECT), services.voice))
   const appServices = useMemo(() => ({ ...services, call }), [services, call])
   useEffect(() => () => call.dispose(), [call])
   return <ServicesProvider services={appServices}><Shell /><AppCallHost /></ServicesProvider>
 }
-
-export { routeHref }

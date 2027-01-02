@@ -3,10 +3,10 @@
 
 import type { SupervisorMessage, SupervisorStep } from './hubParsers.js'
 
-/** Live steps of a XERXES turn, shared by Desktop and Mobile. Browser-safe. */
+/** Live steps of a Xerxes turn, shared by Desktop and Mobile. Browser-safe. */
 
 export const endsTurn = (m: Pick<SupervisorMessage, 'role' | 'text'>): boolean =>
-  m.role === 'xerxes' || (m.role === 'system' && m.text.startsWith('XERXES stopped'))
+  m.role === 'xerxes' || (m.role === 'system' && /^xerxes stopped/i.test(m.text))
 
 /** Older hosts lack working_since. Follow the first unanswered request, not queued follow-ups or notices. */
 export function estimatedTurnStart(messages: readonly SupervisorMessage[], steps: readonly SupervisorStep[]): number | null {

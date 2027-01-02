@@ -86,7 +86,7 @@ export class AppUpdateTarget implements TypedRiskTarget {
     // Revalidate at use: the bundles must still be exactly the ones the owner confirmed.
     const plan = await this.fresh()
     if (plan.status !== 'ready' || plan.revision !== ctx.expectedRevision || !plan.installed || !plan.candidate) {
-      throw new RiskActionRefused('The installed app or the staged update changed after you confirmed, so nothing was changed. Ask XERXES again.')
+      throw new RiskActionRefused('The installed app or the staged update changed after you confirmed, so nothing was changed. Ask Xerxes again.')
     }
     if (!plan.installed.helperSha256 || !plan.installedNode) throw new RiskActionRefused('The installed app has no update helper; install this update yourself once.')
     const busy = await this.ports.busy()

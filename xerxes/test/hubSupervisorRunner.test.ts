@@ -94,7 +94,7 @@ describe('queued supervisor requests', () => {
 
   function voiceRunner(world: World, model: SupervisorModelPort, onQueued = () => {}) {
     return new SupervisorRunner({
-      threads: world.threads, registry: world.registry, model, persona: 'XERXES',
+      threads: world.threads, registry: world.registry, model, persona: 'Xerxes',
       scopeReader: (id, requester) => world.threads.scopeReader(world.threads.get(id)!, requester),
       localVoice: () => ({ work: true, isOwner: () => true, onQueued, onAction() {}, onText() {}, onBoundary() {}, onEnd() {} }),
     })
@@ -232,7 +232,7 @@ describe('supervisor runner', () => {
     const world = makeWorld(); world.reader('viewer'); say(world); const stopped: SupervisorStoppedInfo[] = []
     const scripted = scriptedModel([{ text: '', toolCalls: [toolCall('task_steer', steerArgs())] }, reply('should not be reached')])
     const result = await makeRunner(world, scripted.model, { onStopped: info => { stopped.push(info as SupervisorStoppedInfo) } }).enqueue(turn(world))
-    expect(result.stop).toBe('denied'); expect(scripted.requests).toHaveLength(1); expect(stopped[0]).toMatchObject({ stop: 'denied' }); expect(world.actions.pendingCount('shared')).toBe(0); expect(lastText(world)).toContain('XERXES stopped')
+    expect(result.stop).toBe('denied'); expect(scripted.requests).toHaveLength(1); expect(stopped[0]).toMatchObject({ stop: 'denied' }); expect(world.actions.pendingCount('shared')).toBe(0); expect(lastText(world)).toContain('Xerxes stopped')
   })
   test('its own replies, confirmation echoes and notices never start a turn', async () => {
     const world = makeWorld(); say(world); const scripted = scriptedModel([reply('Done looking.')]), runner = makeRunner(world, scripted.model), heard: string[] = []

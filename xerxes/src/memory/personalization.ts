@@ -5,15 +5,16 @@ import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 import { isImportSource, PROFILE_IMPORT_LIMIT, PROFILE_RECALL_LIMIT, type ProfileDraft, type ProfileMatch, type ProfileNote, type ProfileSnapshot, type ProfileSource } from '../client/personalization.js'
-import { comparableText, profileConflict, profileIndex, sameProfileText, type ProfileIndex } from '../client/personalizationRecall.js'
+import { profileConflict, profileIndex, sameProfileText, type ProfileIndex } from '../client/personalizationRecall.js'
 import { xerxesHome } from '../daemon/paths.js'
-import { accessProfile, draft, fields, invalid, MAX_BLOCKED, MAX_NOTES, MAX_OFF, MAX_PENDING, PersonalizationError, type ProfileFile, type Row } from './personalizationFile.js'
+import { accessProfile, draft, fields, invalid, MAX_BLOCKED, MAX_NOTES, MAX_OFF, PersonalizationError, type ProfileFile, type Row } from './personalizationFile.js'
 import { isPlainRecord } from './shared.js'
 
 export { PersonalizationError }
 
 /** Only the daemon constructs this binding. No paths or chat IDs in mutation payloads. */
 export interface ProfileContext { readonly projectRoot: string; readonly sessionId: string }
+export type LearnOutcome = 'saved' | 'updated' | 'already_saved' | 'forgotten' | 'full' | 'off'
 interface ChatKeys { readonly project: string; readonly chat: string }
 type Keys = ChatKeys | { readonly project: null; readonly chat: null }
 const globalKeys = { project: null, chat: null } as const
@@ -35,8 +36,8 @@ function find(rows: Row[], k: Keys, id: unknown): Row {
   return rows.find(row => row.note.id === id && visible(row, k)) ?? stale()
 }
 
-// Keep only a scoped one-way digest after dismissal/deletion. A global dismissal
-// also suppresses project suggestions. Never evict old digests to make room.
+// Keep only a scoped one-way digest after an edit or deletion, so automatic saving never
+// brings that text back. A global digest also covers projects. Never evict old digests to make room.
 function fingerprint(project: string | null, text: string): string {
   return hash(`${project ?? 'global'}\0${text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')}`)
 }
@@ -56,17 +57,6 @@ function create(note: ProfileDraft, source: ProfileSource, k: Keys, old?: Row): 
   }
 }
 
-/** Retire pending versions together with their target. A later accept must never
- * silently replace a newly edited note or bring back a forgotten correction. */
-function retire(file: ProfileFile, old: Row): void {
-  block(file, old)
-  file.pending = file.pending.filter(row => {
-    if (row.project !== old.project || !profileConflict(row.note, [old.note])) return true
-    block(file, row)
-    return false
-  })
-}
-
 const visibleIndex = (file: ProfileFile, k: Keys): ProfileIndex => profileIndex(file.notes.filter(row => visible(row, k)).map(row => row.note))
 
 function approve(file: ProfileFile, k: Keys, note: ProfileDraft, source: ProfileSource, old?: Row, index = visibleIndex(file, k)): Row {
@@ -74,10 +64,8 @@ function approve(file: ProfileFile, k: Keys, note: ProfileDraft, source: Profile
   if (old) index.remove(old.note)
   if (index.duplicate(note)) throw new PersonalizationError('duplicate', 'That note is already saved in this scope.')
   if (index.conflict(note)) throw new PersonalizationError('conflict', 'This conflicts with a saved note. Review and replace that note instead.')
-  if (old) {
-    retire(file, old)
-    file.notes[file.notes.indexOf(old)] = next
-  } else {
+  if (old) file.notes[file.notes.indexOf(old)] = next
+  else {
     if (file.notes.length >= MAX_NOTES) atLimit('Personal memory is full. Forget a note before adding more.')
     file.notes.push(next)
   }
@@ -85,19 +73,18 @@ function approve(file: ProfileFile, k: Keys, note: ProfileDraft, source: Profile
   return next
 }
 
-/** An approved note answers any pending suggestion with the same text. */
-function settle(file: ProfileFile, approved: readonly Row[]): void {
-  if (!file.pending.length) return
-  const key = (row: Row) => `${row.project ?? 'global'}\0${comparableText(row.note.text)}`
-  const saved = new Set(approved.map(key))
-  file.pending = file.pending.filter(row => !saved.has(key(row)))
-}
-
 function replaceTarget(file: ProfileFile, k: Keys, note: ProfileDraft, id: unknown): Row | undefined {
   if (id === undefined) return
   const target = find(file.notes, k, id)
   if (target.note.scope !== note.scope || !profileConflict(note, [target.note])) stale()
   return target
+}
+
+function enableRecall(file: ProfileFile, enable: unknown): void {
+  if (enable === undefined) return
+  if (enable !== true) invalid()
+  file.enabled = true
+  file.learning = file.blocked.length < MAX_BLOCKED
 }
 
 /** Validate the entire untrusted update under the same CAS lock as its write.
@@ -108,9 +95,9 @@ function change(file: ProfileFile, k: Keys, m: unknown): void {
     case 'configure':
       fields(m, 'action enabled learning')
       if (typeof m.enabled !== 'boolean' || typeof m.learning !== 'boolean') invalid()
-      if (m.learning && file.blocked.length === MAX_BLOCKED) atLimit('Suggestion suppression storage is full. Automatic suggestions are disabled.')
       file.enabled = m.enabled
-      file.learning = m.learning
+      // Nothing is learned while memory is off, or once forgotten notes can no longer be tracked.
+      file.learning = m.enabled && m.learning && file.blocked.length < MAX_BLOCKED
       return
     case 'chat':
       fields(m, 'action off')
@@ -122,31 +109,25 @@ function change(file: ProfileFile, k: Keys, m: unknown): void {
       }
       return
     case 'save': {
-      fields(m, 'action note id')
+      fields(m, 'action note id enable')
+      enableRecall(file, m.enable)
       const old = m.id === undefined ? undefined : find(file.notes, k, m.id)
-      return settle(file, [approve(file, k, draft(m.note), old?.note.source ?? 'manual', old)])
+      approve(file, k, draft(m.note), old?.note.source ?? 'manual', old)
+      if (old) block(file, old)
+      return
     }
     case 'forget': {
       fields(m, 'action id')
       const old = find(file.notes, k, m.id)
-      retire(file, old)
+      block(file, old)
       file.notes.splice(file.notes.indexOf(old), 1)
       return
     }
-    case 'dismiss':
-    case 'accept': {
-      fields(m, m.action === 'dismiss' ? 'action id' : 'action id note replaceId')
-      const suggestion = find(file.pending, k, m.id)
-      block(file, suggestion)
-      file.pending.splice(file.pending.indexOf(suggestion), 1)
-      if (m.action === 'dismiss') return
-      const note = draft(m.note)
-      return settle(file, [approve(file, k, note, 'chat', replaceTarget(file, k, note, m.replaceId))])
-    }
     case 'import': {
-      fields(m, 'action entries')
+      fields(m, 'action entries enable')
+      enableRecall(file, m.enable)
       if (!Array.isArray(m.entries) || !m.entries.length || m.entries.length > PROFILE_IMPORT_LIMIT) invalid(`Select 1–${PROFILE_IMPORT_LIMIT} notes to import.`)
-      const replaced = new Set<string>(), approved: Row[] = [], index = visibleIndex(file, k)
+      const replaced = new Set<string>(), index = visibleIndex(file, k)
       for (const entry of m.entries as unknown[]) {
         fields(entry, 'note source replaceId')
         const { source } = entry
@@ -156,9 +137,10 @@ function change(file: ProfileFile, k: Keys, m: unknown): void {
           if (replaced.has(old.note.id)) invalid('Select only one replacement for each saved note.')
           replaced.add(old.note.id)
         }
-        approved.push(approve(file, k, note, source, old, index))
+        approve(file, k, note, source, old, index)
+        if (old) block(file, old)
       }
-      return settle(file, approved)
+      return
     }
     default: invalid()
   }
@@ -174,16 +156,11 @@ export class PersonalizationStore {
 
   private snapshot(file: ProfileFile, k: Keys): ProfileSnapshot {
     const notes = file.notes.filter(row => visible(row, k)).map(row => row.note)
-    const pending = file.pending.filter(row => visible(row, k)), index = profileIndex(pending.length ? notes : [])
-    const suggestions = pending.map(({ note }) => {
-      const target = index.conflict(note)
-      return target ? { ...note, replacesId: target.id } : note
-    })
     const chatOff = k.chat !== null && file.off.includes(k.chat)
     const used = !k.chat || !file.enabled || chatOff ? [] : (this.usage.get(k.chat) ?? [])
       .filter(use => notes.some(n => n.id === use.id && n.updatedAt === use.updatedAt))
       .map(({ id, reason }) => ({ id, reason }))
-    return { revision: file.revision, enabled: file.enabled, learning: file.learning, chatOff, notes, suggestions, used }
+    return { revision: file.revision, enabled: file.enabled, learning: file.learning, chatOff, notes, used }
   }
 
   async get(ctx: ProfileContext | null): Promise<ProfileSnapshot> {
@@ -205,22 +182,40 @@ export class PersonalizationStore {
     return snapshot
   }
 
-  async suggest(ctx: ProfileContext, drafts: readonly ProfileDraft[], eligible?: () => boolean): Promise<ProfileSnapshot> {
+  /** Save facts the owner stated without asking for it. A newer fact replaces the saved one about the same
+   * setting. Text the owner forgot or edited away stays out until they ask for it. */
+  async learn(ctx: ProfileContext, drafts: readonly ProfileDraft[], eligible?: () => boolean): Promise<readonly LearnOutcome[]> {
     const k = keys(ctx)
     return accessProfile(this.home, true, file => {
       if (eligible && !eligible()) throw new PersonalizationError('unavailable', 'The private chat is no longer active.')
-      if (!file.learning || file.off.includes(k.chat) || file.blocked.length === MAX_BLOCKED) return this.snapshot(file, k)
-      let changed = false
-      for (const candidate of drafts.slice(0, 10)) {
-        if (file.pending.length >= MAX_PENDING) break
+      if (!file.enabled || !file.learning || file.off.includes(k.chat)) return drafts.map(() => 'off')
+      const index = visibleIndex(file, k)
+      const outcomes = drafts.map((candidate): LearnOutcome => {
         const note = draft(candidate)
-        if (file.blocked.includes(fingerprint(null, note.text)) || file.blocked.includes(fingerprint(k.project, note.text))) continue
-        if ([...file.notes, ...file.pending].some(row => visible(row, k) && sameProfileText(row.note.text, note.text))) continue
-        file.pending.push(create(note, 'chat', k))
-        changed = true
-      }
-      if (changed) file.revision++
-      return this.snapshot(file, k)
+        if (file.notes.some(row => visible(row, k) && sameProfileText(row.note.text, note.text))) return 'already_saved'
+        if ([null, k.project].some(project => file.blocked.includes(fingerprint(project, note.text)))) return 'forgotten'
+        const conflict = index.conflict(note), old = conflict && find(file.notes, k, conflict.id)
+        if (!old && file.notes.length >= MAX_NOTES) return 'full'
+        approve(file, k, note, 'chat', old, index)
+        return old ? 'updated' : 'saved'
+      })
+      if (outcomes.some(outcome => outcome === 'saved' || outcome === 'updated')) file.revision++
+      return outcomes
+    })
+  }
+
+  /** Save a fact the owner asked for in chat. It replaces a single saved note about the same setting. */
+  async remember(ctx: ProfileContext, candidate: ProfileDraft, eligible?: () => boolean): Promise<'saved' | 'updated' | 'already_saved'> {
+    const k = keys(ctx)
+    return accessProfile(this.home, true, file => {
+      if (eligible && !eligible()) throw new PersonalizationError('unavailable', 'The private chat is no longer active.')
+      if (!file.enabled || file.off.includes(k.chat)) throw new PersonalizationError('unavailable', 'Personal memory is off for this chat.')
+      const note = draft(candidate), index = visibleIndex(file, k)
+      if (index.duplicate(note)) return 'already_saved'
+      const conflict = index.conflict(note), old = conflict && find(file.notes, k, conflict.id)
+      approve(file, k, note, 'chat', old, index)
+      file.revision++
+      return old ? 'updated' : 'saved'
     })
   }
 

@@ -20,14 +20,14 @@ const render = (messages: readonly SupervisorMessage[], records?: readonly Super
   renderToStaticMarkup(createElement(ThreadMessages, { messages, now: Date.parse(at(59)), label: 'Conversation', ...(records ? { records } : {}) })).replaceAll('<!-- -->', '')
 
 test('notice tones: a stop or failure is an error, attention is amber, Autopilot is its own tone', () => {
-  expect(noticeTone('XERXES stopped: it could not reach its model')).toBe('error')
+  expect(noticeTone('Xerxes stopped: it could not reach its model')).toBe('error')
   expect(noticeTone('Needs attention (goal blocked): EasyDeL')).toBe('attention')
   expect(noticeTone('Autopilot: woke for a check-in in “EasyDeL”.')).toBe('autopilot')
   expect(noticeTone('Approved a permission request')).toBe('info')
 })
 
 test('a run of notices is one events item; identical neighbours merge with a count and the latest time', () => {
-  const items = threadItems([system('a', 'Autopilot: woke for a blocked goal.', 1), system('b', 'Autopilot: woke for a blocked goal.', 2), system('c', 'Needs attention (goal blocked): X', 3), user('u', 'status?', 4), system('d', 'XERXES stopped: it could not reach its model', 5)])
+  const items = threadItems([system('a', 'Autopilot: woke for a blocked goal.', 1), system('b', 'Autopilot: woke for a blocked goal.', 2), system('c', 'Needs attention (goal blocked): X', 3), user('u', 'status?', 4), system('d', 'Xerxes stopped: it could not reach its model', 5)])
   expect(items.map(i => i.kind)).toEqual(['events', 'message', 'events'])
   if (items[0]?.kind !== 'events') throw new Error('expected events')
   expect(items[0].lines).toHaveLength(2)
@@ -38,7 +38,7 @@ test('a run of notices is one events item; identical neighbours merge with a cou
 })
 
 test('rendered: events are one-line rows, repeats show ×N, an error row is marked, messages keep their roles', () => {
-  const html = render([system('a', 'Autopilot: woke for a check-in.', 1), system('b', 'Autopilot: woke for a check-in.', 2), user('u', 'man what is the status', 3), xerxes('x', '**All good**', 4), system('d', 'XERXES stopped: it could not reach its model', 5)])
+  const html = render([system('a', 'Autopilot: woke for a check-in.', 1), system('b', 'Autopilot: woke for a check-in.', 2), user('u', 'man what is the status', 3), xerxes('x', '**All good**', 4), system('d', 'Xerxes stopped: it could not reach its model', 5)])
   expectMarkupContainsAll(html, ['class="xevent" data-tone="autopilot"', 'aria-label="2 times">×2<', 'class="xevent" data-tone="error"', 'class="supervisor__message supervisor__message--user"', 'Erfan · ', '<strong>All good</strong>', 'data-brand-provider="xerxes"', 'src="./logo-128.png"', 'aria-label="Copy reply"'])
   expect(html).not.toContain('supervisor__notice'); expect(html).not.toContain('>Notice')
 })
@@ -76,8 +76,8 @@ test('a settled card is placed in the timeline at its own time, never piled unde
   const messages = [user('u1', 'first', 1), xerxes('x1', 'answer one', 3), user('u2', 'second', 5), xerxes('x2', 'answer two', 7)]
   const merged = withRecords(messages, [card('c1', { createdAt: at(2) }), card('c2', { createdAt: at(6), state: 'failed', message: 'not found' })])
   expect(merged.map(m => m.id)).toEqual(['u1', 'card:c1', 'x1', 'u2', 'card:c2', 'x2'])
-  expect(merged[1]!.text).toBe('XERXES did: task.steer: Steer it')
-  expect(merged[4]!.text).toBe('XERXES failed: task.steer: Steer it (not found)')
+  expect(merged[1]!.text).toBe('Xerxes did: task.steer: Steer it')
+  expect(merged[4]!.text).toBe('Xerxes failed: task.steer: Steer it (not found)')
   const { createdAt: _missing, ...undated } = card('c3')
   for (const list of [messages, [...messages, user('u3', 'new question', 8)]]) {
     expect(withRecords(list, [undated]).map(m => m.id)).toEqual(['card:c3', ...list.map(m => m.id)])
@@ -142,7 +142,7 @@ test('matched receipts keep their order and never obscure unrelated warnings, us
 })
 
 test('successful work after a stop stays after it and old timeout notices do not suggest an infinite wait', () => {
-  const text = 'XERXES stopped: it could not reach its model (the model opus on profile p did not answer within Infinity seconds; raise XERXES_HUB_MODEL_TIMEOUT_MS or choose a faster model)'
+  const text = 'Xerxes stopped: it could not reach its model (the model opus on profile p did not answer within Infinity seconds; raise XERXES_HUB_MODEL_TIMEOUT_MS or choose a faster model)'
   const stopped = parseSupervisorMessage(system('stop', text, 2))!
   expect(parseSupervisorMessage(user('u', text, 1))?.text).toBe(text)
   const html = render([stopped], [card('before', { createdAt: at(1), summary: 'First action' }), card('after', { createdAt: at(3), summary: 'Later action' })])

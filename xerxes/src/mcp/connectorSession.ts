@@ -6,6 +6,8 @@ import { createHash } from 'node:crypto'
 import type { ConnectorStage, McpConnector } from '../client/mcpConnectorCatalog.js'
 import { awaitWithAbort, requestDeadline } from '../auth/oauthFlows.js'
 import type { ConnectorSignInResult } from '../auth/signInPage.js'
+import { xerxesHome } from '../daemon/paths.js'
+import { activeScratch } from '../runtime/sessionScratch.js'
 import { checkUrlDns } from '../security/urlSafety.js'
 import type { JsonObject } from '../types/toolCalls.js'
 import { MCPClient } from './client.js'
@@ -14,6 +16,7 @@ import type { ConnectorPorts } from './connectors.js'
 import { delegatedCaller } from './googleIsolation.js'
 import { MCPManager } from './manager.js'
 import { OAuthToken } from './oauth.js'
+import { renderMcpResult } from './resultImages.js'
 import type { MCPFetch, MCPTool } from './types.js'
 
 export class ConnectorFailure extends Error {
@@ -214,8 +217,12 @@ export class ConnectorSession {
       try {
         const result = await this.manager.callServerTool(this.spec.id, client, tool.name, args, signal ? { signal } : {})
         this.check(this.lifetime.signal)
-        const text = JSON.stringify(result)
-        if (!result.isError && !this.containsSecret(text)) return text
+        if (!result.isError && !this.containsSecret(JSON.stringify(result))) {
+          const rendered = await renderMcpResult(result, activeScratch(xerxesHome())())
+          // Access can end while an image is being prepared.
+          this.check(this.lifetime.signal)
+          return rendered
+        }
       } catch { signal?.throwIfAborted() }
       throw this.failure ?? new ConnectorFailure('The connector request failed. Check Plugins before trying again.')
     })

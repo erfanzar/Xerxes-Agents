@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-// Release gate: private XERXES on a Codex subscription profile must see real pixels on
+// Release gate: private Xerxes on a Codex subscription profile must see real pixels on
 // both the view_image tool path and the Desktop paste path when the provider's live
 // model list reports image input, even though no offline catalog knows the model.
 // Unknown, text-only and protected inputs must stay refused. Provider HTTP is faked.

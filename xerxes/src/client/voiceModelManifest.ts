@@ -5,45 +5,14 @@
 
 export interface VoiceModelFile { readonly path: string; readonly size: number; readonly sha256: string }
 export interface VoiceModel { readonly repo: string; readonly revision: string; readonly dtype: 'fp32' | 'q8'; readonly license: string; readonly files: readonly VoiceModelFile[] }
-export type VoiceModelId = 'vad' | 'stt_base' | 'stt_tiny' | 'tts'
+export type VoiceModelId = 'vad' | 'tts'
 export type VoiceModelTier = 'standard' | 'light'
 export interface ResolvedVoiceModelFile { readonly id: VoiceModelId; readonly model: VoiceModel; readonly file: VoiceModelFile }
-
-const MOONSHINE_SHARED = [
-  { path: 'generation_config.json', size: 147, sha256: 'f9b3f711b57be7def2e50a8942f64f36ee0a55fad5b84ff93a687b6c5bcc1d44' },
-  { path: 'preprocessor_config.json', size: 128, sha256: 'fa43a7017ef85cd1d0fba0d9aae77c8adb16990ae6f11115631f41ec5d8aa679' },
-  { path: 'special_tokens_map.json', size: 3, sha256: 'ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356' },
-  { path: 'tokenizer.json', size: 3761754, sha256: '7b913404bdd039af4756783218af4440bc07fb7d6d8258d677e34f95b3ec416f' },
-  { path: 'tokenizer_config.json', size: 135735, sha256: 'edaee394565d428ea98a663ae7209cdcfeefc5585c42d7a570ff7c986df2cd15' },
-] as const
 
 export const VOICE_MODELS: Readonly<Record<VoiceModelId, VoiceModel>> = Object.freeze({
   vad: {
     repo: 'onnx-community/silero-vad', revision: 'e71cae966052b992a7eca6b17738916ce0eca4ec', dtype: 'fp32', license: 'MIT',
     files: [{ path: 'onnx/model.onnx', size: 2243022, sha256: 'a4a068cd6cf1ea8355b84327595838ca748ec29a25bc91fc82e6c299ccdc5808' }],
-  },
-  stt_base: {
-    repo: 'Workmind/moonshine-streaming-small-ONNX', revision: 'bfd8beba2893ce694f67ce7c7424843ba3ae91eb', dtype: 'q8', license: 'MIT',
-    files: [
-      { path: 'config.json', size: 1745, sha256: '849ca79b5af5603b1e7b8eeebf67265f931c70117434446fca6f35a26fc03df1' },
-      { path: 'generation_config.json', size: 163, sha256: 'fd54ad15ad0a14f68db3c58a8d8e5e8f3791ef95e1ea92ee46cd71b4a5d7528c' },
-      { path: 'preprocessor_config.json', size: 284, sha256: '58d5920c0d2ada22a7254d26727dede50aad3d5692cbe755c564a639d76af70a' },
-      { path: 'processor_config.json', size: 340, sha256: '41db69af4b4f77d88e3d9d403d3bda2d027547b8880cda6507f2ac23dc09f1c1' },
-      { path: 'special_tokens_map.json', size: 96, sha256: '7755e8a96f77dea5458262fb120decdd6a654be977f3540bc781a0a3443f5974' },
-      { path: 'tokenizer.json', size: 3761754, sha256: '7b913404bdd039af4756783218af4440bc07fb7d6d8258d677e34f95b3ec416f' },
-      { path: 'tokenizer_config.json', size: 301, sha256: 'd84ef83190b3821f41de5cc1ee258925aff99d705d1019708c037d15829d85dd' },
-      { path: 'onnx/encoder_model_quantized.onnx', size: 74923158, sha256: '69c786908794eb9e2e50d7137c4e755abdde7b4bdebffd68fe0c292eee5ffc55' },
-      { path: 'onnx/decoder_model_merged_quantized.onnx', size: 90830447, sha256: '3bd2e7a7e94c608b1988fa035be1f1b1f2acdbe059f7fe5cc70d85201c2835f5' },
-    ],
-  },
-  stt_tiny: {
-    repo: 'onnx-community/moonshine-tiny-ONNX', revision: 'a6da1241cd305dcd64eab1edbd615f2bb9aabb95', dtype: 'q8', license: 'MIT',
-    files: [
-      { path: 'config.json', size: 921, sha256: '558e1e02069137c796ace1e50c48d8fe451f04a295929138e6bea885517f0edb' },
-      ...MOONSHINE_SHARED,
-      { path: 'onnx/encoder_model_quantized.onnx', size: 7937661, sha256: 'c6fc4b7bc5af75c0591fd157a1f3829b533d18e9769a888fd95a62e470dd4f4a' },
-      { path: 'onnx/decoder_model_merged_quantized.onnx', size: 20243286, sha256: 'eed87831c3a6103534aae7d47a5d485025c659a1323901513961c39fe8a1a367' },
-    ],
   },
   tts: {
     repo: 'onnx-community/Kokoro-82M-v1.0-ONNX', revision: '1939ad2a8e416c0acfeecc08a694d14ef25f2231', dtype: 'q8', license: 'Apache-2.0',
@@ -58,7 +27,7 @@ export const VOICE_MODELS: Readonly<Record<VoiceModelId, VoiceModel>> = Object.f
 } satisfies Record<VoiceModelId, VoiceModel>)
 
 export const VOICE_CALL_TTS_VOICE = 'af_heart'
-export const VOICE_MODEL_TIERS: Readonly<Record<VoiceModelTier, readonly VoiceModelId[]>> = Object.freeze({ standard: ['vad', 'stt_base', 'tts'], light: ['vad', 'stt_tiny'] })
+export const VOICE_MODEL_TIERS: Readonly<Record<VoiceModelTier, readonly VoiceModelId[]>> = Object.freeze({ standard: ['vad', 'tts'], light: ['vad'] })
 export const VOICE_MODELS_PATH_PREFIX = '/voice-models/'
 
 export const voiceModelFileUrlPath = (model: VoiceModel, path: string): string => `${VOICE_MODELS_PATH_PREFIX}${model.repo}/resolve/${model.revision}/${path}`

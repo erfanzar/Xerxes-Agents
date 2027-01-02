@@ -19,6 +19,8 @@ export interface StoredHub {
   readonly mode?: HubMode; readonly target: string | null; readonly origin: string; readonly fingerprint: string | null
   readonly hubVersion: string | null; readonly linkedMachineId: string | null
   readonly relayOrigin?: string | null; readonly tailscaleOrigin?: string | null
+  /** The owner stopped the local Hub from this app, so opening the app must not start it again. */
+  readonly localStopped?: boolean
 }
 export interface HubCockpitStorage {
   loadSettings(): StoredHub | undefined; saveSettings(value: StoredHub | undefined): void
@@ -33,7 +35,12 @@ export interface HubCockpitDeps {
   readonly now?: () => number; readonly log?: (message: string) => void; readonly restoreWaitMs?: number
   readonly onHubConfigured?: () => void; readonly deviceLabel?: string
 }
-export interface HubCockpit { handle(action: unknown, params: unknown, senderId: number): Promise<CockpitResult>; releaseSender(senderId: number): void; dispose(): void }
+export interface HubCockpit {
+  handle(action: unknown, params: unknown, senderId: number): Promise<CockpitResult>
+  /** Starts this computer's Hub when it is down, or restarts one left running by another version or build. Returns what it did. */
+  keepLocalRunning(version: string, buildId?: string): Promise<'started' | 'restarted' | 'unchanged'>
+  releaseSender(senderId: number): void; dispose(): void
+}
 
 const INFO_TIMEOUT_MS = 30_000, LINK_TIMEOUT_MS = 180_000, PAIR_TIMEOUT_MS = 45_000, HTTP_TIMEOUT_MS = 20_000, SESSION_MARGIN_MS = 60_000, MAX_SOCKETS = 8
 type Params = Readonly<Record<string, unknown>>
@@ -175,7 +182,7 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
       if (!json.ok) return json
       const tailscale = parseTailscaleToggle(json.json); if (isFailure(tailscale)) return tailscale
       const restarted = await restartBestEffort([])
-      if (settings === current) { const f = keep({ ...current, tailscaleOrigin: tailscale.tailscaleOrigin }); if (f) return f }
+      if (settings === current) { const f = keep({ ...current, tailscaleOrigin: tailscale.tailscaleOrigin, ...(restarted ? { localStopped: false } : {}) }); if (f) return f }
       const relayOrigin = settings?.relayOrigin ?? null
       return { ok: true as const, tailscale, relay: { enabled: relayOrigin !== null, relayOrigin, roomId: null, tailscaleOrigin: tailscale.tailscaleOrigin, dualMode: relayOrigin !== null && tailscale.tailscaleOrigin !== null }, status: statusOf(), restarted }
     })
@@ -190,8 +197,25 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
       const json = jsonOf(await deps.runner.run([verb, '--json'], { timeoutMs: PAIR_TIMEOUT_MS }), `${verb} the local Hub`)
       if (!json.ok) return json
       const local = parseLocalStatus(json.json)
+      if (!isFailure(local) && settings === current) { const f = keep({ ...current, localStopped: verb === 'stop' }); if (f) return f }
       return isFailure(local) ? local : verb === 'start' ? { ok: true as const, local, status: statusOf() } : { ok: true as const, local }
     })
+  }
+
+  async function keepLocalRunning(version: string, buildId?: string): Promise<'started' | 'restarted' | 'unchanged'> {
+    const current = settings
+    if (current === undefined || modeOf(current) !== 'local' || current.localStopped === true || running.has('localService')) return 'unchanged'
+    running.add('localService')
+    try {
+      const o = await deps.runner.run(['status', '--json'], { timeoutMs: INFO_TIMEOUT_MS })
+      const found = o.spawnError === undefined && !o.timedOut ? parseCliJson(o.stdout) : undefined
+      // An unreadable answer is not proof that the Hub is down, so leave it alone.
+      if (found === undefined || typeof found.running !== 'boolean' || (found.running && found.version === version && (buildId === undefined || found.build_id === buildId))) return 'unchanged'
+      const verb = found.running ? 'restart' : 'start'
+      const json = jsonOf(await deps.runner.run([verb, '--json'], { timeoutMs: PAIR_TIMEOUT_MS }), `${verb} the local Hub`)
+      if (!json.ok) { deps.log?.(json.message); return 'unchanged' }
+      return found.running ? 'restarted' : 'started'
+    } finally { running.delete('localService') }
   }
 
   async function relayMutate(sub: 'enable' | 'disable' | 'rotate', raw: unknown): Promise<CockpitResult> {
@@ -212,7 +236,7 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
       const restarted = await restartBestEffort(prefix)
       if (settings === current) {
         const patch = sub === 'disable' ? { relayOrigin: null, tailscaleOrigin: relay.tailscaleOrigin } : sub === 'enable' ? { relayOrigin: relay.relayOrigin, tailscaleOrigin: relay.tailscaleOrigin } : { relayOrigin: relay.relayOrigin }
-        const failed = keep({ ...current, ...patch }); if (failed) return failed
+        const failed = keep({ ...current, ...patch, ...(restarted ? { localStopped: false } : {}) }); if (failed) return failed
       }
       return { ok: true as const, relay, status: statusOf(), restarted }
     })
@@ -227,7 +251,7 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
         const json = jsonOf(await deps.runner.run(['local-init', '--json'], { timeoutMs: LINK_TIMEOUT_MS, onStderrLine }), 'link this computer to the local Hub')
         if (!json.ok) return json
         const init = parseLocalInit(json.json); if (isFailure(init)) return init
-        const updated: StoredHub = { ...cur, origin: init.localOrigin, fingerprint: init.fingerprint ?? cur.fingerprint, hubVersion: init.version ?? cur.hubVersion, linkedMachineId: init.machineId, relayOrigin: init.relayOrigin, tailscaleOrigin: init.publicOrigin }
+        const updated: StoredHub = { ...cur, localStopped: false, origin: init.localOrigin, fingerprint: init.fingerprint ?? cur.fingerprint, hubVersion: init.version ?? cur.hubVersion, linkedMachineId: init.machineId, relayOrigin: init.relayOrigin, tailscaleOrigin: init.publicOrigin }
         const f = keep(updated); if (f) return f
         const listed = await machinesOf(updated)
         return { ok: true as const, link: { machineId: init.machineId ?? '', remoteSocket: '', servicePath: null }, machines: isFailure(listed) ? [] : listed.machines, machinesError: isFailure(listed) ? listed.message : null, status: statusOf() }
@@ -430,6 +454,7 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
       if (!Number.isInteger(senderId)) return fail('invalid_input', 'Unknown caller.')
       await sessionReady; return handlers[action](params, senderId)
     },
+    keepLocalRunning,
     releaseSender(senderId) {
       for (const [id, entry] of [...sockets]) {
         if (entry.senderId !== senderId) continue

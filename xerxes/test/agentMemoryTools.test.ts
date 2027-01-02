@@ -117,6 +117,18 @@ test('topic ranking subtracts what was already surfaced and demotes just-used to
   expect(selectRelevantMemoryFiles(entries, { query: 'ripgrep', recentSuccessfulTools: ['ripgrep'], limit: 1 }).map(e => e.path)).toEqual(['topics/ripgrep-gotchas.md'])
 })
 
+test('search puts exact phrases first, then ranks other files by shared words', () => withMemory(async memory => {
+  await memory.write('project', 'topics/a.md', 'Lunch is at noon.\nDeploys to staging need a green Bun run.')
+  await memory.write('project', 'topics/b.md', 'The staging deploy is on Thursday.')
+  await memory.write('project', 'topics/c.md', 'Nothing relevant here.')
+  const hits = await memory.search('staging deploy', { scope: 'project' })
+  expect(hits.map(h => h.path)).toEqual(['topics/b.md', 'topics/a.md'])
+  expect(hits[1]!.snippet).toBe('Deploys to staging need a green Bun run.')
+  expect(await memory.search('staging deploy', { scope: 'project', limit: 1 })).toHaveLength(1)
+  expect(await memory.search('kubernetes', { scope: 'project' })).toEqual([])
+  expect(await memory.search('  ')).toEqual([])
+}))
+
 test('the prompt section injects canonical files in full and topics as manifest lines only', () => withMemory(async memory => {
   await memory.write('project', 'KNOWLEDGE.md', 'Bun is the runtime.')
   await memory.write('project', 'topics/deploy.md', '---\nname: deploy\ndescription: Staging deploys need a Bun test run\ntype: runbook\n---\n\nSECRET_TOPIC_BODY should never be injected eagerly.\n')

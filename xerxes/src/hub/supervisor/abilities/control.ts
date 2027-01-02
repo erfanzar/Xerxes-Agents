@@ -14,10 +14,22 @@ export interface ControlCharge { readonly tokens?: number; readonly usd?: number
 export interface ControlState { readonly revision: number; readonly paused: boolean; readonly killed: boolean; readonly limits: ControlLimits }
 export interface ControlUsage { readonly actions: number; readonly wakes: number; readonly modelCalls: number; readonly tokens: number | null; readonly usd: number | null }
 export interface ControlAudit { readonly kind: 'configure' | 'reserve'; readonly hash: string; readonly ownerId?: string }
-export interface ControlOptions { readonly db: Database; readonly clock?: () => number; readonly isOwner: (id: string) => boolean; readonly audit: (event: ControlAudit) => Promise<void> }
+export interface NearLimit { readonly name: string; readonly used: number; readonly cap: number }
+export interface ControlOptions {
+  readonly db: Database; readonly clock?: () => number; readonly isOwner: (id: string) => boolean; readonly audit: (event: ControlAudit) => Promise<void>
+  /** Called once a day for each limit that is nearly used up, and again if that limit changes. */
+  readonly onNearLimit?: (warning: NearLimit) => void
+  readonly onError?: (error: unknown) => void
+}
 interface StateRow { revision: number; paused: number; killed: number; limits: string }
 interface ChargeRow { id: string; day: string; kind: ControlKind; tokens: number | null; usd: number | null; settled: number }
 
+/** A daily limit refused this work. The message is written for the owner. */
+export class DailyLimitError extends Error {}
+
+/** The share of a daily limit that is used when the owner is warned. */
+const WARN_RATIO = 0.8
+const LIMIT_NAMES: Readonly<Record<ControlMetric, string>> = { actions: 'action', wakes: 'wake-up', modelCalls: 'model call', tokens: 'token', usd: 'dollar' }
 const METRICS: readonly ControlMetric[] = ['actions', 'wakes', 'modelCalls', 'tokens', 'usd']
 const KINDS: readonly string[] = ['command', 'edit', 'risk', 'wake', 'model']
 const CONFIG_KEYS = new Set(['revision', 'paused', 'killed', 'limits'])
@@ -50,7 +62,8 @@ export class SuperagentControl {
     options.db.exec(`CREATE TABLE IF NOT EXISTS hub_superagent_control (singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL, paused INTEGER NOT NULL, killed INTEGER NOT NULL, limits TEXT NOT NULL);
       INSERT OR IGNORE INTO hub_superagent_control VALUES(1,0,0,0,'{}');
       CREATE TABLE IF NOT EXISTS hub_superagent_charges (id TEXT PRIMARY KEY, day TEXT NOT NULL, kind TEXT NOT NULL, tokens REAL, usd REAL, settled INTEGER NOT NULL DEFAULT 0);
-      CREATE INDEX IF NOT EXISTS hub_superagent_charges_day ON hub_superagent_charges(day);`)
+      CREATE INDEX IF NOT EXISTS hub_superagent_charges_day ON hub_superagent_charges(day);
+      CREATE TABLE IF NOT EXISTS hub_superagent_limit_warnings (metric TEXT PRIMARY KEY, day TEXT NOT NULL, cap REAL NOT NULL);`)
     if (this.status().killed) this.controller.abort(new Error('Superagent is killed'))
   }
 
@@ -68,12 +81,13 @@ export class SuperagentControl {
       complete: async req => {
         const signal = req.signal ? AbortSignal.any([req.signal, this.signal]) : this.signal
         signal.throwIfAborted()
-        const resv = await this.reserve('model', `model-${randomUUID()}`, port.quote?.(req))
+        const { estimated = false, ...bound } = port.quote?.(req) ?? {}
+        const resv = await this.reserve('model', `model-${randomUUID()}`, bound, estimated)
         signal.throwIfAborted(); this.assertActive()
         const response = await port.complete({ ...req, signal })
         if (!this.disposed) {
           const u = response.usage
-          this.settle(resv.id, u ? { tokens: u.inputTokens + u.outputTokens, ...(u.costUsd === undefined ? {} : { usd: u.costUsd }) } : {})
+          this.settle(resv.id, u ? { tokens: u.inputTokens + u.outputTokens, ...(u.costUsd === undefined ? {} : { usd: u.costUsd }) } : {}, estimated)
         }
         signal.throwIfAborted(); this.assertActive()
         return response
@@ -118,12 +132,16 @@ export class SuperagentControl {
 
   assertActive(): void { const s = this.status(); if (s.paused || s.killed) throw new Error('Superagent admission is paused or killed') }
 
-  async reserve(kind: ControlKind, id: string, bound: ControlCharge = {}): Promise<{ readonly id: string; readonly day: string }> {
+  /**
+   * `estimated` marks a bound that is only a guess, corrected once the call reports its use. Such work is admitted
+   * until the limit is reached, so the call that reaches it can go over. Any other bound must fit in what is left.
+   */
+  async reserve(kind: ControlKind, id: string, bound: ControlCharge = {}, estimated = false): Promise<{ readonly id: string; readonly day: string }> {
     if (!KINDS.includes(kind) || typeof id !== 'string' || !id || id.length > 200) throw new Error('Invalid reservation')
     const checked = parseQuote(bound)
     this.assertActive()
     await this.options.audit({ kind: 'reserve', hash: digest({ kind, id, bound: checked }) })
-    return this.s.tx(() => {
+    const reserved = this.s.tx(() => {
       this.assertActive()
       const state = this.status(), day = new Date(this.clock()).toISOString().slice(0, 10), used = this.usage(day)
       if (this.s.q<{ id: string }, [string]>('SELECT id FROM hub_superagent_charges WHERE id=?').get(id)) throw new Error('Reservation already exists; never replay uncertain work')
@@ -131,25 +149,49 @@ export class SuperagentControl {
       const usd = kind === 'model' || kind === 'risk' ? checked.usd ?? null : checked.usd ?? 0
       const req: ControlUsage = { actions: kind === 'wake' || kind === 'model' ? 0 : 1, wakes: kind === 'wake' ? 1 : 0, modelCalls: kind === 'model' ? 1 : 0, tokens, usd }
       for (const key of METRICS) {
-        const cap = state.limits[key], prior = used[key], next = req[key]
-        if (cap !== undefined && (prior === null || next === null || prior + next > cap)) throw new Error(`Daily ${key} budget exhausted or unknown`)
+        const cap = state.limits[key], prior = used[key], next = req[key], name = LIMIT_NAMES[key]
+        // Work that adds nothing to a limit is not held back by it.
+        if (cap === undefined || next === 0) continue
+        if (next === null) throw new DailyLimitError(`a daily ${name} limit is set, but what this work uses cannot be measured. Remove that limit${kind === 'model' ? ' or choose another model' : ' to allow it'}`)
+        if (prior === null) throw new DailyLimitError(`a daily ${name} limit is set, but part of today's use is unknown. Remove that limit or wait until midnight UTC`)
+        if (estimated && (key === 'tokens' || key === 'usd') ? prior >= cap : prior + next > cap) throw new DailyLimitError(`the daily ${name} limit of ${cap} is used up. It starts again at midnight UTC`)
       }
       this.s.q('INSERT INTO hub_superagent_charges(id,day,kind,tokens,usd) VALUES(?,?,?,?,?)').run(id, day, kind, tokens, usd)
-      return { id, day }
+      // A guess is not use yet. Token and dollar limits are checked again when the call reports what it used.
+      return { id, day, adds: METRICS.filter(key => req[key] !== 0 && !(estimated && (key === 'tokens' || key === 'usd'))) }
     })
+    this.warnNearLimits(reserved.day, reserved.adds)
+    return { id: reserved.id, day: reserved.day }
   }
 
-  settle(id: string, actual: ControlCharge): void {
+  /** A warning that cannot be shown must not stop the work it is about. */
+  private warnNearLimits(day: string, metrics: readonly ControlMetric[]): void {
+    if (this.options.onNearLimit === undefined) return
+    try {
+      const { limits } = this.status(), usage = this.usage(day)
+      for (const key of metrics) {
+        const cap = limits[key], used = usage[key]
+        if (cap === undefined || cap === 0 || used === null || used < cap * WARN_RATIO) continue
+        const fresh = this.s.q(`INSERT INTO hub_superagent_limit_warnings(metric,day,cap) VALUES(?,?,?)
+          ON CONFLICT(metric) DO UPDATE SET day=excluded.day, cap=excluded.cap WHERE day<>excluded.day OR cap<>excluded.cap`).run(key, day, cap).changes === 1
+        if (fresh) this.options.onNearLimit({ name: LIMIT_NAMES[key], used, cap })
+      }
+    } catch (error) { this.options.onError?.(error) }
+  }
+
+  settle(id: string, actual: ControlCharge, estimated = false): void {
     const checked = parseQuote(actual)
-    const overrun = this.s.tx(() => {
+    const { over: overrun, day } = this.s.tx(() => {
       const row = this.s.q<ChargeRow, [string]>('SELECT * FROM hub_superagent_charges WHERE id=?').get(id)
       if (!row || row.settled !== 0) throw new Error('Missing or already settled reservation')
-      const tokens = checked.tokens ?? row.tokens, usd = checked.usd ?? row.usd
-      const over = (row.tokens !== null && tokens !== null && tokens > row.tokens) || (row.usd !== null && usd !== null && usd > row.usd)
+      // A promised bound can stand in for a missing report. A guess cannot, so that use stays unknown.
+      const tokens = checked.tokens ?? (estimated ? null : row.tokens), usd = checked.usd ?? (estimated ? null : row.usd)
+      const over = !estimated && ((row.tokens !== null && tokens !== null && tokens > row.tokens) || (row.usd !== null && usd !== null && usd > row.usd))
       this.s.q('UPDATE hub_superagent_charges SET tokens=?,usd=?,settled=1 WHERE id=? AND settled=0').run(tokens, usd, id)
       if (over) this.s.q('UPDATE hub_superagent_control SET paused=1,revision=revision+1 WHERE singleton=1').run()
-      return over
+      return { over, day: row.day }
     })
+    this.warnNearLimits(day, ['tokens', 'usd'])
     if (overrun) throw new Error('Usage exceeded reserved upper bound; admission paused')
   }
 }

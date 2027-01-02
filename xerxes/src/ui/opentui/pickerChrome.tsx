@@ -9,6 +9,7 @@ import type { ReactNode } from 'react'
 
 import { $uiState } from '../app/uiStore.js'
 import { shortCwd } from '../domain/paths.js'
+import { replaceBreakTags } from '../../client/markdownAst.js'
 import { ESC_CLOSE_HINT, fitHints } from '../lib/keyHints.js'
 import { stringWidth } from '../lib/terminalRuntime.opentui.js'
 import { NOCTURNE_DARK, NOCTURNE_LIGHT, type Theme } from '../theme.js'
@@ -238,7 +239,7 @@ function formatMarkdownDocContent(content: string): string {
       else if (marker[0] === fence.char && marker.length >= fence.len) fence = null
       return line
     }
-    return fence || /^\s*(?:[-*_]\s*){3,}$/.test(line) ? line : line.replace(/^(\s*)[-*+]\s+(?!\[[ xX]\])/, '$1• ')
+    return fence || /^\s*(?:[-*_]\s*){3,}$/.test(line) ? line : replaceBreakTags(line).replace(/^(\s*)[-*+]\s+(?!\[[ xX]\])/, '$1• ')
   }).join('\n')
 }
 

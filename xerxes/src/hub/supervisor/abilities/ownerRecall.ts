@@ -14,6 +14,9 @@ import { sharedMemoryContext } from './sharedMemory.js'
 export const PRIVATE_MEMORY_TOOLS = new Set(['memory_put', 'memory_remove', 'memory_search', 'owner_message_search'])
 const explicit = (text: string) => /\b(?:remember|save|keep in mind|note that|don.t forget|do not forget)\b/i.test(text)
 
+/** The owner asks to drop a note, or says it is wrong or was misheard. */
+const disowns = (text: string) => /\b(?:forget|delete|remove|wrong|incorrect|untrue|mistake|misheard|misunderstood|not (?:true|right|correct)|isn.t (?:true|right|correct)|(?:never|didn.t|did not) (?:say|said|mean|meant)|what do you mean)\b/i.test(text)
+
 interface Prepared {
   readonly turn?: MemoryTurn
   readonly context: string
@@ -131,7 +134,7 @@ export class OwnerRecall {
 
   remove(state: SupervisorTurnState, key: string) {
     const { message } = this.requireTurn(state)
-    if (!/\b(?:forget|delete|remove)\b/i.test(message.text)) throw new Error('Deleting a note requires a direct owner request.')
+    if (!disowns(message.text)) throw new Error('Deleting a note requires the owner to ask for it or say the note is wrong.')
     return { removed: this.notes.remove(state.requester.id, key) }
   }
 

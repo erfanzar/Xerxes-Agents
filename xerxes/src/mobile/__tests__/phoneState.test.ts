@@ -150,7 +150,7 @@ describe('presence', () => {
 })
 
 describe('reconnects and retries', () => {
-  it('re-reads the XERXES thread after a reconnect: missed replies land and working clears (S2/XT-1)', async () => {
+  it('re-reads the Xerxes thread after a reconnect: missed replies land and working clears (S2/XT-1)', async () => {
     let opens = 0
     const h = await createLiveMobileHarness(hub => {
       hub.handlers.set('supervisor.thread.open', () => (++opens === 1
@@ -173,7 +173,7 @@ describe('reconnects and retries', () => {
   })
 })
 
-describe('XERXES chat', () => {
+describe('Xerxes chat', () => {
   it('a retry after an uncertain failure reuses the message id and starts no second turn (S11/XT-6)', async () => {
     let calls = 0
     const h = await createLiveMobileHarness(hub => {

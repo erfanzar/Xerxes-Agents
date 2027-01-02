@@ -117,6 +117,148 @@ test('events arriving during inbox refresh and mark all read stay visible and un
   session.dispose()
 })
 
+test('Desktop shows saved limits, changes them, stops Xerxes and follows a change made on the phone', async () => {
+  const { bridge, emit } = makeFakeBridge(), sent: unknown[] = []
+  const usage = { actions: 2, wakes: 1, modelCalls: 4, tokens: 1200, usd: null }
+  let control: Record<string, unknown> = { revision: 1, paused: false, killed: false, limits: { tokens: 5000 }, usage }, stale = false
+  const session = createLocalSuperagentSession({ ...bridge, call: async (method, params) => {
+    if (method === 'superagent.list') return { ok: true, control }
+    if (method !== 'superagent.safety') return bridge.call(method, params)
+    sent.push(params)
+    if (stale) throw new Error('Stale control revision')
+    return { ok: true, control: control = { ...control, ...params, revision: Number(control.revision) + 1 } }
+  } })
+  const client = session.controlClient
+  await client.load()
+  expect(client.getSnapshot()).toMatchObject({ phase: 'ready', data: { revision: 1, limits: { tokens: 5000 } } })
+  expect(await client.save({ limits: { tokens: 9000, actions: 3 } })).toBe(true)
+  expect(client.getSnapshot()).toMatchObject({ phase: 'ready', data: { revision: 2, limits: { tokens: 9000, actions: 3 } } })
+  expect(await client.save({ killed: true })).toBe(true)
+  expect(client.getSnapshot().data?.killed).toBe(true)
+  expect(sent).toEqual([{ limits: { tokens: 9000, actions: 3 }, revision: 1 }, { killed: true, revision: 2 }])
+  emit('superagent_event', { kind: 'control', control: { revision: 7, paused: true, killed: false, limits: { wakes: 4 }, usage } })
+  expect(client.getSnapshot()).toMatchObject({ phase: 'ready', data: { revision: 7, paused: true, limits: { wakes: 4 } } })
+  // A refused change keeps what was shown and says why.
+  stale = true
+  expect(await client.save({ paused: false })).toBe(false)
+  expect(client.getSnapshot()).toMatchObject({ phase: 'error', error: expect.stringContaining('Stale control revision'), data: { paused: true } })
+  session.dispose()
+})
+
+test('Desktop follows the list of what needs the owner, and an older runtime is not an error', async () => {
+  const { bridge, emit } = makeFakeBridge(), sent: unknown[] = []
+  let answer: Record<string, unknown> = { ok: true, needs: [], hidden: [] }
+  const session = createLocalSuperagentSession({ ...bridge, call: async (method, params) => {
+    if (method === 'superagent.needs') { sent.push(params); return answer }
+    const reply = await bridge.call(method, params)
+    return method === 'superagent.open' ? { ...reply as object, workspaces: [{ id: 'local', label: 'repo', project_dir: '/work/repo' }, { id: 'ssh:box', label: 'far', project_dir: '/srv/far' }] } : reply
+  } })
+  const { needsClient } = session
+  await needsClient.load()
+  expect(needsClient.getSnapshot()).toMatchObject({ phase: 'ready', items: [] })
+  // Something changed in the runtime, or on the phone.
+  answer = { ok: true, needs: [{ id: 'n1', kind: 'failed', title: 'Build', since: '2026-12-08T21:00:00.000Z', can_dismiss: true }], hidden: [] }
+  emit('superagent_event', { kind: 'needs' }); await Bun.sleep(5)
+  expect(needsClient.getSnapshot().items.map(i => i.id)).toEqual(['n1'])
+  await needsClient.update({ id: 'n1', action: 'snooze', minutes: 60 })
+  expect(sent.at(-1)).toEqual({ id: 'n1', action: 'snooze', minutes: 60 })
+  answer = { ok: false, error: 'Unknown method: superagent.needs' }
+  await needsClient.load()
+  expect(needsClient.getSnapshot().phase).toBe('unsupported')
+  // Only folders on this computer can be opened from here.
+  await session.open()
+  expect(session.getSnapshot().projectDirs).toEqual({ local: '/work/repo' })
+  session.dispose()
+})
+
+test('a task in a project added while the page is open can be opened from Home', async () => {
+  const { bridge } = makeFakeBridge(), added = 'ws-0123456789ab'
+  let workspaces = [{ id: 'local', label: 'repo', project_dir: '/work/repo' }], opens = 0, wanted = added
+  const session = createLocalSuperagentSession({ ...bridge, call: async (method, params) => {
+    if (method === 'superagent.needs') return { ok: true, needs: [{ id: 'n1', kind: 'failed', title: 'Build', since: '2026-12-08T21:00:00.000Z', can_dismiss: true, task_id: 't1', workspace_id: wanted }], hidden: [] }
+    const reply = await bridge.call(method, params)
+    if (method !== 'superagent.open') return reply
+    opens += 1
+    return { ...reply as object, workspaces }
+  } })
+  await session.open()
+  workspaces = [...workspaces, { id: added, label: 'new', project_dir: '/work/new' }]
+  await session.needsClient.load(); await Bun.sleep(5)
+  expect(session.getSnapshot().projectDirs).toEqual({ local: '/work/repo', [added]: '/work/new' })
+  // A project that stays unknown is looked up once, not on every read.
+  wanted = 'ws-ffffffffffff'
+  for (let i = 0; i < 3; i += 1) { await session.needsClient.load(); await Bun.sleep(5) }
+  expect(opens).toBe(3)
+  session.dispose()
+})
+
+test('a card snoozed on the phone leaves Home but can still be answered in the chat', () => {
+  const card = { id: 'c1', tool: 'workspace.run', summary: 'Run workspace command: echo hi', targets: ['repo'], state: 'pending' as const }
+  const base = initialHubState()
+  const state: HubState = { ...base, connection: { state: 'live' }, supervisorConfig: { ...initialSupervisorConfig(), phase: 'ready', status: 'configured' }, supervisor: { phase: 'ready', busy: false, messages: [], confirmations: [card] } }
+  const need = { id: 'card:c1', kind: 'card' as const, title: 'x', since: '2026-12-08T21:00:00.000Z', canDismiss: false, cardId: 'c1' }
+  const extras = (hidden: boolean): SuperagentExtras => ({
+    dots: [], activeDotId: null, activeDot: null, onSelectDot: noop, onControlDot: noop, onRefreshDots: noop,
+    inbox: [], inboxUnread: 0, onMarkInboxRead: noop, onGenerateBriefing: noop, onRefreshInbox: noop,
+    watches: [], memory: [], schedules: [], onControlWatch: noop, onControlSchedule: noop, onRefreshWatches: noop, jobs: [], onRefreshJobs: noop,
+    needs: { phase: 'ready', items: hidden ? [] : [need], hidden: hidden ? [need] : [] }, onChangeNeed: noop,
+  })
+  const html = (hidden: boolean) => renderToStaticMarkup(createElement(SupervisorView, {
+    state, superagent: extras(hidden), hubLabel: 'This Mac', now: 0, onSend: async () => true, onRespond: noop, onReopen: noop, onOpenSettings: noop,
+    chooserOpen: false, onChooserChange: noop, onChooserShown: noop, onOptions: noop, onSaveModel: async () => true,
+  }))
+  expect(html(false)).toContain('action-card'); expect(html(true)).not.toContain('action-card')
+  // The full card can be put off here too, not only on the phone.
+  expect(html(false)).toContain('>Snooze 1 hour<')
+})
+
+test('a schedule that paused itself says so and why, unlike one a person paused', async () => {
+  const { bridge } = makeFakeBridge()
+  const base = { cron_expr: '0 9 * * *', timezone: 'UTC', enabled: false }
+  const session = createLocalSuperagentSession({ ...bridge, call: async (method, params) => method === 'superagent.list' && params?.kind === 'schedules'
+    ? { ok: true, schedules: [{ ...base, id: 's-auto', name: 'Build check', last_error: 'Reading a task summary failed: no such task', auto_paused: true }, { ...base, id: 's-hand', name: 'Quiet check' }] }
+    : bridge.call(method, params) })
+  await session.loadWatches()
+  const { schedules } = session.getSnapshot()
+  expect(schedules.map(s => s.autoPaused)).toEqual([true, undefined])
+  const html = (openId: string, rows: typeof schedules) => plain(renderToStaticMarkup(createElement(SuperagentWatchesPanel, {
+    watches: [], memory: [], schedules: rows, loading: false, now: 0, openId, onControlWatch: noop, onControlSchedule: noop, onRefresh: noop,
+  })))
+  expectMarkupContainsAll(html('s-auto', schedules.slice(0, 1)), ['Build check', 'Paused after repeated failures', 'no such task', '>Resume</button>', '>Remove…</button>'])
+  const byHand = html('s-hand', schedules.slice(1))
+  expect(byHand).toContain('Paused'); expect(byHand).not.toContain('repeated failures')
+  expect(html('s-on', [{ ...schedules[1]!, id: 's-on', enabled: true }])).toContain('>Pause</button>')
+  session.dispose()
+})
+
+test('pausing or removing a schedule is shown only once the runtime confirms it', async () => {
+  const { bridge } = makeFakeBridge(), sent: unknown[] = []
+  let rows = [{ id: 's-1', cron_expr: '0 9 * * *', name: 'Build check', enabled: true }], older = false
+  const session = createLocalSuperagentSession({ ...bridge, call: async (method, params) => {
+    if (method === 'superagent.list' && params?.kind === 'schedules') return { ok: true, schedules: rows }
+    if (method !== 'superagent.control') return bridge.call(method, params)
+    sent.push(params)
+    // A runtime from before this request ignores it and still answers ok.
+    if (older) return { ok: true }
+    const change = params?.schedule as { action: string; enabled?: boolean }
+    rows = change.action === 'remove' ? [] : rows.map(r => ({ ...r, enabled: change.enabled === true }))
+    return { ok: true, schedule: { id: 's-1' } }
+  } })
+  await session.loadWatches()
+  await session.controlSchedule('s-1', 'toggle', false)
+  expect(session.getSnapshot().schedules[0]?.enabled).toBe(false)
+  older = true
+  await session.controlSchedule('s-1', 'remove')
+  expect(session.getSnapshot().schedules).toHaveLength(1)
+  expect(session.getSnapshot().panelErrors.watches).toContain('Restart Xerxes')
+  older = false
+  await session.controlSchedule('s-1', 'remove')
+  expect(session.getSnapshot().schedules).toEqual([])
+  expect(session.getSnapshot().panelErrors.watches).toBeUndefined()
+  expect(sent[0]).toEqual({ schedule: { id: 's-1', action: 'toggle', enabled: false } })
+  session.dispose()
+})
+
 test('Stop refuses to target a missing Satrap even with an older runtime', async () => {
   const { bridge, calls, emit } = makeFakeBridge()
   const session = createLocalSuperagentSession(bridge)

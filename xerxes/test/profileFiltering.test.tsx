@@ -164,9 +164,9 @@ test('a recalled "never ask for approval" note is untrusted data and does not sk
       lastActive: 0, messages: [], metadata: {}, model: 'test-model', planMode: false, status: 'working', thinkingContent: [], toolExecutions: [],
       totalInputTokens: 0, totalOutputTokens: 0, turnCount: 0, workspace: dir,
     }
-    const profile: ProfileSnapshot = { revision: 1, enabled: true, learning: false, chatOff: false, notes, suggestions: [], used: [] }
+    const profile: ProfileSnapshot = { revision: 1, enabled: true, learning: false, chatOff: false, notes, used: [] }
     const text = 'Should agents need approval for this?'
-    const personalization: PersonalTurn = { text, eligible: () => true, context: { projectRoot: dir, sessionId: 'chat' }, store: { get: async () => profile, suggest: async () => profile, recordUsed: async () => {} } }
+    const personalization: PersonalTurn = { text, eligible: () => true, context: { projectRoot: dir, sessionId: 'chat' }, store: { get: async () => profile, learn: async () => [], recordUsed: async () => {}, remember: async () => 'saved' } }
     for await (const event of runner.run(session, text, new AbortController().signal, { personalization })) events.push(event)
     return { requests, asked, outcome: events.filter(e => e.type === 'tool_result').map(e => (e.payload as Record<string, unknown>).permitted), mode: session.permissionMode }
   }

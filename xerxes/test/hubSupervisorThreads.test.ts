@@ -54,7 +54,7 @@ describe('supervisor service', () => {
       databasePath: join(dir, 'hub.sqlite'), identity, overlay: new SupervisorGrantOverlay(),
       execute: async (_c, params) => ({ ok: true, command_id: String(params.command_id), state: 'accepted', result: {} }),
       workspaces: { list: () => [{ id: 'w1', label: 'One' }], projection: () => projection, health: () => ({ state: 'online', degraded: false, instanceId: 'i1' }) },
-      backend: { call: async () => ({ state: 'accepted', result: { ok: true } }) }, model: scripted.model, persona: 'You are XERXES.',
+      backend: { call: async () => ({ state: 'accepted', result: { ok: true } }) }, model: scripted.model, persona: 'You are Xerxes.',
     })
     supervisor.attachSink({ send: (to, type) => { sent.push({ to, type }) } })
     const ctx = (who: string, grants = identity.grantsFor(who)) => ({ context: identity.context(who), grants })

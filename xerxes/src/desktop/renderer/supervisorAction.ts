@@ -22,8 +22,8 @@ export function supervisorAction(item: SupervisorConfirmation) {
   const script = preview ? preview.kind === 'script' : item.summary.startsWith('Run workspace script')
   const [title, label] = run ? (script ? ['Run workspace script', 'Script'] as const : ['Run workspace command', 'Command'] as const)
     : LABELS.get(item.tool) ?? ['Allow this action', item.tool]
-  const detail = preview?.text ?? (run ? item.summary.replace(/^Run workspace (script|command): /, '')
+  const detail = preview?.text ?? item.detail ?? (run ? item.summary.replace(/^Run workspace (script|command): /, '')
     : item.tool === 'task.start' ? item.summary.replace(/^Start a new task: /, '') : item.summary)
   const status = item.state === 'confirmed' ? item.auto ? 'sent automatically' : 'approved' : isOpenCard(item) ? 'in progress' : item.state
-  return { title, label, status, detail, run, script, shortened: !preview && /…$/.test(item.summary) }
+  return { title, label, status, detail, run, script, shortened: !preview && item.detail === undefined && /…$/.test(item.summary) }
 }

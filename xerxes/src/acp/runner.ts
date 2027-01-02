@@ -18,6 +18,7 @@ import { localDay } from '../runtime/leanPrompt.js'
 import { renderFindings } from '../runtime/resultChecks.js'
 import type { RunSafety } from '../runtime/runSafety.js'
 import { withActiveSession } from '../runtime/sessionContext.js'
+import { withSavedImages } from '../runtime/sessionScratch.js'
 import { createAgentState, type AgentState, type PermissionRequest } from '../streaming/events.js'
 import { runTurn } from '../streaming/loop.js'
 import { DEFAULT_PERMISSION_MODE, type PermissionBroker, type PermissionDecision, type PermissionMode, type ToolPolicy } from '../streaming/permissions.js'
@@ -38,6 +39,8 @@ export interface AcpAgentRunnerOptions {
   readonly modelListProvider?: () => readonly AcpModelInfo[]; readonly policy?: ToolPolicy
   readonly recoverEngineFor?: (model: string) => RecoverEngine | undefined; readonly replyBudgetFor?: (model: string) => ReplyBudget | null
   readonly runSafetyFor?: (sessionId: string, cwd: string) => Promise<RunSafety | undefined>
+  /** The session's private folder for temporary files and saved images. */
+  readonly scratchFor?: (sessionId: string) => string | undefined
   readonly subagentCoordinator?: SubagentTurnCoordinator; readonly systemPrompt?: string; readonly temperature?: number
   readonly toolExecutor?: ToolExecutor; readonly tools?: readonly ToolDefinition[]; readonly topK?: number; readonly topP?: number; readonly minP?: number
 }
@@ -129,7 +132,8 @@ export class AcpAgentRunner {
         if (lines.length) cascadeReports.push(`\n\n${lines.join('\n')}\n\n`)
       }
       const git = opts.gitInfoForCwd && !hasSessionStart(state.messages) ? await opts.gitInfoForCwd(session.cwd).catch(() => '') : ''
-      const userMessage = opts.gitInfoForCwd ? withSessionStart(request.text, state.messages, localDay(new Date()), git) : request.text
+      const scratch = opts.scratchFor?.(session.sessionId)
+      const userMessage = opts.gitInfoForCwd ? withSessionStart(request.text, state.messages, localDay(new Date()), git, scratch) : request.text
       const turnReq: Parameters<typeof runTurn>[0] = {
         model, state, userMessage, ...(userMessage === request.text ? {} : { userDisplayText: request.text }), sessionId: session.sessionId, permissionMode,
         ...(opts.agentId ? { agentId: opts.agentId } : {}), ...(opts.maxTokens !== undefined ? { maxTokens: opts.maxTokens } : {}),
@@ -139,6 +143,7 @@ export class AcpAgentRunner {
       }
       const turnDeps: Parameters<typeof runTurn>[1] = {
         llm: opts.llm, permissionBroker,
+        ...(scratch ? { persistToolResult: (_name: string, content: string) => withSavedImages(content, scratch) } : {}),
         ...(subagentCohort ? {
           awaitAgentEvents: async sig => {
             pendingAgentEventSnapshots = await subagentCohort.waitForResults(sig)

@@ -56,7 +56,7 @@ import { inheritedSelectionValidator, profileInventoryHost, profileSelectionVali
 import { resolveReplyBudget } from '../runtime/replyBudget.js'
 import { parseChecksConfig, renderFindings } from '../runtime/resultChecks.js'
 import { RunSafetyRegistry, type RunSafety } from '../runtime/runSafety.js'
-import { getActiveSession } from '../runtime/sessionContext.js'
+import { getActiveSession, withActiveSession } from '../runtime/sessionContext.js'
 import { nativeSubagentWorktrees } from '../runtime/subagentWorktrees.js'
 import { deriveDataTrust, parseDataBoundaryConfig } from '../security/dataBoundary.js'
 import { createAgentState } from '../streaming/events.js'
@@ -66,7 +66,8 @@ import { MacOSComputerUseHost } from '../tools/computerUse/host.js'
 import { registerCreatorForgeTool } from '../tools/creatorForge.js'
 import { extraToolOptions, parseExtraTools, registerClaudeAgentTools, registerClaudeSkillTool, registerClaudeWorkflowTools, registerCoreTools } from '../tools/index.js'
 import { addLspToolToBuiltinAgents, registerConfiguredLspTool } from '../tools/lspTools.js'
-import { addMcpToolsToBuiltinAgents, registerMcpTools } from '../tools/mcpTools.js'
+import { addMcpToolsToBuiltinAgents, registerMcpReconnectTool, registerMcpTools } from '../tools/mcpTools.js'
+import { activeScratch, removeScratch, sessionScratch, withSavedImages } from '../runtime/sessionScratch.js'
 import { createMemoryToolContextResolver, type MemoryToolContextResolver } from '../tools/memoryToolContext.js'
 import { addModelInventoryToBuiltinAgents } from '../tools/modelInventoryTools.js'
 import { registerSwarmTools } from '../tools/swarmTools.js'
@@ -212,7 +213,7 @@ const oneShotPermissionBroker = (): PermissionBroker => ({
 async function oneShotRunSafety(mode: PermissionMode, sessionId: string, workspaceRoot: string): Promise<RunSafety | undefined> {
   if (mode !== 'auto' && !localOnlyActive()) return undefined
   try {
-    const runSafety = await new RunSafetyRegistry().forSession(sessionId, workspaceRoot)
+    const runSafety = await new RunSafetyRegistry(undefined, id => sessionScratch(xerxesHome(), id)).forSession(sessionId, workspaceRoot)
     if (runSafety.sandboxUnavailable) process.stderr.write(`Commands are refused in this run: ${runSafety.sandboxUnavailable}.\n`)
     return runSafety
   } catch (error) {
@@ -241,6 +242,7 @@ async function createHeadlessWorkspace(input: {
   try {
     await startConfiguredMcpServers(mcpManager, mcpHostOptions(workspaceRoot))
     const tools = new ToolRegistry(input.deferredToolLoading === true ? { deferredToolLoading: true } : {}), mcpTools = registerMcpTools(tools, mcpManager)
+    mcpTools.push(...registerMcpReconnectTool(tools, mcpManager))
     registerConfiguredLspTool(tools, lspManager, () => getActiveSession<{ cwd: string }>()?.cwd ?? workspaceRoot)
     const skillRegistry = new SkillRegistry({ workspaceTrust: trustedHashWorkspaceSkills() })
     await skillRegistry.refresh(...defaultSkillDiscoveryRoots({ cwd: workspaceRoot }))
@@ -249,7 +251,7 @@ async function createHeadlessWorkspace(input: {
     const settingsStore = new AgentSettingsStore(join(xerxesHome(), 'daemon', 'agent-settings.sqlite'))
     registerCoreTools(tools, {
       ...extraToolOptions(extraTools), modelInventory: profileInventoryHost(profileStore, settingsStore),
-      workspaceRoot, activeWorkspaceRoot: () => getActiveSession<{ cwd: string }>()?.cwd,
+      workspaceRoot, activeWorkspaceRoot: () => getActiveSession<{ cwd: string }>()?.cwd, scratchRoot: activeScratch(xerxesHome()),
       ...(localOnlyActive() ? { includeWebTools: false } : { generateImageTool: generateImageToolOptions(workspaceRoot) }),
       ...(computerUseTool === undefined ? {} : { computerUseTool }),
       agentMemoryTools: { memory: agentMemory, resolveSelfMemory: ctx => getAgentSelfMemory(ctx.agentId ?? 'default', typeof ctx.metadata.project_root === 'string' ? ctx.metadata.project_root : workspaceRoot) },
@@ -279,6 +281,7 @@ async function createHeadlessWorkspace(input: {
       hookRunnerFor: hooksForWorkspace,
       ...(connection.reasoningEffort ? { reasoningEffort: connection.reasoningEffort } : {}),
       skillRegistry, promptProfileFor: m => parsePromptProfileConfig(config.runtime, process.env, undefined, childPromptRoute(profileStore, m)),
+      scratchFor: id => sessionScratch(xerxesHome(), id),
       worktreeForWorkspace: nativeSubagentWorktrees, resolveProviderProfile: agentProviderResolver(profileStore), resolveProviderRoute: agentProviderRouteResolver(profileStore),
       inheritedProviderRoute: providerRouteIdentity(connection.model, connection), validateProviderSelection: profileSelectionValidator(profileStore), validateInheritedSelection: inheritedSelectionValidator(connection),
       agentDefinitions: definitions, contextLimit: c => resolvedProfileContextLimit(profileStore.active(), c), cwd: workspaceRoot, eventBus: new DaemonSubagentEventBus(),
@@ -342,9 +345,9 @@ export async function runAcp(args: readonly string[]): Promise<void> {
     const acpSurface = ws.lean ? leanToolSurface(agentTools) : undefined
     const selectedTools = acpSurface ? acpSurface.tools : agentTools
     const systemPrompt = await ws.buildPrompt(selectedTools, acpSurface ? { loadableToolNames: acpSurface.loadableNames } : {})
-    const acpRunSafety = new RunSafetyRegistry()
+    const acpRunSafety = new RunSafetyRegistry(undefined, id => sessionScratch(xerxesHome(), id))
     const runner = new AcpAgentRunner({
-      runSafetyFor: (sid, cwd) => acpRunSafety.forSession(sid, cwd),
+      runSafetyFor: (sid, cwd) => acpRunSafety.forSession(sid, cwd), scratchFor: sid => sessionScratch(xerxesHome(), sid),
       recoverEngineFor: c => systemEngineRecoveryFor(config.runtime, process.env)({ baseUrl: ws.connection.baseUrl, model: c }),
       replyBudgetFor: c => resolveReplyBudget(config.runtime, c),
       cascadeFor: (sessionId, cwd) => ({
@@ -441,7 +444,7 @@ async function runOneShot(
     const selectedTools = surfaceFor([])
     const leanStart = ws.lean ? leanSurfaceFor([]) : undefined
     let roundToolNames: readonly string[] = selectedTools.map(t => t.function.name)
-    const runSafety = await oneShotRunSafety(ws.permissionMode, 'oneshot', workspaceRoot)
+    const runSafety = await oneShotRunSafety(ws.permissionMode, sessionId, workspaceRoot)
     // Full promotes the registered schema in provider tools, never in the stable bootstrap text.
     const gitInfo = ws.lean ? '' : await collectGitInfo(resolve(workspaceRoot))
     const basePrompt = await ws.buildPrompt(directRead ? surfaceFor([], []) : selectedTools, {
@@ -485,10 +488,11 @@ async function runOneShot(
     const hookRunner = ws.hooksForWorkspace(workspaceRoot)
     hookRunner.startSession(sessionId, { cwd: workspaceRoot, resumed: false })
     try {
-      for await (const event of runCascadingTurn(
+      const scratch = sessionScratch(xerxesHome(), sessionId)
+      for await (const event of withActiveSession({ id: sessionId, cwd: workspaceRoot }, runCascadingTurn(
         {
           model: ws.model, state, userDisplayText: prompt, permissionMode: ws.permissionMode, sessionId,
-          userMessage: withSessionStart(prompt, state.messages, localDay(new Date()), boundedGitContext(gitInfo)),
+          userMessage: withSessionStart(prompt, state.messages, localDay(new Date()), boundedGitContext(gitInfo), scratch),
           ...(headless && Number.isFinite(headless.maxRounds) ? { maxToolTurns: headless.maxRounds, toolBudgetWrapUp: true } : {}),
           ...(headless ? { verifyOnStop: true } : {}),
           ...(ws.agent?.name ? { agentId: ws.agent.name } : {}), ...(systemPrompt ? { systemPrompt } : {}),
@@ -499,6 +503,7 @@ async function runOneShot(
           awaitAgentEvents: async sig => { pendingSnapshots = await subagentCohort.waitForResults(sig); return formatSubagentResults(pendingSnapshots) },
           acknowledgeAgentEvents: () => { if (pendingSnapshots.length) { ws.subagentHost.turnCoordinator.consume(pendingSnapshots); pendingSnapshots = [] } },
           llm: ws.llm, hookRunner, maxNetworkRetries: ws.maxNetworkRetries,
+          persistToolResult: (_name, content) => withSavedImages(content, scratch),
           permissionBroker: oneShotPermissionBroker(), ...(runSafety ? { runSafety } : {}), ...(recoverEngine ? { recoverEngine } : {}),
           toolExecutor: dynamicSurface ? withVisibleToolNames(feedback ? feedback.wrap(ws.tools) : ws.tools, () => roundToolNames, ws.lean) : feedback ? feedback.wrap(ws.tools) : ws.tools,
           ...(dynamicSurface ? {
@@ -525,7 +530,7 @@ async function runOneShot(
           },
         },
         interrupt.signal,
-      )) {
+      ))) {
         if (recorder && (event.type === 'tool_end' || event.type === 'turn_done')) recorder.schedule(state)
         if (headless) {
           headless.sink.event(event)
@@ -548,7 +553,10 @@ async function runOneShot(
     } finally {
       process.off('SIGINT', onSigint); subagentCohort.close(); await runSafety?.dispose()
       try { if (recorder) try { await recorder.flush(state) } catch (e) { console.error(`Could not save session ${sessionId}: ${errorMessage(e)}`) } }
-      finally { oneShotSwarmRegistration.dispose(); await oneShotSwarmHost.close() }
+      finally {
+        oneShotSwarmRegistration.dispose(); await oneShotSwarmHost.close()
+        if (!saveRun) await removeScratch(xerxesHome(), sessionId).catch((e: unknown) => console.error(`Could not delete the scratch folder: ${errorMessage(e)}`))
+      }
     }
     if (interrupt.signal.aborted) { if (recorder) process.stderr.write(`interrupted; resume with: xerxes --resume ${sessionId} "<prompt>"\n`); process.exitCode = 130 }
     const diag = await feedback?.report()

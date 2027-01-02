@@ -152,7 +152,7 @@ const mapLocalConfirmation = (raw: { readonly id: string; readonly tool: string;
 function latestTurnEndMs(messages: readonly SupervisorMessage[]): number {
   let latest = 0
   for (const m of messages) {
-    if (m.role === 'xerxes' || (m.role === 'system' && m.text.startsWith('XERXES stopped'))) {
+    if (m.role === 'xerxes' || (m.role === 'system' && /^xerxes stopped/i.test(m.text))) {
       const t = Date.parse(m.at)
       if (Number.isFinite(t) && t > latest) latest = t
     }
@@ -838,7 +838,7 @@ export function detectLocalMachineId(machines: readonly MachineView[], workspace
   return undefined
 }
 
-const MODEL_FAILURE_RE = /could not reach its model|not logged in|model.*(?:failed|error|unreachable|offline)|XERXES stopped:.*(?:model|auth|login|unreachable|offline)/i
+const MODEL_FAILURE_RE = /could not reach its model|not logged in|model.*(?:failed|error|unreachable|offline)|Xerxes stopped:.*(?:model|auth|login|unreachable|offline)/i
 
 export function hasSupervisorModelFailure(view: SuperagentView): boolean {
   const sup = view.hub.supervisor
@@ -850,8 +850,8 @@ export function hasSupervisorModelFailure(view: SuperagentView): boolean {
 export interface SuperagentSlashSpec { readonly name: string; readonly usage: string; readonly description: string }
 
 export const SUPERAGENT_SLASH_COMMANDS: readonly SuperagentSlashSpec[] = [
-  { name: 'model', usage: '/model [filter]', description: 'pick XERXES provider profile and model' },
-  { name: 'effort', usage: '/effort [level|default]', description: 'set or pick XERXES thinking effort' },
+  { name: 'model', usage: '/model [filter]', description: 'pick Xerxes provider profile and model' },
+  { name: 'effort', usage: '/effort [level|default]', description: 'set or pick Xerxes thinking effort' },
   { name: 'reasoning', usage: '/reasoning [level|default]', description: 'alias for /effort' },
   { name: 'agents', usage: '/agents', description: 'switch to persistent child Agents (Dots) tab' },
   { name: 'dots', usage: '/dots', description: 'alias for /agents' },
@@ -862,7 +862,7 @@ export const SUPERAGENT_SLASH_COMMANDS: readonly SuperagentSlashSpec[] = [
   { name: 'local', usage: '/local', description: 'run Superagent locally on this machine' },
   { name: 'hub', usage: '/hub', description: 'connect Superagent to your remote Hub' },
   { name: 'autopilot', usage: '/autopilot [on|off|observe|status] [ws|*]', description: 'inspect or toggle Autopilot across workspaces' },
-  { name: 'safety', usage: '/safety [pause|resume|status]', description: 'inspect limits/usage or pause/resume XERXES' },
+  { name: 'safety', usage: '/safety [pause|resume|status]', description: 'inspect limits/usage or pause/resume Xerxes' },
   { name: 'chat', usage: '/chat', description: 'switch to Chat tab' },
   { name: 'jobs', usage: '/jobs', description: 'switch to Jobs tab' },
   { name: 'memory', usage: '/memory', description: 'switch to Memory & Watches tab' },
@@ -917,12 +917,12 @@ export async function runSuperagentSlashCommand(rawInput: string): Promise<boole
   if (cmd === 'model') { setSuperagentPane('chat'); setSuperagentNotice(undefined); setSuperagentPicker('model', rest); void loadSuperagentConfig(); return true }
   if (cmd === 'effort' || cmd === 'reasoning') {
     const saved = $superagent.get().hub.supervisorConfig.config
-    if (!saved) { setSuperagentPane('chat'); setSuperagentNotice("Choose XERXES's model first with /model."); setSuperagentPicker('model'); void loadSuperagentConfig(); return true }
+    if (!saved) { setSuperagentPane('chat'); setSuperagentNotice("Choose Xerxes's model first with /model."); setSuperagentPicker('model'); void loadSuperagentConfig(); return true }
     if (!rest) { setSuperagentPane('chat'); setSuperagentNotice(undefined); setSuperagentPicker('effort'); return true }
     const l = rest.toLowerCase(), effort = l === 'default' || l === 'none' || l === 'off' ? null : rest
     const ok = await saveSuperagentConfig({ machineId: saved.machineId, profile: saved.profile, model: saved.model, effort })
     const err = $superagent.get().hub.supervisorConfig.saveError
-    setSuperagentNotice(ok ? `XERXES thinking effort set to ${effort ?? 'default'}.` : err ? `Could not set effort: ${err}` : 'Could not update XERXES effort.')
+    setSuperagentNotice(ok ? `Xerxes thinking effort set to ${effort ?? 'default'}.` : err ? `Could not set effort: ${err}` : 'Could not update Xerxes effort.')
     return true
   }
   if (cmd === 'autopilot') {
@@ -950,7 +950,7 @@ export async function runSuperagentSlashCommand(rawInput: string): Promise<boole
     if (sub === 'status' || sub === '') { await loadSuperagentControl(); setSuperagentNotice(summarizeSafety($superagent.get())); return true }
     if (sub === 'pause' || sub === 'resume' || sub === 'unpause') {
       const pause = sub === 'pause', ok = await toggleSuperagentPause(pause)
-      setSuperagentNotice(ok ? (pause ? 'XERXES paused. Type /safety resume to continue.' : 'XERXES resumed.') : ($superagent.get().control?.error ?? `Could not ${pause ? 'pause' : 'resume'} XERXES.`))
+      setSuperagentNotice(ok ? (pause ? 'Xerxes paused. Type /safety resume to continue.' : 'Xerxes resumed.') : ($superagent.get().control?.error ?? `Could not ${pause ? 'pause' : 'resume'} Xerxes.`))
       return true
     }
     setSuperagentNotice(sub === 'kill' ? 'Kill requires explicit owner confirmation in Hub/Desktop safety controls; use /safety pause here.' : 'Usage: /safety [pause|resume|status]')

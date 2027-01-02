@@ -201,6 +201,11 @@ export class SupervisorThreads {
     return this.get(id)!
   }
 
+  /** Everyone who has a private conversation here. */
+  privateOwners(): string[] {
+    return this.db.query<{ id: string }, []>("SELECT DISTINCT owner_id AS id FROM hub_supervisor_threads WHERE kind = 'private' AND owner_id IS NOT NULL").all().map(r => r.id)
+  }
+
   access(threadId: string, principal: UserPrincipal): ThreadRecord {
     const thread = this.get(threadId)
     if (!thread) throw new HubProtocolError('not_found', 'no such thread')
@@ -289,6 +294,17 @@ export class SupervisorThreads {
     if (!row || row.thread_id !== threadId || row.role !== 'user' || row.author_id !== requesterId) return undefined
     const message = toMessage(row)
     return visibleTo(message, requesterId) ? message : undefined
+  }
+
+  /** The newest message in any thread. Unlike a time, this only ever grows. */
+  latestMessageSeq(): number {
+    return this.db.query<{ seq: number | null }, []>('SELECT MAX(seq) AS seq FROM hub_supervisor_messages').get()?.seq ?? 0
+  }
+
+  /** The newest message this person wrote from a matching device, in any thread. 0 when there is none. */
+  lastMessageFrom(authorId: string, device: (id: string) => boolean): number {
+    const rows = this.db.query<{ device: string; seq: number }, [string]>("SELECT device_id AS device, MAX(seq) AS seq FROM hub_supervisor_messages WHERE role = 'user' AND author_id = ? AND device_id IS NOT NULL GROUP BY device_id").all(authorId)
+    return Math.max(0, ...rows.filter(r => device(r.device)).map(r => r.seq))
   }
 
   recordStep(threadId: string, step: SupervisorStepRecord, audience: readonly string[]): void {

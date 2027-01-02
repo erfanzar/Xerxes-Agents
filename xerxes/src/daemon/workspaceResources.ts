@@ -3,7 +3,8 @@
 
 import type { AgentPresetRoster } from '../agents/presets.js'
 import type { SkillRegistry } from '../extensions/skills.js'
-import type { MCPManager } from '../mcp/manager.js'
+import type { MCPClientFactory, MCPManager } from '../mcp/manager.js'
+import type { SharedMcpClients } from '../mcp/sharedClients.js'
 import { resolveProjectDirectory as resolve } from './paths.js'
 
 export interface WorkspaceResources { readonly skillRegistry: SkillRegistry; readonly mcpManager: MCPManager; readonly agentPresetRoster: AgentPresetRoster }
@@ -16,8 +17,9 @@ export class DaemonWorkspaces {
   private readonly managers = new Set<MCPManager>()
   get mcpManagers(): ReadonlySet<MCPManager> { return this.managers }
   private closed = false
+  private mcpClients: SharedMcpClients | undefined
 
-  constructor(private readonly options: { readonly beforeOpen?: (cwd: string) => Promise<void>; readonly home: string; readonly allowWorkspace: boolean; readonly report: (message: string) => void }) {}
+  constructor(private readonly options: { readonly beforeOpen?: (cwd: string) => Promise<void>; readonly mcpClientFactory?: MCPClientFactory; readonly home: string; readonly allowWorkspace: boolean; readonly report: (message: string) => void }) {}
 
   peek(cwd: string): WorkspaceResources | undefined { return this.ready.get(resolve(cwd)) }
 
@@ -33,10 +35,11 @@ export class DaemonWorkspaces {
 
   private async load(root: string): Promise<WorkspaceResources> {
     await this.options.beforeOpen?.(root)
-    const [{ AgentPresetRoster }, { SkillRegistry, defaultSkillDiscoveryRoots, trustedHashWorkspaceSkills }, { MCPManager }, { startConfiguredMcpServers }] = await Promise.all([
-      import('../agents/presets.js'), import('../extensions/skills.js'), import('../mcp/manager.js'), import('../mcp/configured.js'),
+    const [{ AgentPresetRoster }, { SkillRegistry, defaultSkillDiscoveryRoots, trustedHashWorkspaceSkills }, { MCPManager }, { startConfiguredMcpServers }, { SharedMcpClients }] = await Promise.all([
+      import('../agents/presets.js'), import('../extensions/skills.js'), import('../mcp/manager.js'), import('../mcp/configured.js'), import('../mcp/sharedClients.js'),
     ])
-    const res: WorkspaceResources = { skillRegistry: new SkillRegistry({ workspaceTrust: trustedHashWorkspaceSkills() }), mcpManager: new MCPManager(), agentPresetRoster: new AgentPresetRoster({ projectDirectory: root }) }
+    this.mcpClients ??= new SharedMcpClients(this.options.mcpClientFactory)
+    const res: WorkspaceResources = { skillRegistry: new SkillRegistry({ workspaceTrust: trustedHashWorkspaceSkills() }), mcpManager: new MCPManager({ clientFactory: this.mcpClients.factory() }), agentPresetRoster: new AgentPresetRoster({ projectDirectory: root }) }
     try {
       await res.skillRegistry.refresh(...defaultSkillDiscoveryRoots({ cwd: root }))
       this.managers.add(res.mcpManager)

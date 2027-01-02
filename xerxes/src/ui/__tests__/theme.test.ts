@@ -33,7 +33,7 @@ describe('Nocturne palette', () => {
     expect(DARK_THEME.ds.hairline).toBe('#434c5c'); expect(NOCTURNE_DARK.hairline).toBe('#2c333f')
     expect(LIGHT_THEME.color.border).toBe('#aeb8c6'); expect(NOCTURNE_LIGHT.hairline).toBe('#c8d1dc')
     expect(LIGHT_THEME.color.userBandBg).toBe(NOCTURNE_LIGHT.workingCardBg)
-    expect(DARK_THEME.brand).toMatchObject({ name: 'XERXES', prompt: '>', welcome: 'Many agents, one terminal.' })
+    expect(DARK_THEME.brand).toMatchObject({ name: 'Xerxes', prompt: '>', welcome: 'Many agents, one terminal.' })
   })
 
   it('gives each of the six voices exactly one meaning', () => {
@@ -102,7 +102,7 @@ describe('fromSkin', () => {
   })
   it('falls back to defaults for missing roles', () => {
     const t = fromSkin({})
-    expect(t.color.primary).toBe(DARK_THEME.color.primary); expect(t.brand.name).toBe('XERXES')
+    expect(t.color.primary).toBe(DARK_THEME.color.primary); expect(t.brand.name).toBe('Xerxes')
   })
   it('keeps custom mark and hero skin payloads intact', () => {
     const t = fromSkin({}, {}, '[#ffffff]mark[/]', '[#ffffff]hero[/]')

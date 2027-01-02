@@ -2,12 +2,12 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
-import { PROFILE_CATEGORIES, PROFILE_SOURCE_LABELS as sources, PROFILE_TEXT_LIMIT, type ProfileDraft, type ProfileMutation, type ProfileNote, type ProfileSnapshot, type ProfileSuggestion } from '../../client/personalization.js'
+import { PROFILE_CATEGORIES, PROFILE_SOURCE_LABELS as sources, PROFILE_TEXT_LIMIT, type ProfileDraft, type ProfileMutation, type ProfileNote, type ProfileSnapshot } from '../../client/personalization.js'
 import { profileConflict, profileTextProblem, sameProfileText } from '../../client/personalizationRecall.js'
 import { SettingsSection, SettingsSwitchRow } from './panelPrimitives.js'
 import { getProfile, profileAvailable, profileKey, profileSettingsMode, scanProfileSources, updateProfile } from './profileClient.js'
 import { guardProfileNavigation } from './profileNavigation.js'
-import { PersonalizationImport, ProfileCategoryChoices, ProfileScopeChoices, profileCategoryLabels as categories } from './PersonalizationImport.js'
+import { PersonalizationImport, ProfileCategoryChoices, ProfileScopeChoices, UseNotesSwitch, profileCategoryLabels as categories } from './PersonalizationImport.js'
 import { SuperagentMemorySection } from './SuperagentMemorySection.js'
 import { store, type Snapshot } from './store.js'
 
@@ -15,10 +15,10 @@ const asDraft = ({ text, category, scope }: ProfileDraft): ProfileDraft => ({ te
 const emptyDraft: ProfileDraft = { text: '', category: 'preference', scope: 'project' }
 
 type View = { kind: 'overview' | 'export' | 'import' } | { kind: 'forget'; original: ProfileNote } |
-  { kind: 'edit'; original?: ProfileNote } | { kind: 'review'; original: ProfileSuggestion }
+  { kind: 'edit'; original?: ProfileNote }
 
 export function exportProfile(profile: ProfileSnapshot): string {
-  // Deliberately omit pending suggestions, chat state, paths and any future wire-only fields.
+  // Deliberately omit chat state, paths and any future wire-only fields.
   const notes = profile.notes.map(({ id, text, category, scope, source, createdAt, updatedAt }) => ({ id, text, category, scope, source, createdAt, updatedAt }))
   return JSON.stringify({ format: 'xerxes-profile-v1', notes }, null, 2)
 }
@@ -45,42 +45,29 @@ interface Actions {
   update: (mutation: ProfileMutation) => Promise<boolean>
 }
 
-function Suggestion({ item, profile, busy, open, update }: Actions & { item: ProfileSuggestion }): ReactElement {
-  const existing = profile.notes.find(n => n.id === item.replacesId) ?? profileConflict(item, profile.notes)
-  const duplicate = profile.notes.some(n => n.scope === item.scope && sameProfileText(n.text, item.text))
-  return <article className="profile-entry">
-    {existing && <Note note={existing} label="Saved" />}
-    <Note note={item} label={duplicate ? 'Already saved' : existing ? 'Suggested change' : 'Suggested'} />
-    <div className="profile-actions">
-      {!duplicate && <button type="button" className="btn" disabled={busy}
-        onClick={() => void update({ action: 'accept', id: item.id, note: asDraft(item), ...(existing ? { replaceId: existing.id } : {}) })}>{existing ? 'Replace' : 'Accept'}</button>}
-      <button type="button" className="btn" disabled={busy} onClick={() => open({ kind: 'review', original: item })}>Edit</button>
-      <button type="button" className="btn" disabled={busy} onClick={() => void update({ action: 'dismiss', id: item.id })}>Dismiss</button>
-    </div>
-  </article>
-}
-
-export function ProfileOverview(props: Actions & { cwd: string }): ReactElement {
-  const { profile, busy, open, update, cwd } = props
+export function ProfileOverview({ profile, busy, open, update, cwd }: Actions & { cwd: string }): ReactElement {
   const [filter, setFilter] = useState('')
   const [shown, setShown] = useState(200)
-  const { enabled, learning, notes, suggestions } = profile
+  const { enabled, notes } = profile
   const used = !cwd || !enabled || profile.chatOff ? [] : profile.used.flatMap(({ id, reason }) => {
     const note = notes.find(n => n.id === id)
     return note ? [{ note, reason }] : []
   })
+  const sentAll = used.length > 0 && used.length === notes.length
   const visible = notes.filter(n => `${n.text} ${categories[n.category]} ${sources[n.source]} ${n.scope}`.toLowerCase().includes(filter.trim().toLowerCase()))
   return <>
-    <SettingsSection title="Personal memory" description="Choose how saved notes and suggestions work in private Xerxes chats across projects">
+    <SettingsSection title="Personal memory" description="What Xerxes knows about you in private chats across projects">
       <div className="rowlist settings-group">
-        <SettingsSwitchRow title="Recall saved notes" description="Send relevant saved notes to the model with your message" checked={enabled} busy={busy}
-          onChange={next => void update({ action: 'configure', enabled: next, learning })} />
-        <SettingsSwitchRow title="Suggest new notes" description="Look for preferences on this Mac and suggest notes for your approval" checked={learning} busy={busy}
-          onChange={next => void update({ action: 'configure', enabled, learning: next })} />
+        <SettingsSwitchRow title="Remember things about me" description="Save lasting facts you type, such as your preferences, and send the useful ones to the model with your messages" checked={enabled} busy={busy}
+          onChange={next => void update({ action: 'configure', enabled: next, learning: next })} />
       </div>
-      <p className="profile-meta">Turning off recall keeps your saved notes without sending them. Xerxes keeps learning from your work either way, and you can still ask it to remember a workflow.</p>
+      <p className="profile-meta">You can change or forget any note below. Turning this off keeps your saved notes without sending them or adding new ones. Xerxes keeps learning from your work either way, and you can still ask it to remember a workflow.</p>
+      {!enabled && notes.length > 0 && <div className="profile-actions">
+        <p className="profile-meta" role="status">{notes.length === 1 ? 'Your saved note is' : `Your ${notes.length} saved notes are`} not used in chats.</p>
+        <button type="button" className="btn" disabled={busy} onClick={() => void update({ action: 'configure', enabled: true, learning: true })}>Turn on</button>
+      </div>}
       {cwd && profile.chatOff && <div className="profile-actions">
-        <p className="profile-meta" role="status">Personal memory is off for this chat. Neither setting applies here.</p>
+        <p className="profile-meta" role="status">Personal memory is off for this chat.</p>
         <button type="button" className="btn" disabled={busy} onClick={() => void update({ action: 'chat', off: false })}>Use in this chat</button>
       </div>}
     </SettingsSection>
@@ -104,15 +91,12 @@ export function ProfileOverview(props: Actions & { cwd: string }): ReactElement 
         {visible.length > shown && <div className="profile-actions"><button type="button" className="btn" onClick={() => setShown(shown + 200)}>Show more · {visible.length - shown} left</button></div>}
       </div>
     </SettingsSection>
-    {suggestions.length > 0 && <SettingsSection id="profile-review" title={`Review suggestions · ${suggestions.length}`}
-      description="Check suggestions for accuracy and private details before accepting them">
-      <div className="profile-section"><div className="profile-list">{suggestions.map(item => <Suggestion key={item.id} {...props} item={item} />)}</div></div>
-    </SettingsSection>}
     <SettingsSection id="profile-used" title="Used recently in this chat">
       <p className="profile-meta">{!cwd ? 'Open a private Xerxes chat to see which notes went to the model.' :
-        profile.chatOff ? 'Personal memory is off for this chat.' : !enabled ? 'Recall is off.' :
+        profile.chatOff ? 'Personal memory is off for this chat.' : !enabled ? 'Personal memory is off.' :
+        sentAll ? 'Xerxes sent all your saved notes to the model with your message.' :
         used.length ? 'Xerxes sent these notes to the model with your message.' : 'No saved notes were used recently.'}</p>
-      {used.length > 0 && <div className="profile-section"><div className="profile-list">{used.map(({ note, reason }) => <article className="profile-entry" key={note.id}>
+      {used.length > 0 && !sentAll && <div className="profile-section"><div className="profile-list">{used.map(({ note, reason }) => <article className="profile-entry" key={note.id}>
         <Note note={note} />
         <p className="profile-meta">{reason}</p>
       </article>)}</div></div>}
@@ -120,34 +104,32 @@ export function ProfileOverview(props: Actions & { cwd: string }): ReactElement 
   </>
 }
 
-export function draftIsCurrent(profile: ProfileSnapshot, item: ProfileSuggestion, suggestion: boolean): boolean {
-  const latest: ProfileSuggestion | undefined = (suggestion ? profile.suggestions : profile.notes).find(n => n.id === item.id)
-  return Boolean(latest && latest.updatedAt === item.updatedAt && latest.text === item.text && latest.category === item.category &&
-    latest.scope === item.scope && latest.replacesId === item.replacesId)
+export function draftIsCurrent(profile: ProfileSnapshot, item: ProfileNote): boolean {
+  const latest = profile.notes.find(n => n.id === item.id)
+  return Boolean(latest && latest.updatedAt === item.updatedAt && latest.text === item.text && latest.category === item.category && latest.scope === item.scope)
 }
 
 function Editor({ view, profile, busy, update, close, dirty, cwd }: Omit<Actions, 'open'> & {
-  view: Extract<View, { kind: 'edit' | 'review' }>; close: () => void; dirty: (value: boolean) => void; cwd: string
+  view: Extract<View, { kind: 'edit' }>; close: () => void; dirty: (value: boolean) => void; cwd: string
 }): ReactElement {
   const [draft, setDraft] = useState<ProfileDraft>(() => view.original ? asDraft(view.original) : cwd ? emptyDraft : { ...emptyDraft, scope: 'global' })
   const change = (patch: Partial<ProfileDraft>) => { setDraft({ ...draft, ...patch }); dirty(true) }
-  const reviewing = view.kind === 'review'
-  const stale = view.original && !draftIsCurrent(profile, view.original, reviewing)
+  const offerRecall = !view.original && !profile.enabled
+  const [use, setUse] = useState(true)
+  const stale = view.original && !draftIsCurrent(profile, view.original)
   const others = profile.notes.filter(n => n.id !== view.original?.id)
   const conflict = profileConflict(draft, others)
   const duplicate = others.some(n => n.scope === draft.scope && sameProfileText(n.text, draft.text))
   const problem = stale ? 'The original changed or was removed. Copy your draft before returning to saved notes.' :
     duplicate ? 'This note is already saved in that scope.' : draft.text.trim() && profileTextProblem(draft.text) ||
-    (!reviewing && conflict ? 'Edit the existing note instead of adding a conflicting preference.' : '')
+    (conflict ? 'Edit the existing note instead of adding a conflicting preference.' : '')
   const submit = async () => {
     if (busy || problem || !draft.text.trim()) return
     const note = { ...draft, text: draft.text.trim() }
-    const saved = await update(view.kind === 'review'
-      ? { action: 'accept', id: view.original.id, note, ...(conflict ? { replaceId: conflict.id } : {}) }
-      : { action: 'save', note, ...(view.original ? { id: view.original.id } : {}) })
+    const saved = await update({ action: 'save', note, ...(view.original ? { id: view.original.id } : {}), ...(offerRecall && use ? { enable: true as const } : {}) })
     if (saved) close()
   }
-  return <SettingsSection title={reviewing ? 'Review suggestion' : view.original ? 'Edit note' : 'Add note'}><div className="profile-section">
+  return <SettingsSection title={view.original ? 'Edit note' : 'Add note'}><div className="profile-section">
     {view.original && !stale && <Note note={view.original} label="Original" />}
     <label>Note<textarea autoFocus disabled={busy} maxLength={PROFILE_TEXT_LIMIT} rows={4} value={draft.text} spellCheck={false}
       {...(view.original ? {} : { 'aria-describedby': 'profile-note-example' })} onChange={e => change({ text: e.target.value })} /></label>
@@ -160,8 +142,9 @@ function Editor({ view, profile, busy, update, close, dirty, cwd }: Omit<Actions
     <p className="profile-meta">{draft.scope === 'global' ? 'Global · Available to chats across all projects' : <>Only in <bdi>{cwd}</bdi></>}</p>
     {conflict && <Note note={conflict} label="Saved" />}
     {problem && <p className="profile-warning" role="status">{problem}</p>}
+    {offerRecall && <UseNotesSwitch checked={use} busy={busy} change={setUse} />}
     <div className="profile-actions">
-      <button type="button" className="btn btn--solid" disabled={busy || Boolean(problem) || !draft.text.trim()} onClick={() => void submit()}>{reviewing ? conflict ? 'Replace' : 'Accept' : 'Save note'}</button>
+      <button type="button" className="btn btn--solid" disabled={busy || Boolean(problem) || !draft.text.trim()} onClick={() => void submit()}>Save note</button>
       <button type="button" className="btn" disabled={busy} onClick={close}>Cancel</button>
     </div>
   </div></SettingsSection>
@@ -251,7 +234,7 @@ function BoundProfile({ snap }: { snap: Snapshot }): ReactElement {
     if (error || blocked) alert.current?.focus()
   }, [error, blocked])
   useLayoutEffect(() => {
-    if (view.kind !== 'edit' && view.kind !== 'review') panel.current?.querySelector<HTMLElement>('[data-profile-title]')?.focus({ preventScroll: true })
+    if (view.kind !== 'edit') panel.current?.querySelector<HTMLElement>('[data-profile-title]')?.focus({ preventScroll: true })
   }, [view])
 
   const options = { busy, open, update }
@@ -276,23 +259,23 @@ function BoundProfile({ snap }: { snap: Snapshot }): ReactElement {
       <SuperagentMemorySection snap={snap} />
     </>}
     {profile && view.kind === 'import' && <PersonalizationImport profile={profile} busy={busy} project={!!cwd} update={update}
-      scan={() => scanProfileSources(snap)} onDirty={markDirty} onClose={count => {
+      scan={() => scanProfileSources(snap)} onDirty={markDirty} onClose={(count, recallOn) => {
         close()
-        if (count) setNotice(`Imported ${count} ${count === 1 ? 'note' : 'notes'}.${profile.enabled ? '' : ' Turn on “Recall saved notes” to use them in chats.'}`)
+        if (count) setNotice(`Imported ${count} ${count === 1 ? 'note' : 'notes'}.${recallOn ? ' Xerxes will use them in private chats.' : ' Turn on “Remember things about me” to use them in chats.'}`)
       }} />}
-    {profile && (view.kind === 'edit' || view.kind === 'review') && <Editor view={view} profile={profile} cwd={cwd} busy={busy} update={update} dirty={markDirty} close={close} />}
+    {profile && view.kind === 'edit' && <Editor view={view} profile={profile} cwd={cwd} busy={busy} update={update} dirty={markDirty} close={close} />}
     {profile && view.kind === 'forget' && <SettingsSection title="Forget this note?"><div className="profile-section">
-      {draftIsCurrent(profile, view.original, false) && <Note note={view.original} />}
+      {draftIsCurrent(profile, view.original) && <Note note={view.original} />}
       <p>Remove it from future recall. This can’t erase prior requests, transcripts, exports or the original source.</p>
-      {!draftIsCurrent(profile, view.original, false) && <p role="status">This note changed. Return to saved notes and check the new version.</p>}
+      {!draftIsCurrent(profile, view.original) && <p role="status">This note changed. Return to saved notes and check the new version.</p>}
       <div className="profile-actions">
         <button type="button" className="btn" disabled={busy} onClick={close}>Cancel</button>
-        <button type="button" className="btn" disabled={busy || !draftIsCurrent(profile, view.original, false)}
+        <button type="button" className="btn" disabled={busy || !draftIsCurrent(profile, view.original)}
           onClick={async () => { if (await update({ action: 'forget', id: view.original.id })) close() }}>Confirm forget</button>
       </div>
     </div></SettingsSection>}
     {profile && view.kind === 'export' && <SettingsSection title="Export saved notes?"><div className="profile-section">
-      <p>Download an unencrypted JSON file with {profile.notes.length} saved notes from {cwd && 'this project and '}your global profile, including sources and dates. Suggestions and chat history are excluded.</p>
+      <p>Download an unencrypted JSON file with {profile.notes.length} saved notes from {cwd && 'this project and '}your global profile, including sources and dates. Chat history is excluded.</p>
       <div className="profile-actions">
         <button type="button" className="btn btn--solid" disabled={busy || !profile.notes.length} onClick={() => void load(true)}>Download JSON</button>
         <button type="button" className="btn" disabled={busy} onClick={close}>Back to notes</button>

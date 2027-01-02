@@ -202,7 +202,7 @@ export function createHubSlackIntegration(options: HubSlackOptions): HubSlackInt
       if (isCreate) {
         const created = await http.createAppFromManifest(configToken, slackAppManifest(verifiedRedirect.href), sig)
         if (created.kind === 'bad_token') throw new HubProtocolError('invalid_request', 'Slack didn’t accept this configuration token. It may have expired (they last 12 hours). Generate a new one and paste its Access Token.')
-        if (created.kind !== 'created' || !slackClientValue(created.clientId) || !slackClientValue(created.clientSecret)) throw new HubProtocolError('unavailable', 'Slack couldn’t create the XERXES app. Try again, or set it up by hand.')
+        if (created.kind !== 'created' || !slackClientValue(created.clientId) || !slackClientValue(created.clientSecret)) throw new HubProtocolError('unavailable', 'Slack couldn’t create the Xerxes app. Try again, or set it up by hand.')
         clientId = created.clientId; clientSecret = created.clientSecret
       }
       const app = { clientId, clientSecret }, config = configFor(app)
@@ -228,7 +228,7 @@ export function createHubSlackIntegration(options: HubSlackOptions): HubSlackInt
     if (method === 'supervisor.slack.connect') {
       requireKeys(params)
       if (managed && !broker) throw new HubProtocolError('unavailable', 'Managed Slack sign-in is unavailable on this Hub.')
-      if (!browserSignIn()) throw new HubProtocolError('unconfigured', 'Set up your Slack app first in XERXES → Slack.')
+      if (!browserSignIn()) throw new HubProtocolError('unconfigured', 'Set up your Slack app first in Xerxes → Slack.')
       clearRetryable(ctx, p)
       if (savingApp) throw new HubProtocolError('conflict', 'Slack app setup is in progress. Wait a moment, then try again.')
       if (accountOf(id) || disconnecting.has(id)) throw new HubProtocolError('conflict', 'Disconnect the current Slack account before connecting another.')

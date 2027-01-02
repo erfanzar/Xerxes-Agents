@@ -60,20 +60,12 @@ describe('supervisor liveness', () => {
     const world = makeWorld(), res = await makeRunner(world, scriptedModel([{ text: '', toolCalls: [] }]).model, { status: port(() => ({ tasks: [], attention: [] })) }).enqueue(wake(world))
     expect(res.stop).toBe('completed'); expect(res.reply).toBeUndefined(); expect(world.threads.messagesFor('shared', 'alice')).toEqual([]); expect(messageEvents(world)).toEqual([])
   })
-  test("a person's question with an empty model reply is answered from the observed state", async () => {
+  test("a person's question with an empty model reply reports the failure against that question, never a status list", async () => {
     const world = makeWorld(); say(world); const asked = world.threads.messagesFor('shared', 'alice').at(-1)!
     const res = await makeRunner(world, scriptedModel([{ text: '', toolCalls: [] }]).model, { status: port(() => snapshot()) }).enqueue(turn(world))
-    expect(res.stop).toBe('completed'); expect(res.reply!.text).not.toBe(PLACEHOLDER); expect(res.reply!.text).toContain('Second task'); expect(res.reply!.text).toContain('working')
-    expect(res.reply!.causalMessageId).toBe(asked.id); expect(replies(world)).toHaveLength(1)
-  })
-  test('a person is told which check failed, by name, rather than given filler', async () => {
-    const world = makeWorld(); say(world)
-    const res = await makeRunner(world, scriptedModel([{ text: '', toolCalls: [] }]).model, { status: port(() => { throw new Error('the Hub database is closed') }) }).enqueue(turn(world))
-    expect(res.stop).toBe('completed'); expect(res.reply!.text).toContain('I could not check'); expect(res.reply!.text).toContain('the Hub database is closed'); expect(res.reply!.text).not.toBe(PLACEHOLDER)
-  })
-  test('without a status reader a direct turn still says what it could not read', async () => {
-    const world = makeWorld(); say(world); const res = await makeRunner(world, scriptedModel([{ text: '', toolCalls: [] }]).model).enqueue(turn(world))
-    expect(res.stop).toBe('completed'); expect(res.reply!.text).toContain('I could not check'); expect(res.reply!.text).not.toBe(PLACEHOLDER)
+    expect(res.stop).toBe('model_error'); expect(res.reply).toBeUndefined(); expect(replies(world)).toEqual([])
+    const notice = world.threads.messagesFor('shared', 'alice').at(-1)!
+    expect(notice.role).toBe('system'); expect(notice.causalMessageId).toBe(asked.id); expect(notice.text).toContain('empty reply'); expect(notice.text).not.toContain('Second task')
   })
   test('a real model reply is never replaced by a digest', async () => {
     const world = makeWorld(); say(world); const res = await makeRunner(world, scriptedModel([{ text: 'Yes, it is running.', toolCalls: [] }]).model, { status: port(() => snapshot()) }).enqueue(turn(world))
@@ -94,7 +86,7 @@ describe('supervisor liveness', () => {
       databasePath: join(await tempDir('supervisor-liveness-'), 'hub.sqlite'), identity, overlay: new SupervisorGrantOverlay(),
       execute: async (_c, p) => ({ ok: true, command_id: String(p.command_id), state: 'accepted', result: {} }),
       workspaces: { list: () => [{ id: 'w1', label: 'One' }], projection: id => (id === 'w1' ? projection : undefined), health: id => (id === 'w1' ? { state: 'online', degraded: false, instanceId: 'i1' } : undefined) },
-      backend: { call: async () => ({ state: 'accepted', result: { ok: true } }) }, model: scriptedModel([{ text: '', toolCalls: [] }]).model, persona: 'You are XERXES (test persona).',
+      backend: { call: async () => ({ state: 'accepted', result: { ok: true } }) }, model: scriptedModel([{ text: '', toolCalls: [] }]).model, persona: 'You are Xerxes (test persona).',
       isHubOwner: id => id === 'owner', autopilot: { checkInMs: 0 }, clock: () => T0,
     })
     registerCleanup(() => supervisor.close())
@@ -110,9 +102,9 @@ describe('supervisor unconfirmed mutation', () => {
     const world = makeWorld(), card = await world.propose('task.start', { workspace_id: 'w1', task_id: 's1', text: 'run the failing suite again' })
     world.behavior.run = p => { world.setSessions([{ id: 's1', title: 'First task', status: 'working' }, { id: 's2', title: 'Second task', status: 'working' }]); return unknownErr(p) }
     const done = await world.confirm('alice', card.id), wire = actionToWire(done); expect(done.state).toBe('unknown')
-    for (const s of ['Could not confirm whether this was applied', 'First task', 'working', 'XERXES will not retry it']) expect(done.errorMessage).toContain(s)
+    for (const s of ['Could not confirm whether this was applied', 'First task', 'working', 'Xerxes will not retry it']) expect(done.errorMessage).toContain(s)
     expect(done.outcome).toMatchObject({ verification: { conclusion: 'looks_applied' } }); expect(world.calls).toHaveLength(1)
-    expect(wire.state).toBe('failed'); expect(String(wire.message)).toContain('XERXES checked'); expect(String(wire.message)).toContain('working')
+    expect(wire.state).toBe('failed'); expect(String(wire.message)).toContain('Xerxes checked'); expect(String(wire.message)).toContain('working')
   })
   test('an unknown outcome that left the task unchanged says so, and still never retries', async () => {
     const world = makeWorld(), card = await world.propose('task.start', { workspace_id: 'w1', task_id: 's1', text: 'run the failing suite again' }); world.behavior.run = unknownErr
@@ -133,9 +125,9 @@ describe('supervisor unconfirmed mutation', () => {
   test('the model is told what was checked, so its reply can be substantive', async () => {
     const world = makeWorld(), card = await world.propose('task.stop', { workspace_id: 'w1', task_id: 's1' }), done = await world.confirm('alice', card.id)
     expect(done.state).toBe('accepted'); expect(card.id).toBe(done.id)
-    const unknown: ActionRecord = { ...done, state: 'unknown', auto: true, confirmedByName: 'OWNER', outcome: { verification: { conclusion: 'looks_applied', checked: '“First task” in One', observed: 'it now shows working' } }, errorMessage: 'Could not confirm whether this was applied. XERXES checked “First task” in One: it now shows working. That matches what was asked, so it was most likely applied. Check the task before trying again. XERXES will not retry it.' }
+    const unknown: ActionRecord = { ...done, state: 'unknown', auto: true, confirmedByName: 'OWNER', outcome: { verification: { conclusion: 'looks_applied', checked: '“First task” in One', observed: 'it now shows working' } }, errorMessage: 'Could not confirm whether this was applied. Xerxes checked “First task” in One: it now shows working. That matches what was asked, so it was most likely applied. Check the task before trying again. Xerxes will not retry it.' }
     const registry = createSupervisorToolRegistry({ workspaces: world.workspaces, backend: world.backend, digests: world.digests, actions: { createIntent: async () => unknown }, threads: world.threads })
     const res = JSON.parse(String(await registry.execute(toolCall('task_stop', { workspace_id: 'w1', task_id: 's1' }), { metadata: { [TURN_METADATA_KEY]: { threadId: 'shared', requester: world.user('alice'), reader: world.reader('alice'), denial: undefined } } }))) as Record<string, unknown>
-    expect(res.state).toBe('unknown'); expect(res.message).toContain('XERXES checked'); expect(res.outcome).toMatchObject({ verification: { conclusion: 'looks_applied' } }); expect(String(res.note)).toContain('checked')
+    expect(res.state).toBe('unknown'); expect(res.message).toContain('Xerxes checked'); expect(res.outcome).toMatchObject({ verification: { conclusion: 'looks_applied' } }); expect(String(res.note)).toContain('checked')
   })
 })

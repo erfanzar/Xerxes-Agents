@@ -8,6 +8,8 @@ export interface VoiceControl {
   start(): Promise<void>
   stop(): Promise<string | undefined>
   cancel(): void
+  /** Ends any recording and any recognition still in progress. */
+  release?(): void
   readonly state?: VoiceStateStore
   interrupt?(): void
   armReply?(enabled: boolean): Promise<void>

@@ -44,6 +44,9 @@ const FAILURE_TEXT: Record<RelayFailureCode, string> = {
   provider_failed: 'The local provider request failed. Check the selected provider on the local machine; its diagnostic text was not forwarded.',
 }
 
+/** Text already sent to the remote machine cannot be taken back, so mark it instead. */
+const DECLINED_PART_NOTE = '\n\n_The model declined partway through. The text above is not part of the answer, which follows._\n\n'
+
 export const isRelayFailureCode = (value: unknown): value is RelayFailureCode => typeof value === 'string' && Object.hasOwn(FAILURE_TEXT, value)
 
 export class LocalProviderRelayError extends Error {
@@ -139,7 +142,19 @@ export class LocalProviderRelay {
         ...(grant.policy.maxOutputTokens === null ? {} : { [OUTPUT_TOKEN_LIMIT]: grant.policy.maxOutputTokens }),
         ...opt('temperature'), ...opt('topK'), ...opt('topP'), ...opt('minP'), ...opt('serviceTier'), ...opt('thinking'),
       }, controller.signal)
-      for await (const delta of stream) { this.assertAvailable(grant); controller.signal.throwIfAborted(); yield delta }
+      let textSent = false
+      for await (const delta of stream) {
+        this.assertAvailable(grant)
+        controller.signal.throwIfAborted()
+        // Released remote versions reject fields they do not know, and the provider's explanation stays on this machine.
+        const { declined, answeredBy: _answeredBy, ...sent } = delta
+        if (declined && sent.finishReason === undefined && textSent) {
+          textSent = false
+          yield { content: DECLINED_PART_NOTE }
+        }
+        if (sent.content) textSent = true
+        yield sent
+      }
       this.assertAvailable(grant)
       controller.signal.throwIfAborted()
     } catch (error) {

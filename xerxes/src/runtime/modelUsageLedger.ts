@@ -18,10 +18,17 @@ export interface ModelUsageTotal {
   readonly cacheReadTokens: number; readonly cacheWriteTokens: number; readonly lastAt: number
 }
 export interface ModelUsageSessionTotal extends ModelUsageTotal { readonly role: ModelUsageRole | ''; readonly bytesSent: number }
+/** How one sessionless model call went. Sizes and labels only, never message text. */
+export interface ModelCallRecord {
+  readonly at: number; readonly model: string; readonly profile: string; readonly durationMs: number
+  /** The provider's stop reason, or silent, timeout, cancelled, failed or unreported. */
+  readonly outcome: string; readonly textChars?: number; readonly toolCalls?: number
+}
 
 type UsageRow = Record<string, number | string>
 const ROLES: ReadonlySet<string> = new Set(['worker', 'advisor', 'subagent'])
 const MAX_CACHE = 64
+const CALLS_KEPT_MS = 30 * 24 * 60 * 60 * 1000
 const whole = (v: number | undefined): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0)
 const INSERT_SQL = 'INSERT INTO rounds (at, model, profile, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, session_id, role, bytes_sent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
 const SESSION_SQL = 'SELECT model, profile, role, COUNT(*) AS rounds, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(cache_read_tokens) AS cache_read_tokens, SUM(cache_write_tokens) AS cache_write_tokens, SUM(bytes_sent) AS bytes_sent, MAX(at) AS last_at FROM rounds WHERE session_id = ? GROUP BY model, profile, role ORDER BY SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) DESC'
@@ -51,6 +58,13 @@ export class ModelUsageLedger {
       if (!cols.has(col)) this.db.exec(`ALTER TABLE rounds ADD COLUMN ${col} ${ddl}`)
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS rounds_session ON rounds (session_id)')
+    this.db.exec(`CREATE TABLE IF NOT EXISTS calls (at INTEGER NOT NULL, model TEXT NOT NULL, profile TEXT NOT NULL, duration_ms INTEGER NOT NULL, outcome TEXT NOT NULL, text_chars INTEGER NOT NULL DEFAULT 0, tool_calls INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS calls_at ON calls (at);`)
+    this.db.query('DELETE FROM calls WHERE at < ?').run(Date.now() - CALLS_KEPT_MS)
+  }
+
+  recordCall(call: ModelCallRecord): void {
+    this.stmts.prepare('INSERT INTO calls (at, model, profile, duration_ms, outcome, text_chars, tool_calls) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(call.at, call.model, call.profile, whole(call.durationMs), call.outcome, whole(call.textChars), whole(call.toolCalls))
   }
 
   record(round: ModelUsageRound): void {
@@ -103,4 +117,5 @@ export function openModelUsageLedger(path: string): ModelUsageLedger | null {
 export const modelUsageLedger = (): ModelUsageLedger | null => shared
 export function closeModelUsageLedger(): void { shared?.close(); shared = null }
 export function recordModelUsage(round: ModelUsageRound): void { if (shared) try { shared.record(round) } catch (e) { warnOnce(e) } }
+export function recordModelCall(call: ModelCallRecord): void { if (shared) try { shared.recordCall(call) } catch (e) { warnOnce(e) } }
 function warnOnce(e: unknown): void { if (!warned) { warned = true; console.warn(`Per-model usage is not being recorded: ${errorMessage(e)}`) } }

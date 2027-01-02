@@ -20,7 +20,7 @@ let running = true
 const project = (id: string, health = 'online') => ({ workspaceId: id, projectDir: `/Users/sam/Projects/${id}`, label: id, health })
 const machines: readonly CockpitMachine[] = [
   { id: 'studio-mac', label: 'studio-mac', endpointKind: 'local', discover: true, projects: [project('storefront-web'), project('checkout-service'), project('design-tokens', 'stale')] },
-  { id: 'prism-dev-1', label: 'prism-v5p-128_dev_1', endpointKind: 'ssh', discover: true, projects: [] },
+  { id: 'gpu-dev-1', label: 'gpu-cluster-128_dev_1', endpointKind: 'ssh', discover: true, projects: [] },
   { id: 'build-box', label: 'build-box', endpointKind: 'ssh', discover: false, projects: [project('release-pipeline', 'offline')] },
 ]
 let devices: readonly CockpitDevice[] = [
@@ -99,8 +99,8 @@ const profile: ProfileSnapshot = { revision: 4, enabled: true, learning: true, c
     note('n1', 'Prefers short answers with the result first.', 'communication', 'manual', 400),
     note('n2', 'Runs the narrowest test while working and the full check before handing anything over. Wants to be told which checks did not run.', 'workflow', 'chat', 90),
     note('n3', 'Maintains the storefront and checkout services.', 'background', 'claude', 900),
-  ],
-  suggestions: [note('n4', 'Uses tabs, not spaces, in the design tokens project.', 'preference', 'chat', 2)] }
+    note('n4', 'Uses tabs, not spaces, in the design tokens project.', 'preference', 'chat', 2),
+  ] }
 let google = { ok: true, configured: true, gmail: 'connected', calendar: 'expired' }
 
 /** Daemon replies that only a local macOS window gets. */

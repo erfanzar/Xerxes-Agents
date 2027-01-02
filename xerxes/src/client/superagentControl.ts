@@ -10,6 +10,8 @@ export type DailyLimits = Readonly<Partial<Record<ControlMetric, number>>>
 export type DailyLimitsDraft = Readonly<Record<ControlMetric, string>>
 export interface SuperagentControlSnapshot {
   readonly revision: number; readonly paused: boolean; readonly killed: boolean; readonly limits: DailyLimits
+  /** Xerxes runs in two places, and only one of them is paused. */
+  readonly partial?: true
   readonly usage: { readonly actions: number; readonly wakes: number; readonly modelCalls: number; readonly tokens: number | null; readonly usd: number | null }
 }
 export interface SuperagentControlPatch { readonly paused?: boolean; readonly killed?: boolean; readonly limits?: DailyLimits }
@@ -33,6 +35,7 @@ export function parseSuperagentControl(value: unknown): SuperagentControlSnapsho
   }
   return {
     revision: amount(control.revision, 'revision'), paused: control.paused, killed: control.killed, limits: parsedLimits,
+    ...(raw.partial === true ? { partial: true as const } : {}),
     usage: {
       actions: amount(usage.actions, 'actions'), wakes: amount(usage.wakes, 'wakes'), modelCalls: amount(usage.modelCalls, 'modelCalls'),
       tokens: usage.tokens === null ? null : amount(usage.tokens, 'tokens'), usd: usage.usd === null ? null : amount(usage.usd, 'usd'),

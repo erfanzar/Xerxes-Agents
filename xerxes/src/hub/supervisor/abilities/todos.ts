@@ -82,7 +82,7 @@ export class SupervisorTodos {
       if (expectedRevision !== current.revision) throw new TodoStaleError(current.revision)
       if (JSON.stringify(current.items) === JSON.stringify(items)) return { ...current, changed: false }
       const revision = current.revision + 1, updated_at = this.clock()
-      this.s.q(`INSERT INTO hub_superagent_todos VALUES (?,?,?,?,?)
+      this.s.q(`INSERT INTO hub_superagent_todos (owner,thread,revision,items,updated_at) VALUES (?,?,?,?,?)
         ON CONFLICT(owner,thread) DO UPDATE SET revision=excluded.revision, items=excluded.items, updated_at=excluded.updated_at`)
         .run(scope.owner, scope.thread, revision, JSON.stringify(items), updated_at)
       return { revision, items, updated_at, changed: true }

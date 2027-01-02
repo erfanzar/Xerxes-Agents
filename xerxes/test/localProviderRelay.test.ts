@@ -4,6 +4,7 @@
 import { expect, test } from 'bun:test'
 import { OUTPUT_TOKEN_LIMIT } from '../src/llms/outputTokenLimit.js'
 import { LocalProviderRelay, type LocalProviderGrant } from '../src/security/localProviderRelay.js'
+import { decodeRelayDelta } from '../src/security/providerRelayProtocol.js'
 import type { CompletionRequest, LlmClient } from '../src/llms/client.js'
 
 const peer = () => Object.freeze({ destination: 'verified-ssh-host', workspace: '/workspace/project' })
@@ -65,6 +66,26 @@ test('relay rejects changed provider routes and lost authority without silently 
     routeIdentity = 'different-provider'; await expect(collect(relay.stream(link, grant.token, request))).rejects.toMatchObject({ code: 'route_changed' })
     expect(calls).toBe(0); routeIdentity = 'approved-route'; expect(await collect(relay.stream(link, grant.token, request))).toEqual([{ content: 'authorized' }])
     const restarted = new LocalProviderRelay(); try { await expect(collect(restarted.stream(link, grant.token, request))).rejects.toMatchObject({ code: 'grant_unavailable' }) } finally { restarted.close() }
+  } finally { relay.close() }
+})
+test('a declined attempt is sent only in fields released remote versions accept, and text already sent is marked', async () => {
+  const relay = new LocalProviderRelay(), link = peer(); let early = 'Half an ans'
+  const client: LlmClient = { async *stream() {
+    if (early) yield { content: early }
+    yield { declined: { category: 'frontier_llm', explanation: 'synthetic-provider-explanation' } }
+    yield { answeredBy: 'other-model' }
+    yield { content: 'The answer.' }
+    yield { finishReason: 'stop' }
+  } }
+  const grant = relay.authorize(link, policy(), () => ({ client, routeIdentity: 'route' }), 'route')
+  try {
+    const sent = await collect(relay.stream(link, grant.token, request))
+    expect(sent.map(decodeRelayDelta)).toEqual(sent as ReturnType<typeof decodeRelayDelta>[])
+    expect(JSON.stringify(sent)).not.toContain('synthetic-provider-explanation')
+    expect(sent.map(d => decodeRelayDelta(d).content ?? '').join('')).toMatch(/^Half an ans\s+_.*not part of the answer.*_\s+The answer\.$/)
+    early = ''
+    const clean = await collect(relay.stream(link, grant.token, request))
+    expect(clean.map(d => decodeRelayDelta(d).content ?? '').join('')).toBe('The answer.')
   } finally { relay.close() }
 })
 test('already-cancelled requests consume no authority and reconnect never replays cancelled work', async () => {

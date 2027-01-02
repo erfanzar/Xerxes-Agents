@@ -25,6 +25,8 @@ export interface SuperagentScheduleEntry {
   readonly id: string; readonly name: string; readonly workspace?: string; readonly cronExpr: string
   readonly timezone?: string; readonly reason: string; readonly enabled: boolean; readonly nextRunAt?: number | string
   readonly lastRunAt?: number | string | null; readonly lastStatus?: string | null; readonly runCount?: number
+  /** Why the last run failed, and whether repeated failures paused the schedule. */
+  readonly lastError?: string; readonly autoPaused?: boolean
 }
 
 export type SuperagentDotStatus = 'active' | 'paused' | 'retired'
@@ -131,7 +133,8 @@ export function parseSuperagentSchedules(value: unknown): readonly SuperagentSch
         workspace: trimStr(s.workspace ?? s.workspace_id), timezone: trimStr(s.timezone), nextRunAt: numOrStr(s.next_run_at ?? s.nextRunAt),
         lastRunAt: lastRaw === null ? null : numOrStr(lastRaw),
         lastStatus: lastStatusRaw === null ? null : typeof lastStatusRaw === 'string' ? lastStatusRaw : undefined,
-        runCount: typeof rc === 'number' ? rc : undefined
+        runCount: typeof rc === 'number' ? rc : undefined,
+        lastError: trimStr(s.last_error), autoPaused: s.auto_paused === true ? true : undefined
       })
     }
   })

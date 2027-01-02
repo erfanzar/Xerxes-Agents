@@ -536,7 +536,7 @@ function renderFrameToCanvas(
 ): void {
   const { width, height, mode, title, frameIndex } = opt, cleanTitle = title.trim()
   ctx.fillStyle = GIF.bg; ctx.fillRect(0, 0, width, height)
-  const header = mode === 'battlefield' ? 'XERXES IMMORTALS · MAP' : cleanTitle && !/^xerxes\s+immortals$/i.test(cleanTitle) ? `XERXES IMMORTALS · ${cleanTitle}` : 'XERXES IMMORTALS · MENTIONS'
+  const header = mode === 'battlefield' ? 'Xerxes Immortals · Map' : cleanTitle && !/^xerxes\s+immortals$/i.test(cleanTitle) ? `Xerxes Immortals · ${cleanTitle}` : 'Xerxes Immortals · Mentions'
   drawText(ctx, truncateLabel(header, 46), 18, 22, GIF.text, '600 12.5px -apple-system, BlinkMacSystemFont, sans-serif')
   drawText(ctx, `#${frame.step}/${frame.totalSteps} · ${frame.elapsedLabel}`, width - 18, 22, GIF.muted, '500 10.5px Menlo, monospace', 'right')
   ctx.strokeStyle = GIF.grid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, 38); ctx.lineTo(width, 38); ctx.stroke()
@@ -639,7 +639,7 @@ export function exportSwarmGraphGif(options: ExportSwarmGraphGifOptions): Export
     if (steps.at(-1) !== total) steps.push(total)
   }
   const gifFrames: GifFrame[] = steps.map((step, i) => {
-    renderFrameToCanvas(ctx, options.timeline.frameAt(step), { width, height, mode, hideInactive: options.hideInactive, expandAll: options.expandAll, title: options.title ?? 'XERXES IMMORTALS', frameIndex: i, durationLabel: options.timeline.durationLabel })
+    renderFrameToCanvas(ctx, options.timeline.frameAt(step), { width, height, mode, hideInactive: options.hideInactive, expandAll: options.expandAll, title: options.title ?? 'Xerxes Immortals', frameIndex: i, durationLabel: options.timeline.durationLabel })
     const base = options.timeline.stepDelayMs(step, options.pacing, options.speed)
     return { width, height, rgba: ctx.getImageData(0, 0, width, height).data, delayMs: i === steps.length - 1 ? Math.max(1200, base * 2) : Math.max(120, Math.min(900, base)) }
   })
